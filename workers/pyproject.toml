@@ -1,0 +1,50 @@
+# Maatwerk analysis workers (DESIGN.md §6.5). `maatwerk setup-analysis` installs this project with its locked
+# dependencies into {data}/venv: `uv venv` + `uv sync --frozen` from uv.lock (CPU-only torch, Python 3.11).
+# Changing a dependency: edit this file, run `uv lock` with the pinned uv (third_party/uv), commit both files.
+[project]
+name = "maatwerk-workers"
+version = "0.1.0"
+description = "Maatwerk analysis workers: beat_this (beats), Demucs (stems)"
+requires-python = "==3.11.*"
+license = "GPL-2.0-or-later"
+dependencies = [
+    "torch==2.5.1",
+    # beat_this imports torchaudio; the CPU build from the same index as torch.
+    "torchaudio==2.5.1",
+    "demucs==4.1.0",
+    "beat-this",
+    "soundfile==0.14.0",
+    "numpy==2.4.6",
+]
+
+[tool.uv]
+# The platforms of the release builds (DESIGN §13): Linux x86-64 and Windows x86-64. `required-environments` makes
+# `uv lock` fail when a package has no wheel for one of them (torch/torchaudio +cpu have both).
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+# Not on PyPI: the source archive of a pinned commit, vendored (third_party/beat_this/fetch.sh checks its sha256
+# and links it here; a build with analysis ships it): the setup never fetches it from GitHub.
+beat-this = { path = "vendor/beat_this-b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c.zip" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "maatwerk_workers"
+module-root = ""

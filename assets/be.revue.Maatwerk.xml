@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Maatwerk's file types (phase 4a step 2), for a double click in the file manager on Linux.
+     Installed by the Linux installer (install.sh) into ~/.local/share/mime/packages/ (then update-mime-database);
+     the .desktop file names them in MimeType=. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-maatwerk-package">
+    <comment>Maatwerk-pakket</comment>
+    <comment xml:lang="en">Maatwerk package</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="package-x-generic"/>
+    <glob pattern="*.maatwerkpakket" weight="80"/>
+  </mime-type>
+  <mime-type type="application/x-maatwerk-project">
+    <comment>Maatwerk-project</comment>
+    <comment xml:lang="en">Maatwerk project</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.maatwerkproject" weight="80"/>
+  </mime-type>
+</mime-info>

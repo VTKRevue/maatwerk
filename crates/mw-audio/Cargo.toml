@@ -1,0 +1,33 @@
+[package]
+name = "mw-audio"
+description = "Maatwerk audio: decode, store, DSP, engine, output, offline render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mw-core = { workspace = true }
+mw-stretch = { workspace = true }
+thiserror = { workspace = true }
+symphonia = { workspace = true }
+rubato = { workspace = true }
+rustfft = { workspace = true }
+rustysynth = { workspace = true }
+cpal = { workspace = true }
+rtrb = { workspace = true }
+triple_buffer = { workspace = true }
+hound = { workspace = true }
+tracing = { workspace = true }
+# RT callback runs under assert_no_alloc in debug builds (effective when the binary installs AllocDisabler).
+assert_no_alloc = { workspace = true }
+
+[dev-dependencies]
+approx = { workspace = true }
+# warn mode: tests count violations instead of aborting.
+assert_no_alloc = { workspace = true, features = ["warn_debug"] }
+serde_json = { workspace = true }

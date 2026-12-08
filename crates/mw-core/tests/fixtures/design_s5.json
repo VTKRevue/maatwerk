@@ -1,0 +1,27 @@
+{
+  "format": "maatwerk-project", "version": 1,
+  "audio": {"kind": "single", "path": "08-rosanna.mp3", "sha256": "3f2a9c0d5e7b4a1c8d6e2f0b9a7c5d3e1f4b6a8c0d2e4f6a8b0c2d4e6f8a0b2c", "duration_s": 331.2},
+  "_audio_alternative": {"kind": "stems_folder", "duration_s": 245.0,
+                         "tracks": [{"role": "drums", "name": "Drums", "path": "kv/drums.mp3", "sha256": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"}]},
+  "analysis": {"cache_key": "sha256-of-source:3f2a9c0d5e7b4a1c", "alignment_lag_frames": 0, "stems_model": "htdemucs_ft"},
+  "tracks": [{"id": "orig", "role": "original", "visible": false, "gain_db": 0.0, "mute": false, "solo": false,
+              "channel": "stereo", "eq": {"bypass": false, "bands": []}},
+             {"id": "bass", "role": "bass", "visible": true, "gain_db": 3.0, "mute": false, "solo": true,
+              "channel": "stereo", "eq": {"bypass": false, "bands": [
+                {"type": "lowcut", "freq": 40, "slope": 24}, {"type": "bell", "freq": 800, "gain": 4.0, "q": 1.2}]}}],
+  "master": {"gain_db": -2.0, "eq": {"bypass": false, "bands": [{"type": "highshelf", "freq": 8000, "gain": -2.0, "q": 0.7}]}},
+  "grid": {"beats": [0.512, 0.874, 1.236, 1.598, 1.96], "bars": [{"first_beat": 0, "beat_count": 1, "sig": [4, 4],
+           "exclude_from_count": true}, {"first_beat": 1, "beat_count": 4, "sig": [4, 4]}], "pickup_start": null,
+           "first_number": 1, "source": "edited", "manual_anchors": []},
+  "score": {"path": "partituren/rosanna.mscz", "sha256": "…"},
+  "score_map": {"segments": [{"rec": [1, 43], "score": [1, 43]}, {"rec": [44, 61], "score": [26, 43]}],
+                "needs_review": false},
+  "sections": [{"at": 12.43, "name": "Verse 1", "color": "#4a90d9", "cue": "Verse-1"}],
+  "markers": [{"at": 83.2, "text": "gitaar dubbel?"}],
+  "loops": [{"name": "Chorus 1", "start": 61.02, "end": 72.71}],
+  "playback": {"speed": 0.7, "pitch": {"semitones": 0, "cents": 0}, "snap": "beat",
+               "click": {"on": true, "gain_db": -6}, "preroll_bars": 1, "preroll_every_pass": false,
+               "count_in": false, "loop_gap_s": 1.0,
+               "position": 83.5, "loop": {"start": 61.02, "end": 72.71, "on": true}},
+  "clicktrack": null
+}

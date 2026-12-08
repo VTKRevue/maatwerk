@@ -1,0 +1,22 @@
+[package]
+name = "mw-core"
+description = "Maatwerk domain model: time model, sections/loops, commands, parser, project schema (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# float_roundtrip: f64 beat times must survive save/load bit-exactly (stable files, exact anchors).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+approx = { workspace = true }

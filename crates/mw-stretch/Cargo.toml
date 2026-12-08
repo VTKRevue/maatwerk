@@ -1,0 +1,30 @@
+[package]
+name = "mw-stretch"
+description = "Maatwerk time-stretchers: traits + Bungee FFI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# Bungee + shim are linked into this crate only (static); `links` guards against a second copy.
+links = "mw_bungee"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[features]
+# The conformance suite (`mw_stretch::conformance`); test code only. This crate's integration tests and examples
+# get it through the self dev-dependency below.
+conformance = []
+
+[dependencies]
+thiserror = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+
+[dev-dependencies]
+mw-stretch = { path = ".", features = ["conformance"] }
+approx = { workspace = true }
+hound = { workspace = true }

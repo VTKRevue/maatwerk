@@ -1,0 +1,145 @@
+# Build and test Maatwerk on Linux and Windows (DESIGN §13). Called by ci.yml (every push/PR to main) and by
+# release.yml (tags v*, with `package: true`: the release archives as artifacts).
+#
+# Windows toolchain: ONE switch, WINDOWS_TARGET below.
+#   x86_64-pc-windows-msvc  Visual Studio's cl.exe (preinstalled on windows-latest); the C runtime is linked in
+#                           (+crt-static, .cargo/config.toml). Bungee's MSVC build is the less tried path.
+#   x86_64-pc-windows-gnu   MSYS2 MinGW-w64 gcc (installed by the msys2 step); libstdc++, libgcc and winpthread
+#                           linked in (-static, .cargo/config.toml). Bungee upstream builds with MinGW.
+# Either way scripts/pe-imports.py checks that Maatwerk.exe needs no DLL outside Windows.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Make the release archives and upload them as artifacts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  WINDOWS_TARGET: x86_64-pc-windows-msvc
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The public repo, built into the binary: "Issue openen op GitHub", the update check, the manual links.
+  MAATWERK_REPO: VTKRevue/maatwerk
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+    env:
+      CC: gcc-12
+      CXX: g++-12
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: gcc-12
+      # Public builds: x86-64-v2 (own builds: v3 in .cargo/config.toml).
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C target-cpu=x86-64-v2
+      # The binary runs on glibc 2.35 and newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, …): gate.sh checks it.
+      MW_GLIBC_MAX: "2.35"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Environment
+        run: echo "MW_DEPS=$PWD/.deps" >>"$GITHUB_ENV"
+      - name: System packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libasound2-dev g++-12
+      - name: Rust (version from rust-toolchain.toml)
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal -c rustfmt -c clippy
+      - name: Cache the pinned sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-linux-${{ hashFiles('third_party/*/pin.env') }}
+      - name: Pinned sources (Bungee, SoundFont, uv, beat_this; checked against third_party/*/pin.env)
+        run: |
+          third_party/bungee/fetch.sh && third_party/soundfont/fetch.sh
+          third_party/uv/fetch.sh && third_party/beat_this/fetch.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Gate (fmt, clippy -D warnings, tests, release build, ldd/glibc/size)
+        run: scripts/gate.sh
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-about@0.9.3
+      - name: Licences of the Rust crates
+        run: cargo about generate about.hbs >target/rust-crates.html
+      - name: Package
+        if: inputs.package
+        run: scripts/package.sh linux target/release/maatwerk dist target/rust-crates.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.package
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (windows-latest)
+    runs-on: windows-latest
+    env:
+      # Only used with x86_64-pc-windows-gnu: MSYS2's MinGW (first on the PATH, before Strawberry Perl's gcc).
+      CC_x86_64_pc_windows_gnu: gcc
+      CXX_x86_64_pc_windows_gnu: g++
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
+    steps:
+      - name: LF line ends (the pinned sources are checked by their sha256)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Environment
+        run: echo "MW_DEPS=$(cygpath -m "$PWD/.deps")" >>"$GITHUB_ENV"
+      - name: MSYS2 MinGW-w64 (only for x86_64-pc-windows-gnu)
+        if: endsWith(env.WINDOWS_TARGET, '-gnu')
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+      - name: MinGW-w64 on the PATH (only for x86_64-pc-windows-gnu)
+        if: endsWith(env.WINDOWS_TARGET, '-gnu')
+        run: echo '${{ steps.msys2.outputs.msys2-location }}\mingw64\bin' >>"$GITHUB_PATH"
+      - name: Rust (version from rust-toolchain.toml)
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal -c rustfmt -c clippy -t "$WINDOWS_TARGET"
+      - name: Cache the pinned sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-windows-${{ hashFiles('third_party/*/pin.env') }}
+      - name: Pinned sources (Bungee, SoundFont, uv for Windows, beat_this; checked against third_party/*/pin.env)
+        run: |
+          third_party/bungee/fetch.sh && third_party/soundfont/fetch.sh
+          third_party/uv/fetch.sh --platform windows && third_party/beat_this/fetch.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ env.WINDOWS_TARGET }}
+      - name: Tests
+        run: cargo test --workspace --locked --target "$WINDOWS_TARGET"
+      - name: Release build
+        run: cargo build --release --locked -p maatwerk --target "$WINDOWS_TARGET"
+      - name: No DLLs outside Windows (C/C++ runtimes linked in)
+        run: python scripts/pe-imports.py "target/$WINDOWS_TARGET/release/maatwerk.exe"
+      - name: It starts
+        run: target/$WINDOWS_TARGET/release/maatwerk.exe --version
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-about@0.9.3
+      - name: Licences of the Rust crates
+        run: cargo about generate about.hbs >target/rust-crates.html
+      - name: Package
+        if: inputs.package
+        run: scripts/package.sh windows "target/$WINDOWS_TARGET/release/maatwerk.exe" dist target/rust-crates.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.package
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error

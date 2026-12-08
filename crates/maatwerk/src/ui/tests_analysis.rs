@@ -1,0 +1,286 @@
+//! UI of the analysis on this computer (S1): banner, installation window, progress in the top bar, stop in the
+//! menu, the separation model in Instellingen. Fake workers and a fake uv (`test_support::fake_analysis`).
+
+use std::time::{Duration, Instant};
+
+use egui_kittest::kittest::Queryable;
+
+use super::controller::{
+    BANNER_TEXT, INSTALL_BUTTON, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
+};
+use super::test_support::{T, fake_analysis, noise_wav, open_with_analysis, script, setup_with, temp_dir};
+use crate::settings::SeparationModel;
+
+/// A real (short) song with the analysis set up by `fake_analysis(installed, slow)`.
+fn song(installed: bool, slow: bool) -> (T, tempfile::TempDir) {
+    song_at(1600.0, installed, slow)
+}
+
+/// [`song`] in a window `w` px wide.
+fn song_at(w: f32, installed: bool, slow: bool) -> (T, tempfile::TempDir) {
+    let d = temp_dir("ui-ana");
+    let wav = d.path().join("lied.wav");
+    noise_wav(&wav);
+    let (dd, providers) = fake_analysis(d.path(), installed, slow);
+    let root = d.path().join("cache");
+    let t = setup_with(w, 1000.0, |app| {
+        open_with_analysis(&mut app.ctrl, &wav, &root, dd, providers)
+    });
+    (t, d)
+}
+
+/// Draws frames (real time passes for the workers) until `done`.
+fn frames_until(t: &mut T, what: &str, done: impl Fn(&T) -> bool) {
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(30) {
+        t.frames(1);
+        if done(t) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+#[test]
+fn the_banner_offers_the_installation_and_the_jobs_follow() {
+    let (mut t, _d) = song(false, false);
+    t.h.get_by_label(BANNER_TEXT);
+    t.press(INSTALL_BUTTON);
+    // The window says what and where, and installs on request.
+    t.h.get_by_label_contains("PyTorch (enkel CPU), Demucs en beat_this");
+    t.press(SETUP_CONFIRM);
+    assert!(t.app().ctrl.analysis_setup_running() || t.app().ctrl.analysis_installed());
+    assert!(
+        t.h.query_by_label(BANNER_TEXT).is_none(),
+        "no banner while installing"
+    );
+    frames_until(&mut t, "installed, analysed", |t| {
+        t.app().ctrl.state.grid().is_some()
+    });
+    assert!(t.app().ctrl.analysis_installed());
+}
+
+#[test]
+fn the_banner_can_be_dismissed() {
+    let (mut t, _d) = song(false, false);
+    t.press("Niet nu");
+    assert!(t.h.query_by_label(BANNER_TEXT).is_none());
+    // The menu still offers it.
+    t.menu(INSTALL_BUTTON);
+    t.h.get_by_label(SETUP_CONFIRM);
+    t.press("Annuleren");
+    assert!(!t.app().ctrl.analysis.confirm_open);
+}
+
+/// The user asked for one clear question with the sizes before anything is downloaded (0.4.0 step 4): the
+/// banner, the ☰ row and Instellingen only open the window; only its button starts uv.
+#[test]
+fn nothing_is_downloaded_before_the_question_is_answered() {
+    let (mut t, d) = song(false, false);
+    let data = d.path().join("data");
+    let untouched = |t: &T| {
+        !t.app().ctrl.analysis_setup_running()
+            && !data.join("venv").exists()
+            && !data.join("logs").join("setup.log").exists()
+    };
+    t.press(INSTALL_BUTTON);
+    t.frames(3);
+    // One question with the download size, then the disk space.
+    t.h.get_by_label(SETUP_QUESTION);
+    assert!(SETUP_QUESTION.contains("downloaden?") && SETUP_QUESTION.contains("GB"));
+    t.h.get_by_label_contains(&format!(
+        "Nodig: {SETUP_DISK} vrije schijfruimte in {}",
+        data.display()
+    ));
+    assert!(untouched(&t), "the window alone starts nothing");
+    t.press("Annuleren");
+    t.frames(3);
+    assert!(untouched(&t), "cancelled: nothing downloaded");
+    // Instellingen and the ☰ row open the same question.
+    t.press("Niet nu");
+    t.app_mut().settings_open = true;
+    t.frames(2);
+    t.press(INSTALL_BUTTON);
+    t.app_mut().settings_open = false;
+    t.frames(2);
+    t.h.get_by_label(SETUP_QUESTION);
+    assert!(untouched(&t));
+    t.press("Annuleren");
+    t.menu(INSTALL_BUTTON);
+    t.h.get_by_label(SETUP_QUESTION);
+    assert!(untouched(&t));
+    t.press(SETUP_CONFIRM);
+    assert!(t.app().ctrl.analysis_setup_running() || t.app().ctrl.analysis_installed());
+    frames_until(&mut t, "installed", |t| t.app().ctrl.analysis_installed());
+    assert!(data.join("logs").join("setup.log").is_file());
+}
+
+#[test]
+fn progress_in_the_top_bar_and_stop_in_the_menu() {
+    let (mut t, _d) = song(true, true);
+    assert!(t.h.query_by_label(BANNER_TEXT).is_none(), "installed: no banner");
+    frames_until(&mut t, "progress shown", |t| {
+        t.h.query_by_label_contains("Analyse: tellen… 40 %").is_some()
+    });
+    t.menu("Analyse stoppen");
+    frames_until(&mut t, "stopped", |t| !t.app().ctrl.analysis_busy());
+    t.frames(2);
+    assert!(t.h.query_by_label_contains("Analyse: tellen").is_none());
+    t.h.get_by_label_contains("Analyse gestopt");
+    // Start again from the menu.
+    t.menu("Analyse starten");
+    assert!(t.app().ctrl.analysis_busy());
+    t.app_mut().ctrl.cancel_analysis();
+    frames_until(&mut t, "stopped again", |t| !t.app().ctrl.analysis_busy());
+}
+
+#[test]
+fn the_separation_model_is_a_setting() {
+    let (mut t, _d) = song(true, false);
+    t.app_mut().settings_open = true;
+    t.frames(2);
+    t.h.get_by_label_contains("Geïnstalleerd in");
+    t.h.get_by_role_and_label(egui::Role::ComboBox, "Sporen scheiden")
+        .click();
+    t.frames(2);
+    t.press(SeparationModel::Fast.label());
+    assert_eq!(t.app().ctrl.settings.separation_model, SeparationModel::Fast);
+    frames_until(&mut t, "idle", |t| !t.app().ctrl.analysis_busy());
+}
+
+#[test]
+fn the_analysis_status_fits_the_top_bar_and_the_transport_stays_put() {
+    for w in [super::MIN_WIDTH, 960.0, 1100.0, 1280.0, 1920.0] {
+        let (mut t, _d) = song_at(w, true, true);
+        frames_until(&mut t, "status", |t| {
+            t.h.query_by_label_contains("Analyse: tellen…").is_some()
+        });
+        let play = t.h.get_by_label("Afspelen").rect();
+        let field = t.h.get_by_label("Opdracht").rect();
+        let time = t.h.get_by_label_contains(" / 0:30.0").rect();
+        assert!(
+            field.right() < time.left() && time.right() <= w,
+            "{field:?} {time:?} at {w}"
+        );
+        t.app_mut().ctrl.cancel_analysis();
+        frames_until(&mut t, "stopped", |t| !t.app().ctrl.analysis_busy());
+        t.frames(2);
+        if w >= 1060.0 {
+            assert_eq!(
+                t.h.get_by_label("Afspelen").rect(),
+                play,
+                "the transport moved at {w}"
+            );
+        }
+    }
+}
+
+/// Asks the window to close (the window manager's close button).
+fn request_close(t: &mut T) {
+    (t.h.input_mut().viewports)
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    t.frames(1);
+}
+
+fn close_cancelled(t: &T) -> bool {
+    t.h.output().viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
+}
+
+#[test]
+fn closing_while_the_stems_are_separated_asks_first() {
+    let d = temp_dir("ui-ana");
+    let wav = d.path().join("lied.wav");
+    noise_wav(&wav);
+    let (dd, mut providers) = fake_analysis(d.path(), true, false);
+    let sep = d.path().join("sep-endless.sh");
+    script(
+        &sep,
+        "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         echo '{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.3,\"message\":\"segment\"}'\n\
+         while read line; do case \"$line\" in *cancel*) exit 0;; esac; done",
+    );
+    providers.separator.command = vec!["/bin/sh".into(), sep.display().to_string()];
+    let root = d.path().join("cache");
+    let mut t = setup_with(1600.0, 1000.0, |app| {
+        open_with_analysis(&mut app.ctrl, &wav, &root, dd, providers)
+    });
+    // Without a separation running, closing is not held up.
+    request_close(&mut t);
+    assert!(!close_cancelled(&t) && !t.app().close_asked);
+    frames_until(&mut t, "separating", |t| {
+        t.app().ctrl.separating().is_some_and(|f| f > 0.2)
+    });
+    request_close(&mut t);
+    assert!(close_cancelled(&t));
+    t.frames(2);
+    t.h.get_by_label_contains("Sporen scheiden is bezig (30 %). Afsluiten stopt het");
+    t.press("Annuleren");
+    assert!(!t.app().close_asked);
+    assert!(t.app().ctrl.separating().is_some(), "still separating");
+    request_close(&mut t);
+    t.frames(2);
+    t.press("Afsluiten");
+    // Confirmed: the next close request goes through.
+    request_close(&mut t);
+    assert!(!close_cancelled(&t));
+    t.app_mut().ctrl.cancel_analysis();
+    frames_until(&mut t, "stopped", |t| !t.app().ctrl.analysis_busy());
+}
+
+#[test]
+fn stems_wait_in_a_banner_while_playing() {
+    let (mut t, _d) = song(true, false);
+    t.app_mut().ctrl.play_pause();
+    frames_until(&mut t, "the banner", |t| t.app().ctrl.stems_waiting());
+    t.frames(2);
+    t.h.get_by_label(&format!("{STEMS_READY} —"));
+    t.press("Nu laden");
+    frames_until(&mut t, "loaded", |t| {
+        !t.app().ctrl.loading()
+            && t.app()
+                .ctrl
+                .loaded_tracks
+                .iter()
+                .any(|id| id.as_str() == "vocals")
+    });
+    t.frames(2);
+    assert!(t.h.query_by_label("Nu laden").is_none());
+    frames_until(&mut t, "idle", |t| !t.app().ctrl.analysis_busy());
+}
+
+#[test]
+fn a_declined_analysis_grid_comes_back_from_the_rooster_window() {
+    let (mut t, _d) = song(true, false);
+    frames_until(&mut t, "the grid", |t| t.app().ctrl.state.grid().is_some());
+    // Idle with the stems loaded (the queue can be idle a frame before its last update is polled).
+    frames_until(&mut t, "idle", |t| {
+        let c = &t.app().ctrl;
+        !c.analysis_busy() && !c.loading() && c.loaded_tracks.iter().any(|id| id.as_str() == "vocals")
+    });
+    let analysis = t.app().ctrl.state.grid().cloned();
+    // An offer in the banner, declined.
+    t.app_mut().ctrl.pending_grid = analysis.clone();
+    t.frames(2);
+    t.h.get_by_label("Verfijnd rooster klaar — toepassen?");
+    t.press("Nee, mijn rooster houden");
+    assert!(t.app().ctrl.pending_grid.is_none());
+    // Without a grid now; the edit bar brings the analysis grid back (asks first; undoable).
+    assert!(
+        t.app_mut()
+            .ctrl
+            .execute_or_toast(mw_core::GridCmd::ReplaceGrid { grid: None })
+    );
+    t.key(egui::Key::G, egui::Modifiers::NONE);
+    t.press(super::grid_edit::BACK);
+    t.h.get_by_label_contains("Je rooster vervangen door dat van de analyse?");
+    t.press("Vervangen");
+    assert_eq!(t.app().ctrl.state.grid().cloned(), analysis);
+    t.app_mut().ctrl.undo();
+    assert!(t.app().ctrl.state.grid().is_none());
+}

@@ -1,0 +1,20 @@
+# Portable build settings. Machine-specific paths (CARGO_HOME, CARGO_TARGET_DIR, compilers, linker) belong in
+# scripts/env.local.sh, read by scripts/env.sh. No target-dir here: CI and other machines use ./target.
+#
+# CPU level: a `RUSTFLAGS` env var replaces these lines; the build stays correct without them (just less tuned).
+# mw-stretch's build.rs compiles Bungee for the same level (from the target features).
+
+[target.x86_64-unknown-linux-gnu]
+# Own builds: x86-64-v3 (AVX2/FMA). The public builds (.github/workflows) use x86-64-v2 via
+# CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS. No libstdc++/libgcc_s at runtime (DESIGN §13): both are linked
+# statically by mw-stretch's build.rs, independent of any rustflags.
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+# Windows (band members' PCs, DESIGN §1): x86-64-v2; MSVC with the C runtime linked in (no VC++ redistributable).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "target-feature=+crt-static"]
+
+# MinGW (the alternative Windows toolchain, DESIGN §13): `-static` links libstdc++, libgcc and winpthread into the
+# exe (no MinGW DLLs next to it).
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v2", "-C", "link-arg=-static"]

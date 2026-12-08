@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Maatwerk
+GenericName=Nummers uitschrijven
+Comment=Vertragen, loopen en maten tellen om nummers op het gehoor uit te schrijven
+Exec=maatwerk %f
+Icon=be.revue.Maatwerk
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/ogg;audio/mp4;application/x-maatwerk-package;application/x-maatwerk-project;
+StartupWMClass=be.revue.Maatwerk

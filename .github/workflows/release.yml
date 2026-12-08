@@ -1,0 +1,50 @@
+# A tag v<version> (pushed with the release commit, DESIGN §13): build and test on Linux and Windows (build.yml),
+# then a GitHub release with maatwerk-<v>-linux-x86_64.tar.gz, maatwerk-<v>-windows-x86_64.zip and SHA256SUMS.txt.
+# The release text is the commit message without its first line ("Maatwerk <version>").
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Tag matches Cargo.toml
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          want="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml)"
+          [[ "$GITHUB_REF_NAME" == "v$want" ]] || { echo "tag $GITHUB_REF_NAME, Cargo.toml version $want"; exit 1; }
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      package: true
+
+  publish:
+    name: GitHub release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and release text
+        run: |
+          (cd dist && sha256sum -- * >SHA256SUMS.txt && cat SHA256SUMS.txt)
+          git log -1 --format=%b >release-notes.md
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          name: Maatwerk ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true

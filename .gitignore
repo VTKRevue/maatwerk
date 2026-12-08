@@ -1,0 +1,38 @@
+# Build output and the pinned third-party sources (scripts/env.sh: ./target, MW_DEPS = ./.deps by default)
+/target/
+**/target/
+*.rlib
+/.deps/
+# Machine-specific settings read by scripts/env.sh
+/scripts/env.local.sh
+# Audio, stems, renders and soundfonts: never in git (large; fetched or made locally)
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.aac
+*.sf2
+*.mscz
+*.mid
+*.npz
+# Python
+__pycache__/
+*.pyc
+.venv/
+# Local project/test files
+*.maatwerk.json.bak
+*.tmp
+/dist/
+# Editors
+*.swp
+.idea/
+.vscode/
+fase0b/dist/
+# Agent worktrees (Claude Code)
+/.claude/
+# Small test fixtures we made ourselves (T5)
+!crates/maatwerk/tests/fixtures/score/*.mscz
+!crates/maatwerk/tests/fixtures/score/*.mid
+# Vendored third-party archives (third_party/*/fetch.sh links them here; a build with analysis ships the files)
+/workers/vendor/

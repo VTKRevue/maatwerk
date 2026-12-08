@@ -1,0 +1,28 @@
+# cargo-about (https://github.com/EmbarkStudios/cargo-about): the licences of the Rust crates in the release
+# builds, `cargo about generate about.hbs > rust-crates.html` (.github/workflows; DESIGN §13). Our own crates are
+# `publish = false` and skipped; dev-dependencies (tests) are not shipped.
+accepted = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-1-Clause",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "MPL-2.0",
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+[private]
+ignore = true

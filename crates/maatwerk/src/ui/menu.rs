@@ -1,0 +1,795 @@
+//! The "☰" menu in the top bar (DESIGN §7.1) and its small windows: Rooster, Loops, Sporen (and Partituur,
+//! `ui::score`).
+//!
+//! The menu holds what is needed now and then, like a desktop menu: groups with small dim headers (BESTAND:
+//! "Openen…" with "map met sporen…" (S3) and "pad typen…" on its row (the typed path also opens when the file
+//! dialog failed), attach an analysis folder, the project; NUMMER: the grid tools, the saved loops, the track
+//! options, notes, score, the analysis in one row; WEERGAVE: EQ panel, piano, mini window, shortcuts, settings,
+//! "Probleem melden…" (the diagnostics report, DESIGN §11; `ui::support`)), the user's keys right-aligned and dim, and one dim status line at the bottom
+//! (where the project is saved, which audio engine runs). Labels are infinitives ("Analysemap koppelen…") or the
+//! name of the window they open ("Rooster…"). It fits 720 px in the worst case; in a smaller window the rows
+//! scroll (with a solid scroll bar, not one that only shows on hover); the status line stays below them. Rooster,
+//! Loops and Sporen open as small movable windows, so they stay open while the song plays.
+
+use egui::{Button, Color32, Frame, Id, Margin, RichText, Stroke, TextEdit, Ui, vec2};
+use mw_core::Action;
+use mw_core::command::{LoopCmd, MixerCmd};
+use mw_core::time::format_time;
+
+use super::app::{DialogKind, MaatwerkApp};
+use super::controller::{
+    INSTALL_BUTTON, RESEPARATE, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, WINDOWS_EXPERIMENTAL,
+};
+use super::keys::with_key;
+use super::theme;
+
+/// Accessible label (and tests' handle) of the menu button.
+pub const MENU: &str = "Menu";
+/// The menu row of the MIDI play-along (MS1).
+pub const MIDI_ROW: &str = "MIDI meespelen…";
+/// The menu row that saves the diagnostics report and says how to report a problem (DESIGN §11, phase 4a step 4).
+pub const REPORT_PROBLEM: &str = super::support::MENU_ROW;
+
+/// Which small windows of the menu are open, and the saved loop being renamed.
+#[derive(Debug, Default)]
+pub struct Tools {
+    /// "Rooster…"
+    pub grid: bool,
+    /// "Loops…"
+    pub loops: bool,
+    /// "Sporen…"
+    pub tracks: bool,
+    /// "MIDI meespelen…" (MS1)
+    pub midi: bool,
+    /// "Notities en markers…" (phase 4a)
+    pub notes: bool,
+    /// Open the menu on the next frame (demo scenes).
+    pub open_menu: bool,
+    /// Open the "Loop-opties" popup on the next frame (demo scenes).
+    pub open_loop_options: bool,
+    /// Saved loop being renamed: index, the text typed so far, and whether the field still has to take the focus.
+    pub rename: Option<(usize, String, bool)>,
+    /// The menu shows the typed-path field ("pad typen…", or the file dialog failed).
+    pub path_field: bool,
+    /// The typed-path field takes the focus on the next frame.
+    pub path_focus: bool,
+}
+
+/// The menu row that renames the song (title and artist).
+pub const RENAME_SONG: &str = "Naam en artiest…";
+/// The menu row of a project (phase 4a step 2; only with a show open).
+pub const SHOW_WINDOW: &str = "Project…";
+
+/// Where the project is saved (or why not), with its colour; `None` without a song.
+pub fn save_status(app: &MaatwerkApp) -> Option<(String, Color32)> {
+    let s = app.ctrl.session.as_ref()?;
+    Some(match app.ctrl.save_error() {
+        _ if !s.autosave => ("demo: wordt niet bewaard".to_owned(), theme::TEXT_DIM),
+        Some(e) => (format!("Niet bewaard: {e}"), theme::ERROR),
+        None if app.ctrl.save_pending() => ("wijzigingen worden bewaard…".to_owned(), theme::TEXT_DIM),
+        None => (
+            format!(
+                "bewaard in {}",
+                s.project_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            theme::TEXT_DIM,
+        ),
+    })
+}
+
+/// The "☰" button and its menu.
+pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let config = egui::containers::menu::MenuConfig::new()
+        // The typed path needs clicks inside the menu; every item closes it itself.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    // The menu opens below the button: its rows never start above this (see the height below).
+    let below_button = ui.next_widget_position().y + 36.0;
+    let (resp, _) =
+        egui::containers::menu::MenuButton::from_button(Button::new("").min_size(vec2(38.0, 36.0)))
+            .config(config)
+            .ui(ui, |ui| {
+                // A short window (600 px): the menu scrolls instead of running off the screen. The popup offers
+                // less height than the screen has, so the height is set explicitly: the content's height of the
+                // last frame, at most down to the screen's bottom edge.
+                // The status line stays below the scrolling rows (its height of the last frame). The top is
+                // taken as at least just below the button: a popup that did not fit is placed elsewhere by egui,
+                // and measuring from there would keep it from fitting below the button again.
+                let id = ui.scope_id().with("menu-inhoud");
+                let (content_h, status_h) = ui.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or((0.0, 40.0));
+                let top = ui.next_widget_position().y.max(below_button);
+                let fit_h = (ui.ctx().content_rect().bottom() - top - 12.0 - status_h).max(160.0);
+                let h = fit_h.min(content_h);
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                let out = egui::ScrollArea::vertical()
+                    .max_height(fit_h)
+                    .min_scrolled_height(h)
+                    .show(ui, |ui| items(app, ui));
+                let top = ui.cursor().top();
+                status_line(app, ui);
+                let status_h = ui.cursor().top() - top;
+                ui.data_mut(|d| d.insert_temp(id, (out.content_size.y, status_h)));
+            });
+    let r = resp.rect.shrink2(vec2(12.0, 13.0));
+    let p = ui.painter();
+    for k in 0..3 {
+        let y = r.top() + k as f32 * r.height() / 2.0;
+        p.line_segment(
+            [egui::pos2(r.left(), y), egui::pos2(r.right(), y)],
+            Stroke::new(2.0, theme::TEXT),
+        );
+    }
+    if std::mem::take(&mut app.tools.open_menu) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+    }
+    let resp = resp.on_hover_text("Menu: openen, rooster, loops, sporen, klavier, sneltoetsen, instellingen");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, MENU));
+}
+
+/// Width of the menu.
+const MENU_W: f32 = 300.0;
+/// Height of one menu row (26: the worst case fits 720 px).
+const ROW_H: f32 = 26.0;
+/// Left edge of the row labels (the check mark of a toggle sits before it) and right margin of the key hints.
+const LABEL_X: f32 = 24.0;
+const KEY_PAD: f32 = 12.0;
+
+/// A small dim group header ("BESTAND").
+fn group(ui: &mut Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.scope(|ui| {
+        // As high as the text, not a widget row.
+        ui.spacing_mut().interact_size.y = 14.0;
+        ui.horizontal(|ui| {
+            ui.add_space(LABEL_X);
+            ui.label(RichText::new(title).size(10.5).color(theme::TEXT_DIM));
+        });
+    });
+    ui.add_space(2.0);
+}
+
+/// The thin line between groups (and above the status line).
+fn rule(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(4.0));
+}
+
+/// The hint on a row that needs an open song.
+const NEEDS_SONG: &str = "Open eerst een nummer";
+
+/// One menu row like a desktop menu: label on the left, the user's key for `action` right-aligned and dim, a check
+/// mark when `checked`. Its accessible name is `"{label} ({key})"` (as [`with_key`]). Clicking closes the menu.
+fn row(
+    ui: &mut Ui,
+    enabled: bool,
+    label: &str,
+    action: Option<Action>,
+    checked: bool,
+    keymap: &mw_core::action::Keymap,
+) -> bool {
+    row_with(ui, enabled, NEEDS_SONG, label, action, checked, keymap, 0.0)
+}
+
+/// [`row`] with its own hint for when it is disabled, and `right` px at its right end left free (for [`link`]s).
+#[allow(clippy::too_many_arguments)]
+fn row_with(
+    ui: &mut Ui,
+    enabled: bool,
+    disabled_hint: &str,
+    label: &str,
+    action: Option<Action>,
+    checked: bool,
+    keymap: &mw_core::action::Keymap,
+    right: f32,
+) -> bool {
+    let key = action.and_then(|a| super::keys::key_hint(keymap, a));
+    let name = action.map_or_else(|| label.to_owned(), |a| with_key(keymap, label, a));
+    let r = ui
+        .add_enabled_ui(enabled, |ui| {
+            let size = vec2(ui.available_width() - right, ROW_H);
+            let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+            let p = ui.painter();
+            if r.hovered() && enabled {
+                p.rect_filled(rect.shrink2(vec2(4.0, 1.0)), 6, theme::SURFACE2);
+            }
+            let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+            if checked {
+                p.text(
+                    egui::pos2(rect.left() + 8.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "✓",
+                    theme::prop(13.0),
+                    theme::ACCENT_SOFT,
+                );
+            }
+            p.text(
+                egui::pos2(rect.left() + LABEL_X, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                theme::prop(14.0),
+                color,
+            );
+            if let Some(k) = &key {
+                p.text(
+                    egui::pos2(rect.right() - KEY_PAD, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    k,
+                    theme::prop(12.0),
+                    theme::TEXT_DIM,
+                );
+            }
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, &name));
+            r
+        })
+        .inner
+        .on_disabled_hover_text(disabled_hint);
+    if r.clicked() {
+        ui.close();
+    }
+    r.clicked()
+}
+
+/// A small dim text button at the right of a row ("map met sporen…"): brighter on hover.
+fn link(ui: &mut Ui, text: &str, tip: &str) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::prop(12.0), theme::TEXT_DIM);
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, ROW_H), egui::Sense::click());
+    let color = if r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    ui.painter().text(
+        rect.left_center() + vec2(4.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        text,
+        theme::prop(12.0),
+        color,
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    r.on_hover_text(tip)
+}
+
+/// "Openen…" with "map met sporen…" and "pad typen…" at its right (one row: the menu must fit 720 px).
+fn open_row(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if row_with(ui, true, "", OPEN, None, false, km, OPEN_LINKS_W) {
+            app.pick(DialogKind::Open);
+        }
+        if link(ui, STEMS_FOLDER, "Een map met losse sporen openen (S3)").clicked() {
+            ui.close();
+            app.pick(DialogKind::StemsFolder);
+        }
+        if link(ui, TYPE_PATH, "Een pad typen in plaats van de bestandskiezer").clicked() {
+            app.tools.path_field = !app.tools.path_field;
+            app.tools.path_focus = app.tools.path_field;
+        }
+    });
+}
+
+/// Width left free for the links of [`open_row`].
+const OPEN_LINKS_W: f32 = 190.0;
+/// The menu's first row.
+pub const OPEN: &str = "Openen…";
+/// The link that opens a folder of stems (S3).
+pub const STEMS_FOLDER: &str = "map met sporen…";
+/// The link that shows the typed-path field.
+pub const TYPE_PATH: &str = "pad typen…";
+/// The row that attaches an analysis folder.
+pub const ATTACH_ANALYSIS: &str = "Analysemap koppelen…";
+
+fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
+    ui.set_width(MENU_W);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let has = app.ctrl.has_session();
+    let km = app.keymap.clone();
+    let v = app.ctrl.state.view.clone();
+    // The menu fits 720 px in the worst case (analysis on this computer, a project open, a song with a grid:
+    // `the_menu_reaches_everything_the_side_column_had`): rows are folded where they belong together.
+    group(ui, "BESTAND");
+    open_row(app, ui, &km);
+    // The typed path: a fallback for when there is no file dialog (it opens by itself when the dialog failed).
+    if app.tools.path_field {
+        path_field(app, ui, has);
+    }
+    if row(ui, has, ATTACH_ANALYSIS, None, false, &km) {
+        app.pick(DialogKind::AnalysisDir);
+    }
+    // Projects (phase 4a step 2): one row, only with a show (a new project starts from the song list: "Project
+    // maken met dit nummer…"; adding songs and the package are in the Project… window).
+    let show = app.ctrl.show.is_some();
+    if show && row(ui, true, SHOW_WINDOW, None, false, &km) {
+        app.show_view.window = true;
+    }
+    rule(ui);
+    group(ui, "NUMMER");
+    if row(ui, has, "Rooster…", None, false, &km) {
+        app.tools.grid = true;
+    }
+    let gridded = app.ctrl.state.grid().is_some();
+    let no_grid = if has { NO_GRID } else { NEEDS_SONG };
+    if row_with(
+        ui,
+        gridded,
+        no_grid,
+        super::grid_edit::OPEN,
+        Some(Action::PanelGridEdit),
+        v.grid_edit_open,
+        &km,
+        0.0,
+    ) {
+        app.ctrl.run_action(Action::PanelGridEdit);
+    }
+    if row(ui, has, RENAME_SONG, None, false, &km) {
+        super::show::open_name_dialog(app);
+    }
+    if row(ui, has, "Loops…", None, false, &km) {
+        app.tools.loops = true;
+    }
+    if row(ui, has, "Sporen…", None, false, &km) {
+        app.tools.tracks = true;
+    }
+    // A dot when the song has notes that are not on screen (the panel does not fit).
+    let unseen = super::notes::unseen(app);
+    if row_with(ui, has, NEEDS_SONG, super::notes::MENU_ROW, None, false, &km, 0.0) {
+        app.tools.notes = true;
+    }
+    if unseen {
+        let label_w = (ui.painter())
+            .layout_no_wrap(super::notes::MENU_ROW.to_owned(), theme::prop(14.0), theme::TEXT)
+            .size()
+            .x;
+        let at = egui::pos2(
+            ui.min_rect().left() + LABEL_X + label_w + 8.0,
+            ui.cursor().top() - ROW_H / 2.0,
+        );
+        ui.painter().circle_filled(at, 3.5, theme::ACCENT);
+    }
+    // T5: link a score first; afterwards the window.
+    let linked = app.ctrl.state.project.score.is_some();
+    if row(
+        ui,
+        has,
+        if linked {
+            "Partituur…"
+        } else {
+            "Partituur koppelen…"
+        },
+        None,
+        false,
+        &km,
+    ) {
+        if linked {
+            app.score.open = true;
+        } else {
+            app.pick(DialogKind::Score);
+        }
+    }
+    // MS2: an empty band score with the grid's bars, linked as the score.
+    let busy = app.empty_score_busy();
+    if row_with(
+        ui,
+        gridded && !busy,
+        if busy {
+            "MuseScore is er nog mee bezig"
+        } else {
+            no_grid
+        },
+        super::empty_score::MENU_ROW,
+        None,
+        false,
+        &km,
+        0.0,
+    ) {
+        app.start_empty_score();
+    }
+    // MS1: the window offers the linked score (MuseScore) or a .mid file.
+    if row(ui, has, MIDI_ROW, None, app.ctrl.midi_active(), &km) {
+        app.tools.midi = true;
+    }
+    analysis_rows(app, ui, &km);
+    rule(ui);
+    group(ui, "WEERGAVE");
+    if row(ui, has, "EQ-paneel", Some(Action::PanelEq), v.eq_open, &km) {
+        app.ctrl.run_action(Action::PanelEq);
+    }
+    if row(ui, has, "Klavier", Some(Action::PanelPiano), v.piano_open, &km) {
+        app.ctrl.run_action(Action::PanelPiano);
+    }
+    if row(ui, true, "Mini-venster", Some(Action::ViewMini), v.mini_open, &km) {
+        app.ctrl.run_action(Action::ViewMini);
+    }
+    if row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, &km) {
+        app.ctrl.state.view.shortcuts_open = true;
+    }
+    if row(ui, true, "Instellingen…", None, false, &km) {
+        app.settings_open = true;
+    }
+    if row(ui, true, REPORT_PROBLEM, None, false, &km) {
+        super::support::open_problem(app);
+    }
+}
+
+/// One dim status line below the rows: where the song is saved and which audio engine runs.
+fn status_line(app: &MaatwerkApp, ui: &mut Ui) {
+    ui.set_max_width(MENU_W);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    rule(ui);
+    let (save, color) = save_status(app).unwrap_or_else(|| ("geen nummer open".to_owned(), theme::TEXT_DIM));
+    Frame::new()
+        .inner_margin(Margin {
+            left: LABEL_X as i8,
+            right: 8,
+            top: 2,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            // Left-aligned (the menu's layout is justified, which would stretch the spaces of a wrapped line).
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(
+                    RichText::new(format!("{save} · geluid: {}", app.ctrl.engine_kind.label()))
+                        .size(11.0)
+                        .color(color),
+                );
+            });
+        });
+    ui.add_space(4.0);
+}
+
+/// The typed-path field's buttons: open the path, or attach it (an analysis folder, or a `.mscz` as the score).
+pub const PATH_OPEN: &str = "Openen";
+pub const PATH_ATTACH: &str = "Koppelen";
+
+/// The hint on a row that needs a grid, with a song open.
+const NO_GRID: &str = "Nog geen rooster";
+
+/// The analysis on this computer (S1), one row: install it, start/stop the jobs of the open song, or (stems made
+/// by the fast model, nothing else to do) separate again with the good model (the old stems stay until the new
+/// ones are there).
+fn analysis_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
+    let c = &app.ctrl;
+    if c.analysis.data.is_none() {
+        return;
+    }
+    if c.analysis_setup_running() {
+        if row(ui, true, "Installeren stoppen", None, false, km) {
+            app.ctrl.cancel_setup();
+        }
+    } else if !c.analysis_installed() {
+        if row(ui, true, INSTALL_BUTTON, None, false, km) {
+            app.ctrl.analysis.confirm_open = true;
+        }
+    } else if c.analysis_busy() {
+        if row(ui, true, "Analyse stoppen", None, false, km) {
+            app.ctrl.cancel_analysis();
+        }
+    } else if c.can_reseparate() && !c.can_start_analysis() {
+        if row(ui, true, RESEPARATE, None, false, km) {
+            app.ctrl.reseparate();
+        }
+    } else if row(ui, c.can_start_analysis(), "Analyse starten", None, false, km) {
+        app.ctrl.start_analysis();
+    }
+}
+
+/// "Analyse installeren…": one question with the download size and the disk space; nothing is downloaded before
+/// the user clicks [`SETUP_CONFIRM`] (DESIGN §6.5).
+pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
+    if !app.ctrl.analysis.confirm_open {
+        return;
+    }
+    let mut open = true;
+    let mut install = false;
+    let mut cancel = false;
+    let place = app
+        .ctrl
+        .analysis
+        .data
+        .as_ref()
+        .map(|d| d.root.display().to_string())
+        .unwrap_or_default();
+    egui::Window::new("Analyse installeren")
+        .id(Id::unique("analyse-installeren"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0])
+        .frame(
+            Frame::window(&ctx.global_style())
+                .fill(theme::BAR_BG)
+                .inner_margin(Margin::same(18)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(SETUP_QUESTION).strong().size(15.0));
+            ui.add_space(6.0);
+            ui.label(format!(
+                "Eenmalig: een eigen Python-omgeving met PyTorch (enkel CPU), Demucs en beat_this, en de modellen. \
+                 Nodig: {SETUP_DISK} vrije schijfruimte in {place}, plus ±150 MB per geanalyseerd nummer. Het \
+                 downloaden en installeren duurt enkele minuten."
+            ));
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Daarna telt Maatwerk bij elk nieuw nummer de maten (±1–2 min) en scheidt het de sporen \
+                     (±15 min op een laptop), op de achtergrond en met lage prioriteit: afspelen blijft gewoon \
+                     werken.",
+                )
+                .color(theme::TEXT3),
+            );
+            if cfg!(windows) {
+                ui.add_space(6.0);
+                ui.label(RichText::new(WINDOWS_EXPERIMENTAL).color(theme::TEXT3));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                install = ui.button(SETUP_CONFIRM).clicked();
+                cancel = ui.button("Annuleren").clicked();
+            });
+        });
+    if install {
+        app.ctrl.start_setup();
+    } else if cancel || !open {
+        app.ctrl.analysis.confirm_open = false;
+    }
+}
+
+/// The typed-path row: a field and Openen / Koppelen.
+fn path_field(app: &mut MaatwerkApp, ui: &mut Ui, has: bool) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(LABEL_X - 6.0);
+        let r = ui.add(
+            TextEdit::singleline(&mut app.path_text)
+                .hint_text("pad naar een nummer of map")
+                .desired_width(MENU_W - LABEL_X - 146.0),
+        );
+        if std::mem::take(&mut app.tools.path_focus) {
+            r.request_focus();
+        }
+        let typed = !app.path_text.trim().is_empty();
+        if ui.add_enabled(typed, Button::new(PATH_OPEN)).clicked() {
+            app.open_typed(DialogKind::Open);
+            ui.close();
+        }
+        if ui.add_enabled(typed && has, Button::new(PATH_ATTACH)).clicked() {
+            app.open_typed(DialogKind::AnalysisDir);
+            ui.close();
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// Draws the menu's open windows.
+pub fn windows(app: &mut MaatwerkApp, ctx: &egui::Context) {
+    if !app.ctrl.has_session() {
+        return;
+    }
+    // Side by side below the top bar, so open windows do not hide each other (egui keeps them on screen).
+    let mut open = app.tools.grid;
+    tool_window(ctx, "Rooster", &mut open, 0, |ui| grid_tools(app, ui));
+    app.tools.grid = open;
+    let mut open = app.tools.loops;
+    tool_window(ctx, "Loops", &mut open, 1, |ui| loops(app, ui));
+    app.tools.loops = open;
+    if !open {
+        app.tools.rename = None;
+    }
+    let mut open = app.tools.tracks;
+    tool_window(ctx, "Sporen", &mut open, 2, |ui| tracks(app, ui));
+    app.tools.tracks = open;
+    super::score::window(app, ctx);
+    super::midi::window(app, ctx);
+    super::notes::window(app, ctx);
+}
+
+fn tool_window(ctx: &egui::Context, title: &str, open: &mut bool, k: usize, add: impl FnOnce(&mut Ui)) {
+    if !*open {
+        return;
+    }
+    egui::Window::new(title)
+        .id(Id::unique(("menu-venster", title)))
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(egui::pos2(24.0 + 372.0 * k as f32, 90.0))
+        .frame(
+            Frame::window(&ctx.global_style())
+                .fill(theme::BAR_BG)
+                .inner_margin(Margin::same(14)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(320.0);
+            add(ui);
+        });
+}
+
+/// The grid status line: where the grid comes from, bars, tempo.
+fn grid_status(app: &MaatwerkApp) -> String {
+    match app.ctrl.state.grid() {
+        None => "geen rooster: maten nog niet bekend".to_owned(),
+        Some(g) => {
+            let src = match &g.source {
+                mw_core::GridSource::Auto { provider, .. } => format!("automatisch ({provider})"),
+                mw_core::GridSource::Manual => "met de hand".to_owned(),
+                mw_core::GridSource::Edited => "bewerkt".to_owned(),
+            };
+            format!(
+                "{src} · {} maten · {} · {:.0} BPM",
+                g.bar_count(),
+                g.typical_sig(),
+                g.median_bpm()
+            )
+        }
+    }
+}
+
+/// The Rooster window: where the grid comes from, "Rooster bewerken…" (everything else is in that bar), and for a
+/// song without analysis the manual grid from downbeats (T2).
+fn grid_tools(app: &mut MaatwerkApp, ui: &mut Ui) {
+    ui.label(RichText::new(grid_status(app)).size(12.0).color(theme::TEXT3));
+    let hint = super::keys::key_hint(&app.keymap, Action::PanelGridEdit);
+    let label = match &hint {
+        Some(k) => format!("{} ({k})", super::grid_edit::OPEN),
+        None => super::grid_edit::OPEN.to_owned(),
+    };
+    if ui
+        .button(label)
+        .on_hover_text(
+            "Een balk onder de tijdlijn: tellen groeperen (bv. ÷3 voor triolen, ×2 voor halve tijd), tel 1 \
+             verschuiven, maatnummers, maatstrepen, stukken met een eigen tempo of maatsoort, meetikken, tellen \
+             verslepen, terug naar de analyse",
+        )
+        .clicked()
+    {
+        app.ctrl.state.view.grid_edit_open = true;
+    }
+    if app.ctrl.can_reapply_analysis_grid() {
+        return;
+    }
+    // Downbeats at the heard position (T2), for a song without analysis.
+    ui.separator();
+    ui.label(RichText::new("Handmatig rooster").strong())
+        .on_hover_text("Een rooster uit downbeats die je zelf zet (meetikken: in Rooster bewerken)");
+    ui.horizontal(|ui| {
+        let l = ui.label("Maat");
+        ui.add(egui::DragValue::new(&mut app.downbeat_number).range(-8..=999))
+            .labelled_by(l.id);
+        let r = ui
+            .button("begint hier")
+            .on_hover_text("Zet de downbeat van deze maat op de afspeelpositie (wat je nu hoort)");
+        if r.clicked() {
+            app.ctrl.place_downbeat(app.downbeat_number);
+            app.downbeat_number += 8;
+        }
+    });
+    ui.horizontal(|ui| {
+        let l = ui.label("Tellen per maat");
+        let mut bpb = app.ctrl.grid_draft.params.beats_per_bar;
+        if ui
+            .add(egui::DragValue::new(&mut bpb).range(1..=12))
+            .labelled_by(l.id)
+            .changed()
+        {
+            app.ctrl.grid_draft.params.beats_per_bar = bpb;
+            app.ctrl.grid_draft.params.sig = mw_core::TimeSig::new(bpb, 4);
+        }
+    });
+    let drafts = app.ctrl.grid_draft.anchors.clone();
+    if !drafts.is_empty() {
+        let txt: Vec<String> = drafts
+            .iter()
+            .map(|a| format!("maat {} @ {}", a.number, format_time(a.time.0)))
+            .collect();
+        ui.label(RichText::new(txt.join(", ")).size(11.0).color(theme::METER));
+        if ui.small_button("Downbeats wissen").clicked() {
+            app.ctrl.clear_grid_draft();
+        }
+    }
+}
+
+fn loops(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let saved = app.ctrl.state.project.loops.clone();
+    if saved.is_empty() {
+        ui.label(
+            RichText::new("Nog geen bewaarde loops.")
+                .size(12.0)
+                .color(theme::TEXT3),
+        );
+    }
+    for (i, l) in saved.iter().enumerate() {
+        let label = super::topbar::loop_label(&app.ctrl.state, l.start, l.end);
+        let name = l.name.clone().unwrap_or_else(|| format!("Loop {}", i + 1));
+        ui.horizontal(|ui| match app.tools.rename.as_mut().filter(|(k, _, _)| *k == i) {
+            Some((_, text, focus)) => {
+                let r = ui.add(TextEdit::singleline(text).desired_width(200.0));
+                if std::mem::take(focus) {
+                    r.request_focus();
+                }
+                let (enter, esc) = ui.input(|inp| {
+                    (
+                        inp.key_pressed(egui::Key::Enter),
+                        inp.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if esc {
+                    app.tools.rename = None;
+                } else if (enter && r.lost_focus()) || ui.button("OK").clicked() {
+                    let name = text.trim().to_owned();
+                    let name = (!name.is_empty()).then_some(name);
+                    app.ctrl.execute_or_toast(LoopCmd::Rename { index: i, name });
+                    app.tools.rename = None;
+                }
+            }
+            None => {
+                let r = ui.button(format!("{name} · {label}")).on_hover_text("Oproepen");
+                if r.clicked() {
+                    app.ctrl.execute_or_toast(LoopCmd::Recall { index: i });
+                }
+                let small = |ui: &mut Ui, text: &str, what: &str| {
+                    let r = ui.small_button(text).on_hover_text(what);
+                    let label = format!("{name} {}", what.to_lowercase());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                    r.clicked()
+                };
+                if small(ui, "naam", "Hernoemen") {
+                    app.tools.rename = Some((i, l.name.clone().unwrap_or_default(), true));
+                }
+                if small(ui, "✕", "Verwijderen") {
+                    app.ctrl.execute_or_toast(LoopCmd::Delete { index: i });
+                }
+            }
+        });
+    }
+    let has = app.ctrl.state.active_loop.is_some();
+    let tip = match super::loop_strip::save_hint(app) {
+        Some(k) => format!("Ook met {k}, of 'bewaar naam' in het opdrachtveld"),
+        None => "Ook met 'bewaar naam' in het opdrachtveld".to_owned(),
+    };
+    let r = ui
+        .add_enabled(has, Button::new("Huidige loop bewaren"))
+        .on_hover_text(tip)
+        .on_disabled_hover_text("Maak eerst een loop (slepen in de maatnummers)");
+    if r.clicked() {
+        let name = app.ctrl.state.active_loop.as_ref().and_then(|l| l.name.clone());
+        app.ctrl.execute_or_toast(LoopCmd::Save { name });
+    }
+}
+
+fn tracks(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let orig = (app.ctrl.state.project.tracks.iter())
+        .find(|t| t.is_original())
+        .cloned();
+    if let Some(o) = orig.filter(|_| app.ctrl.has_stems()) {
+        let mut vis = o.visible;
+        if ui.checkbox(&mut vis, "Origineel tonen in de mengtafel").changed() {
+            app.ctrl.mixer(MixerCmd::SetVisible {
+                track: o.id.clone(),
+                on: vis,
+            });
+        }
+        let src = match app.ctrl.state.listen {
+            mw_core::mixer::ListenSource::Stems => "je hoort: de sporen",
+            mw_core::mixer::ListenSource::Original => "je hoort: het origineel",
+        };
+        let ab = with_key(&app.keymap, "Origineel ↔ sporen", Action::OriginalAb);
+        let r = ui
+            .add_enabled(o.visible, Button::new(format!("{ab} · {src}")))
+            .on_disabled_hover_text("Zet eerst het origineel zichtbaar");
+        if r.clicked() {
+            app.ctrl.run_action(Action::OriginalAb);
+        }
+    } else {
+        ui.label(
+            RichText::new("Dit nummer heeft geen aparte sporen.")
+                .size(12.0)
+                .color(theme::TEXT3),
+        );
+    }
+    if ui
+        .button(with_key(&app.keymap, "Alles terug aan", Action::MixClear))
+        .clicked()
+    {
+        app.ctrl.run_action(Action::MixClear);
+    }
+}
