@@ -60,8 +60,10 @@ jobs:
           key: deps-linux-${{ hashFiles('third_party/*/pin.env') }}
       - name: Pinned sources (Bungee, SoundFont, uv, beat_this; checked against third_party/*/pin.env)
         run: |
-          third_party/bungee/fetch.sh && third_party/soundfont/fetch.sh
-          third_party/uv/fetch.sh && third_party/beat_this/fetch.sh
+          third_party/bungee/fetch.sh
+          third_party/soundfont/fetch.sh
+          third_party/uv/fetch.sh
+          third_party/beat_this/fetch.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Gate (fmt, clippy -D warnings, tests, release build, ldd/glibc/size)
         run: scripts/gate.sh
@@ -116,8 +118,10 @@ jobs:
           key: deps-windows-${{ hashFiles('third_party/*/pin.env') }}
       - name: Pinned sources (Bungee, SoundFont, uv for Windows, beat_this; checked against third_party/*/pin.env)
         run: |
-          third_party/bungee/fetch.sh && third_party/soundfont/fetch.sh
-          third_party/uv/fetch.sh --platform windows && third_party/beat_this/fetch.sh
+          third_party/bungee/fetch.sh
+          third_party/soundfont/fetch.sh
+          third_party/uv/fetch.sh --platform windows
+          third_party/beat_this/fetch.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ env.WINDOWS_TARGET }}
