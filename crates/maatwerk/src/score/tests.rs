@@ -326,13 +326,11 @@ fn links_are_relative_to_the_project() {
         resolve(Path::new("/muziek/revue/mp3/x.maatwerk.json"), &up),
         Path::new("/muziek/revue/mp3/../mscz/x.mscz")
     );
-    // Nothing in common but the root: absolute.
+    // Nothing in common but the root: absolute (on Windows with the drive, e.g. `D:/b/x.mscz`).
     let abs = link(Path::new("/a/x.maatwerk.json"), Path::new("/b/x.mscz"), "");
-    assert_eq!(abs.path, "/b/x.mscz");
-    assert_eq!(
-        resolve(Path::new("/a/x.maatwerk.json"), &abs),
-        Path::new("/b/x.mscz")
-    );
+    let full = crate::project_io::canonical(Path::new("/b/x.mscz"));
+    assert_eq!(abs.path, full.to_string_lossy().replace('\\', "/"));
+    assert_eq!(resolve(Path::new("/a/x.maatwerk.json"), &abs), full);
 }
 
 #[cfg(unix)]

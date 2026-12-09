@@ -16,6 +16,10 @@ on:
         description: Make the release archives and upload them as artifacts
         type: boolean
         default: false
+      retention-days:
+        description: How long the artifacts are kept (days; 0 = the repository's default)
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -81,6 +85,7 @@ jobs:
           name: linux
           path: dist/*
           if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
 
   windows:
     name: Windows (windows-latest)
@@ -147,3 +152,4 @@ jobs:
           name: windows
           path: dist/*
           if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
