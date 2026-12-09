@@ -144,6 +144,10 @@ fn main() {
         if linux_gnu {
             b.cpp_link_stdlib(None);
         }
+        if msvc {
+            // M_PI and friends (pffft, Bungee): MSVC's <math.h> only has them on request.
+            b.define("_USE_MATH_DEFINES", None);
+        }
         b
     };
 
@@ -195,7 +199,7 @@ fn main() {
     bungee.files(&sources).compile("mw_bungee_core");
 
     // PFFFT (C), with the flags from Bungee's CMakeLists.txt.
-    cc::Build::new()
+    build()
         .file(src.join("submodules/pffft/pffft.c"))
         .file(src.join("submodules/pffft/fftpack.c"))
         .opt_level(3)
