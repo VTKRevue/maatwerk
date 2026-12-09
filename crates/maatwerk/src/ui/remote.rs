@@ -39,7 +39,7 @@ const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What a media key or global shortcut that came in too late gets (it was dropped).
 pub const DROPPED_DESKTOP: &str =
-    "Mediatoets kwam binnen terwijl Maatwerk niet getekend werd (geminimaliseerd?)";
+    "Mediatoets kwam binnen terwijl het venster niet zichtbaar was (geminimaliseerd?)";
 
 /// What [`claim`] decided.
 #[derive(Debug)]
@@ -260,7 +260,7 @@ impl MaatwerkApp {
         let media = match d.mpris.state() {
             MprisState::Active(_) => "Mediatoetsen: afspelen/pauze; vorige = terug naar het begin van de loop; \
                                       volgende = de loop een maat verder. Werkt ze niet? Speel dan eerst iets af in \
-                                      Maatwerk: GNOME stuurt ze naar de speler die het laatst actief was."
+                                      Maatwerk: het bureaublad stuurt ze naar de speler die het laatst actief was."
                 .to_owned(),
             MprisState::Starting => "Mediatoetsen: bezig met verbinden…".to_owned(),
             MprisState::Unavailable(_) => {

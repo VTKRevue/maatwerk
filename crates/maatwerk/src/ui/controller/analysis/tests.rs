@@ -327,40 +327,118 @@ fn the_tempo_model_reaches_the_edit_mode_and_the_report() {
     let fit = c.tempo_fit().expect("tempo.json");
     assert_eq!(fit.mode, crate::analysis::tempo::Mode::Constant);
     assert!(c.tempo_disagreements().is_empty());
-    // A fit with a disagreement (as on The Handler) is marked once the grid changes (the cache is per grid).
+    // A fit with a disagreement (as on The Handler) is marked once the grid changes (the cache is per grid); an
+    // edit elsewhere (the beat at 5,0 s) leaves the band.
     let e = CacheEntry::load(&root, &key(&c)).unwrap().unwrap();
     let marked = crate::analysis::tempo::TempoFit {
         disagreements: vec![(2.0, 3.0)],
         ..fit
     };
     std::fs::write(e.dir.join("tempo.json"), marked.to_json()).unwrap();
+    let beats = c.state.grid().unwrap().beats.clone();
+    assert_eq!(beats[9], 5.0);
+    assert!(c.move_detected_beat(9, 5.02));
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+    // R3: a beat moved inside the band hides it; undo brings it back.
+    assert!(c.move_detected_beat(4, 2.52));
+    assert!(
+        c.tempo_disagreements().is_empty(),
+        "the user edited the grid there"
+    );
+    c.undo();
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+    // Doortrekken to the start from the bar at 4,5 s covers it too (also where the beats hardly move); undo.
+    let j = c.state.grid().unwrap().bar_at(SourceTime(4.6)).unwrap();
+    assert!(c.extend_grid(j, true));
+    assert!(c.tempo_disagreements().is_empty(), "doorgetrokken there");
+    c.undo();
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+    // A doortrekken that ends where the band starts (in its drawn margin) leaves it: a bar line at 2,0 s (a bar
+    // line alone is no edit), doorgetrokken to the start from there.
+    assert_eq!(c.state.grid().unwrap().beats[3], 2.0);
+    assert!(c.execute_or_toast(GridCmd::AddBarLine { beat: 3 }));
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "a bar line");
+    let j = c.state.grid().unwrap().bar_at(SourceTime(2.1)).unwrap();
+    assert!(c.extend_grid(j, true));
+    let own = c.state.grid().unwrap().derive.as_ref().unwrap().own_beat_spans();
+    assert_eq!(own[0].1, 2.0, "{own:?}");
+    assert_eq!(
+        c.tempo_disagreements(),
+        vec![(2.0, 3.0)],
+        "doorgetrokken up to it"
+    );
+    c.undo();
+    c.undo();
+    // Global changes keep the band (reviewer: they cleared every band): Tel 1 ▶, ÷3, a meter, Tempo ×2 (the
+    // analysis grid in the user's tempo), with or without a derivation.
+    c.seek(SourceTime(2.5));
+    c.nudge_downbeat(1);
+    assert!(c.state.grid().unwrap().derive.is_some());
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "Tel 1 ▶");
+    assert!(c.set_stuk_factor(3, 1));
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "÷3");
+    assert!(c.set_stuk_bar(Some(3), None));
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "3 beats per bar");
+    c.undo();
+    c.undo();
     assert!(c.execute_or_toast(GridCmd::ScaleTempo {
         factor: TempoFactor::Double
     }));
-    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "×2 of the derivation");
+    c.back_to_analysis();
+    assert!(c.state.grid().unwrap().derive.is_none());
+    assert!(c.execute_or_toast(GridCmd::ScaleTempo {
+        factor: TempoFactor::Double
+    }));
+    assert!(c.state.grid().unwrap().derive.is_none());
+    assert_eq!(
+        c.tempo_disagreements(),
+        vec![(2.0, 3.0)],
+        "the plain grid doubled"
+    );
     let line = crate::analysis::tempo_line(&c.tempo_fit().unwrap(), c.state.grid());
     assert!(
         line.starts_with("Tempo: constant 120,00 BPM (100 % van de tellen); afwijkend rond maat "),
         "{line}"
     );
+    c.undo();
+    assert!(c.execute_or_toast(GridCmd::ScaleTempo {
+        factor: TempoFactor::Half
+    }));
+    assert!(c.state.grid().unwrap().derive.is_none());
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "the plain grid halved");
     c.cancel_analysis();
     tick_until(&mut c, "stopped", |c| !c.analysis_busy());
 }
 
 #[test]
-fn in_users_tempo_follows_a_doubled_grid_only() {
-    let beats: Vec<f64> = (0..16).map(|i| 1.0 + 0.5 * f64::from(i)).collect();
-    let src = GridSource::Auto {
-        provider: "test".into(),
-        version: "1".into(),
+fn in_users_tempo_follows_a_doubled_or_halved_grid() {
+    let grid = |step: f64, shift: f64| {
+        let beats: Vec<f64> = (0..16).map(|i| 1.0 + shift + step * f64::from(i)).collect();
+        let src = GridSource::Auto {
+            provider: "test".into(),
+            version: "1".into(),
+        };
+        Grid::uniform(beats, 4, mw_core::TimeSig::FOUR_FOUR, 0, src).unwrap()
     };
-    let g = Grid::uniform(beats, 4, mw_core::TimeSig::FOUR_FOUR, 0, src).unwrap();
+    let g = grid(0.5, 0.0);
     let double = g.with_scaled_tempo(TempoFactor::Double).unwrap();
     let half = g.with_scaled_tempo(TempoFactor::Half).unwrap();
     assert_eq!(in_users_tempo(Some(&double), g.clone()), double);
-    assert_eq!(in_users_tempo(Some(&half), g.clone()), g, "no ÷2 variant");
+    assert_eq!(in_users_tempo(Some(&half), g.clone()), half);
     assert_eq!(in_users_tempo(Some(&g), g.clone()), g);
     assert_eq!(in_users_tempo(None, g.clone()), g);
+    // The tempo counts, not the beat positions: a new analysis 20 ms later, 2 % faster, is still followed.
+    let new = grid(0.49, 0.02);
+    let want = |f| new.with_scaled_tempo(f).unwrap();
+    assert_eq!(
+        in_users_tempo(Some(&double), new.clone()),
+        want(TempoFactor::Double)
+    );
+    assert_eq!(in_users_tempo(Some(&half), new.clone()), want(TempoFactor::Half));
+    // Another tempo (×1,5; ×2 off by 5 %) is not the user's ×2 or ÷2.
+    assert_eq!(in_users_tempo(Some(&grid(1.0 / 3.0, 0.0)), g.clone()), g);
+    assert_eq!(in_users_tempo(Some(&grid(0.25 * 1.05, 0.0)), g.clone()), g);
 }
 
 #[test]
@@ -514,13 +592,22 @@ fn without_the_environment_a_banner_offers_the_installation_and_then_the_jobs_ru
     assert!(!c.analysis_installed());
     assert!(c.analysis_banner());
     assert_eq!(c.analysis_banner_text(), BANNER_TEXT);
-    // Next to the banner, no advice to attach an analysis folder.
-    assert!(!has_toast(&c, "oppel een analysemap"), "{:?}", c.toasts);
+    // Next to the banner no hint; without it, the hint names the installation.
+    assert!(!has_toast(&c, "Maten nog niet bekend"), "{:?}", c.toasts);
+    assert!(!has_toast(&c, "Nog geen analyse"), "{:?}", c.toasts);
     assert!(!c.analysis_busy());
     c.dismiss_analysis_banner();
     assert!(!c.analysis_banner());
+    assert_eq!(
+        c.no_grid_hint(),
+        "Maten nog niet bekend: kies Analyse installeren… in het menu, of zet het rooster met de hand (Rooster…)."
+    );
     c.start_setup();
     assert!(c.analysis_setup_running());
+    assert_eq!(
+        c.no_grid_hint(),
+        "Maten nog niet bekend: de analyse wordt geïnstalleerd."
+    );
     assert!(
         c.analysis_status()
             .is_some_and(|s| s.text.starts_with("Installeren "))
@@ -618,10 +705,172 @@ fn a_failed_job_is_reported_and_not_retried_by_itself() {
     });
     assert!(!c.analysis_busy());
     assert!(c.can_start_analysis(), "the menu can retry");
+    assert_eq!(
+        c.no_grid_hint(),
+        "Maten nog niet bekend: kies Analyse starten in het menu, of zet het rooster met de hand (Rooster…)."
+    );
 }
 
+/// The fake beat tracker's answer: `n` beats every 0.5 s from 0.5 s, a downbeat every 4 beats.
+fn beats_answer(dir: &Path, n: u32) {
+    beats_answer_after(dir, n, 0.0, 0.0);
+}
+
+/// [`beats_answer`] with every beat `shift` s later, answered after `wait` s.
+fn beats_answer_after(dir: &Path, n: u32, shift: f64, wait: f64) {
+    let at = |i: u32| format!("{}", f64::from(i) * 0.5 + shift);
+    let beats: Vec<String> = (1..=n).map(at).collect();
+    let downs: Vec<String> = (1..=n).step_by(4).map(at).collect();
+    script(
+        &dir.join("beats.sh"),
+        &format!(
+            "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\nsleep {wait}\n\
+             echo '{{\"v\":1,\"id\":\"'\"$ID\"'\",\"result\":{{\"beats\":[{}],\"downbeats\":[{}]}}}}'",
+            beats.join(","),
+            downs.join(",")
+        ),
+    );
+}
+
+/// A song with its grid and stems from the fake jobs, nothing running.
+fn analysed(d: &Path) -> (Controller, FakeProbe, std::path::PathBuf) {
+    let wav = d.join("lied.wav");
+    noise_wav(&wav);
+    let (dd, providers) = fake_analysis(d, true, false);
+    let root = d.join("cache");
+    let (mut c, probe) = ctrl();
+    open_with_analysis(&mut c, &wav, &root, dd, providers);
+    tick_until(&mut c, "grid and stems", |c| {
+        c.state.grid().is_some()
+            && c.loaded_tracks.iter().any(|t| t.as_str() == "vocals")
+            && !c.loading()
+            && !c.analysis_busy()
+    });
+    (c, probe, root)
+}
+
+/// R2: "Rooster opnieuw bepalen" runs `beats` again (not the separation) and its grid replaces the song's grid as
+/// one undo step: an `Auto` grid of the same analysis version (an entry analysed before the tempo model: the grid
+/// rule alone would keep it), and an edited one (Ctrl+Z gives it back).
 #[test]
-fn stems_of_the_fast_model_can_be_separated_again_with_the_good_one() {
+fn the_grid_determined_again_replaces_the_grid_as_one_undo_step() {
+    let d = temp_dir("ana");
+    let (mut c, probe, root) = analysed(d.path());
+    assert_eq!(c.state.grid().unwrap().bars.len(), 3);
+    let stems = CacheEntry::load(&root, &key(&c)).unwrap().unwrap().manifest.stems;
+    // The tracker now finds 4 bars: the same provider and audio, so the same grid version.
+    beats_answer(d.path(), 16);
+    probe.take_log();
+    let undo = c.history.undo_len();
+    assert_eq!(c.redo_disabled(Redo::Grid), None);
+    c.redo_analysis(Redo::Grid);
+    assert_eq!(
+        c.redo_disabled(Redo::Grid),
+        Some("De analyse van dit nummer loopt al")
+    );
+    assert_eq!(
+        c.redo_disabled(Redo::Stems),
+        Some("De analyse van dit nummer loopt al")
+    );
+    tick_until(&mut c, "the new grid", |c| {
+        c.state.grid().unwrap().bars.len() == 4
+    });
+    assert!(has_toast(&c, REDO_GRID_TOAST), "{:?}", c.toasts);
+    assert_eq!(c.history.undo_len(), undo + 1);
+    tick_until(&mut c, "idle", |c| !c.analysis_busy());
+    // Only `beats` ran: the stems are the same files, nothing was loaded.
+    let entry = CacheEntry::load(&root, &key(&c)).unwrap().unwrap();
+    assert_eq!(entry.manifest.stems, stems);
+    assert!(
+        !probe
+            .take_log()
+            .iter()
+            .any(|e| matches!(e, EngineCommand::SetTracks(_)))
+    );
+    // An edited grid: replaced too, as one step, without a banner; Ctrl+Z gives the edit back. (An edit of the
+    // meter, not of the tempo: a ÷2 grid gets the new grid at ÷2, `a_grid_determined_again_keeps_the_users_…`.)
+    assert!(c.derive_with(|d, _| {
+        crate::ui::controller::set_beats_per_bar(&mut d.regions[0], 3);
+        Ok(())
+    }));
+    let mine = c.state.grid().unwrap().clone();
+    assert!(matches!(mine.source, GridSource::Edited | GridSource::Manual));
+    beats_answer(d.path(), 20);
+    let undo = c.history.undo_len();
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "the newest grid", |c| {
+        c.state.grid().unwrap().bars.len() == 5
+    });
+    assert!(c.state.grid().unwrap().derive.is_none());
+    assert!(c.pending_grid.is_none(), "replaced, not offered");
+    assert_eq!(c.history.undo_len(), undo + 1);
+    c.undo();
+    assert_eq!(c.state.grid(), Some(&mine));
+    // Reopening does not offer the analysis grid again over the edit (it was applied once).
+    tick_until(&mut c, "idle", |c| !c.analysis_busy());
+    c.flush_save();
+    let opened = crate::session::open_in(&d.path().join("lied.wav"), &root, &|_, _| {}).unwrap();
+    c.install(opened, true, None);
+    assert!(c.pending_grid.is_none());
+    assert_eq!(c.state.grid(), Some(&mine));
+    // Again: replaced; and once more, the same grid: said, no undo step.
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "replaced again", |c| {
+        c.state.grid().unwrap().bars.len() == 5 && !c.analysis_busy()
+    });
+    let undo = c.history.undo_len();
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "the same grid", |c| has_toast(c, REDO_GRID_SAME));
+    assert_eq!(c.history.undo_len(), undo);
+}
+
+/// The top bar says what runs again.
+#[test]
+fn the_top_bar_names_what_runs_again() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    script(
+        &d.path().join("beats.sh"),
+        "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         echo '{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.4,\"message\":\"tellen\"}'\n\
+         while read line; do case \"$line\" in *cancel*) exit 0;; esac; done",
+    );
+    c.redo_analysis(Redo::Grid);
+    assert!(
+        has_toast(&c, "Het rooster wordt opnieuw bepaald"),
+        "{:?}",
+        c.toasts
+    );
+    tick_until(&mut c, "the status", |c| {
+        c.analysis_status()
+            .is_some_and(|s| s.text == "Rooster opnieuw bepalen: 40 %")
+    });
+    c.cancel_analysis();
+    tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+    // A stopped re-run leaves the grid alone; a later normal run is named as before.
+    assert_eq!(c.state.grid().unwrap().bars.len(), 3);
+    endless_separation(d.path(), &mut c.analysis.providers);
+    c.redo_analysis(Redo::Stems);
+    assert!(
+        has_toast(
+            &c,
+            "met het model goed (htdemucs_ft), ±15 min (afhankelijk van de computer)"
+        ),
+        "{:?}",
+        c.toasts
+    );
+    tick_until(&mut c, "the status", |c| {
+        c.analysis_status()
+            .is_some_and(|s| s.text == "Sporen opnieuw scheiden: 30 %")
+    });
+    c.cancel_analysis();
+    tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+}
+
+/// R2: "Sporen opnieuw scheiden" runs `separate` with the model of Instellingen; the new stems load as new stems
+/// do (here paused: at once).
+#[test]
+fn the_stems_separated_again_load_with_the_model_of_the_settings() {
     let d = temp_dir("ana");
     let wav = d.path().join("lied.wav");
     noise_wav(&wav);
@@ -635,10 +884,11 @@ fn stems_of_the_fast_model_can_be_separated_again_with_the_good_one() {
     });
     let model = |c: &Controller| c.state.project.analysis.as_ref().unwrap().stems_model.clone();
     assert_eq!(model(&c).as_deref(), Some("htdemucs"));
-    assert!(c.can_reseparate());
+    c.settings.separation_model = SeparationModel::Good;
     probe.take_log();
-    c.reseparate();
-    assert!(!c.can_reseparate(), "queued");
+    let undo = c.history.undo_len();
+    c.redo_analysis(Redo::Stems);
+    assert!(c.redo_disabled(Redo::Stems).is_some(), "queued");
     tick_until(&mut c, "the new stems", |c| {
         model(c).as_deref() == Some("htdemucs_ft") && !c.loading() && !c.analysis_busy()
     });
@@ -648,7 +898,80 @@ fn stems_of_the_fast_model_can_be_separated_again_with_the_good_one() {
             .iter()
             .any(|e| matches!(e, EngineCommand::SetTracks(_)))
     );
-    assert!(!c.can_reseparate());
+    assert_eq!(c.history.undo_len(), undo, "the same grid: nothing to undo");
+    assert_eq!(c.redo_disabled(Redo::Stems), None);
+}
+
+/// A song whose grid failed: separating again determines the grid first (the refined grid needs it).
+#[test]
+fn separating_again_also_determines_a_missing_grid() {
+    let d = temp_dir("ana");
+    let wav = d.path().join("lied.wav");
+    noise_wav(&wav);
+    let (dd, mut providers) = fake_analysis(d.path(), true, false);
+    let crash = d.path().join("crash.sh");
+    script(&crash, "read req\nexit 1");
+    providers.beats.command = vec!["/bin/sh".into(), crash.display().to_string()];
+    let root = d.path().join("cache");
+    let (mut c, _) = ctrl();
+    open_with_analysis(&mut c, &wav, &root, dd, providers);
+    tick_until(&mut c, "stems, no grid", |c| {
+        c.loaded_tracks.iter().any(|t| t.as_str() == "vocals") && !c.loading() && !c.analysis_busy()
+    });
+    assert!(c.state.grid().is_none());
+    beats_answer(d.path(), 12);
+    std::fs::copy(d.path().join("beats.sh"), &crash).unwrap();
+    c.redo_analysis(Redo::Stems);
+    tick_until(&mut c, "grid and stems", |c| {
+        c.state.grid().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    assert_eq!(c.state.grid().unwrap().bars.len(), 3);
+}
+
+/// The rows say why not: no song, the demo, not installed, a song without its own audio, a stem folder (stems
+/// only), a job of the song running.
+#[test]
+fn the_rows_say_why_they_cannot_run() {
+    let (mut c, _) = ctrl();
+    assert_eq!(c.redo_disabled(Redo::Grid), Some("Open eerst een nummer"));
+    c.install(crate::ui::demo::session(), false, None);
+    assert_eq!(c.redo_disabled(Redo::Grid), Some("Niet in het demonummer"));
+    let d = temp_dir("ana");
+    let wav = d.path().join("lied.wav");
+    noise_wav(&wav);
+    let (dd, providers) = fake_analysis(d.path(), false, false);
+    open_with_analysis(&mut c, &wav, &d.path().join("cache"), dd, providers);
+    let not_installed = Some("Installeer eerst de analyse (Analyse installeren…)");
+    assert_eq!(c.redo_disabled(Redo::Grid), not_installed);
+    assert_eq!(c.redo_disabled(Redo::Stems), not_installed);
+    // Installed, but the song has no audio of its own to analyse.
+    let (dd, providers) = fake_analysis(d.path(), true, true);
+    c.enable_local_analysis(dd, d.path().join("cache"), providers);
+    c.analysis.song = None;
+    let no_audio = Some("Dit nummer heeft geen eigen opname om te analyseren");
+    assert_eq!(c.redo_disabled(Redo::Grid), no_audio);
+    c.analysis_after_install();
+    assert!(c.analysis_busy(), "the slow beats job runs");
+    assert_eq!(
+        c.redo_disabled(Redo::Grid),
+        Some("De analyse van dit nummer loopt al")
+    );
+    c.cancel_analysis();
+    tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+    assert_eq!(c.redo_disabled(Redo::Grid), None);
+    // A stem folder: the grid can be determined again, the stems not.
+    c.analysis.song.as_mut().unwrap().source = Source::Entry(d.path().join("x"));
+    assert_eq!(c.redo_disabled(Redo::Grid), None);
+    assert_eq!(
+        c.redo_disabled(Redo::Stems),
+        Some("Dit nummer bestaat al uit losse sporen")
+    );
+    // The confirmation closes when another song opens.
+    c.ask_redo(Redo::Grid);
+    assert_eq!(c.redo_asked(), Some(Redo::Grid));
+    c.install(crate::ui::demo::session(), false, None);
+    assert_eq!(c.redo_asked(), None);
+    assert!(c.analysis.redo_confirm.is_none());
 }
 
 #[test]
@@ -730,7 +1053,14 @@ fn without_analysis_the_old_hint_stays() {
     let (mut c, _) = ctrl();
     let opened = crate::session::open(&wav, &|_, _| {}).unwrap();
     c.install(opened, true, None);
-    assert!(has_toast(&c, "Maten nog niet bekend: koppel een analysemap"));
+    assert!(has_toast(
+        &c,
+        "Maten nog niet bekend: zet het rooster met de hand (Rooster… in het menu)."
+    ));
+    assert!(has_toast(
+        &c,
+        "Nog geen analyse voor dit nummer: enkel het origineel."
+    ));
     assert!(!has_toast(&c, NO_GRID_RUNNING));
 }
 
@@ -743,7 +1073,171 @@ fn while_beats_runs_the_hint_says_so() {
     let (mut c, _) = ctrl();
     open_with_analysis(&mut c, &wav, &d.path().join("cache"), dd, providers);
     assert!(has_toast(&c, NO_GRID_RUNNING));
-    assert!(!has_toast(&c, "oppel een analysemap"), "{:?}", c.toasts);
+    assert!(!has_toast(&c, "Nog geen analyse"), "{:?}", c.toasts);
     c.cancel_analysis();
     tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+}
+
+/// Opens `wav` again (another song or back), as the app does.
+fn reopen(c: &mut Controller, wav: &Path, root: &Path) {
+    c.flush_save();
+    let opened = crate::session::open_in(wav, root, &|_, _| {}).unwrap();
+    c.install(opened, true, None);
+}
+
+/// Review 0.4.1 (opnieuw 1, probe A): "Sporen opnieuw scheiden" stops when another song opens (the open song
+/// first); reopening the song resumes it, and the new stems load.
+#[test]
+fn a_separation_again_resumes_when_its_song_is_reopened() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, root) = analysed(d.path());
+    let key_a = key(&c);
+    let model = |c: &Controller| c.state.project.analysis.as_ref().unwrap().stems_model.clone();
+    assert_eq!(model(&c).as_deref(), Some("htdemucs_ft"));
+    let finishing = c.analysis.providers.separator.command.clone();
+    endless_separation(d.path(), &mut c.analysis.providers);
+    c.settings.separation_model = SeparationModel::Fast;
+    c.redo_analysis(Redo::Stems);
+    let separating_again =
+        |c: &Controller| (c.analysis_status()).is_some_and(|s| s.text.starts_with("Sporen opnieuw scheiden"));
+    tick_until(&mut c, "running", separating_again);
+    // Another song: its own jobs run; the re-run of the first one stops.
+    c.analysis.providers.separator.command = finishing;
+    let wav_b = d.path().join("ander.wav");
+    other_noise_wav(&wav_b);
+    reopen(&mut c, &wav_b, &root);
+    tick_until(&mut c, "B analysed", |c| {
+        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
+    });
+    // Back: the separation runs again, named as a re-run, and its stems arrive.
+    reopen(&mut c, &d.path().join("lied.wav"), &root);
+    assert_eq!(key(&c), key_a);
+    assert!(c.analysis_has(&key_a), "queued again");
+    tick_until(&mut c, "the new stems", |c| {
+        model(c).as_deref() == Some("htdemucs") && !c.loading() && !c.analysis_busy()
+    });
+    assert!(c.analysis.redo.is_empty());
+}
+
+/// Review 0.4.1 (opnieuw 1, probe B): "Rooster opnieuw bepalen" finishes while another song is open; the new
+/// grid is applied when its song is opened again (one undo step, the toast), not lost.
+#[test]
+fn a_grid_determined_again_while_away_is_applied_on_return() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, root) = analysed(d.path());
+    assert_eq!(c.state.grid().unwrap().bars.len(), 3);
+    beats_answer_after(d.path(), 16, 0.0, 1.0);
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "running", Controller::analysis_busy);
+    let wav_b = d.path().join("ander.wav");
+    other_noise_wav(&wav_b);
+    reopen(&mut c, &wav_b, &root);
+    tick_until(&mut c, "all idle", |c| {
+        !c.analysis_busy() && !c.loading() && c.state.grid().is_some()
+    });
+    assert_eq!(c.state.grid().unwrap().bars.len(), 4, "B's own grid");
+    assert!(!has_toast(&c, REDO_GRID_TOAST), "not applied to B");
+    reopen(&mut c, &d.path().join("lied.wav"), &root);
+    let undo = c.history.undo_len();
+    tick_until(&mut c, "the new grid", |c| {
+        c.state.grid().unwrap().bars.len() == 4
+    });
+    assert!(has_toast(&c, REDO_GRID_TOAST), "{:?}", c.toasts);
+    assert_eq!(c.history.undo_len(), undo + 1);
+    assert!(c.analysis.arrived.is_empty());
+}
+
+/// Review 0.4.1 (opnieuw 2, probe C): a grid at ×2 or ÷2 stays in the user's tempo when the re-run's beats move
+/// a little (as the tempo model's beats do against the old raw ones).
+#[test]
+fn a_grid_determined_again_keeps_the_users_double_or_half_tempo() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, _root) = analysed(d.path());
+    let n = c.state.grid().unwrap().beats.len();
+    assert_eq!(n, 12);
+    let again = |c: &mut Controller, shift: f64| {
+        beats_answer_after(d.path(), 12, shift, 0.0);
+        c.toasts.clear();
+        c.redo_analysis(Redo::Grid);
+        tick_until(c, "done", |c| !c.analysis_busy() && has_toast(c, REDO_GRID_TOAST));
+    };
+    assert!(c.execute_or_toast(GridCmd::ScaleTempo {
+        factor: TempoFactor::Double
+    }));
+    again(&mut c, 0.01);
+    let g = c.state.grid().unwrap();
+    assert_eq!(g.beats.len(), 2 * n, "still ×2");
+    assert!((g.beats[0] - 0.51).abs() < 1e-6, "the new beats");
+    for _ in 0..2 {
+        assert!(c.execute_or_toast(GridCmd::ScaleTempo {
+            factor: TempoFactor::Half
+        }));
+    }
+    assert_eq!(c.state.grid().unwrap().beats.len(), n / 2);
+    again(&mut c, -0.01);
+    let g = c.state.grid().unwrap();
+    assert_eq!(g.beats.len(), n / 2, "still ÷2");
+    assert!((g.beats[0] - 0.49).abs() < 1e-6, "the new beats");
+}
+
+/// Review 0.4.1 (opnieuw 4): a re-run forgets only the stops of the jobs it queues.
+#[test]
+fn a_rerun_forgets_only_the_stops_of_its_own_jobs() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, _root) = analysed(d.path());
+    let k = key(&c);
+    c.analysis.stopped.insert((k.clone(), Job::Beats));
+    c.analysis.stopped.insert((k.clone(), Job::Separate));
+    c.redo_analysis(Redo::Grid);
+    assert!(c.analysis.stopped.contains(&(k.clone(), Job::Separate)));
+    assert!(!c.analysis.stopped.contains(&(k, Job::Beats)));
+    tick_until(&mut c, "idle", |c| !c.analysis_busy());
+}
+
+/// Review 0.4.1 (integratie 4): the toasts name the Undo key of the user's keymap.
+#[test]
+fn the_undo_toasts_name_the_users_undo_key() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, _root) = analysed(d.path());
+    assert_eq!(c.undo_key.as_deref(), Some("Ctrl + Z"), "the default keymap");
+    c.undo_key = Some("Ctrl + U".into());
+    beats_answer(d.path(), 16);
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "the new grid", |c| has_toast(c, REDO_GRID_TOAST));
+    assert!(
+        has_toast(&c, "Nieuw rooster (Ctrl + U = vorige)"),
+        "{:?}",
+        c.toasts
+    );
+    tick_until(&mut c, "idle", |c| !c.analysis_busy());
+    c.undo_key = None;
+    beats_answer(d.path(), 20);
+    c.redo_analysis(Redo::Grid);
+    tick_until(&mut c, "the newest grid", |c| {
+        has_toast(c, "Nieuw rooster (ongedaan maken = vorige)")
+    });
+    tick_until(&mut c, "idle", |c| !c.analysis_busy());
+}
+
+/// Review 0.4.1 (integratie 5): a finished job of the open song (new stems, a refined grid: a new `tempo.json`)
+/// makes the "tellen wijken af" bands read again, without waiting for a grid edit.
+#[test]
+fn the_bands_follow_a_new_analysis_of_the_open_song() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, root) = analysed(d.path());
+    assert!(c.move_detected_beat(9, 5.02));
+    assert!(c.tempo_disagreements().is_empty());
+    let e = CacheEntry::load(&root, &key(&c)).unwrap().unwrap();
+    let marked = crate::analysis::tempo::TempoFit {
+        disagreements: vec![(2.0, 3.0)],
+        ..c.tempo_fit().unwrap()
+    };
+    std::fs::write(e.dir.join("tempo.json"), marked.to_json()).unwrap();
+    assert!(c.tempo_disagreements().is_empty(), "cached per grid");
+    c.on_analysis_update(Update::Finished {
+        key: key(&c),
+        job: Job::Separate,
+        outcome: JobOutcome::Done("sporen".into()),
+    });
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
 }

@@ -164,7 +164,8 @@ impl KeysStatus {
                 "Actief: deze toetsen werken ook als MuseScore de focus heeft.".to_owned()
             }
             KeysStatus::Refused => {
-                "Geweigerd in het venster van GNOME. Opnieuw aanvinken vraagt het opnieuw.".to_owned()
+                "Geweigerd in het venster van het bureaublad. Opnieuw aanvinken vraagt het opnieuw."
+                    .to_owned()
             }
         }
     }

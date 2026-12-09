@@ -61,8 +61,8 @@ const WHEEL_PAUSE_S: f64 = 0.5;
 /// gap between header, plot and cards; hint line; the item spacing between those rows (a first estimate of what
 /// the plot leaves; then the measured height is used); plot height range.
 const EDGE: f32 = 8.0;
-const PAD_X: i8 = 20;
-const PAD_Y: i8 = 16;
+const PAD_X: i8 = theme::PANEL_PAD;
+const PAD_Y: i8 = theme::PANEL_PAD;
 const HEADER_H: f32 = 34.0;
 const SECTION_GAP: f32 = 14.0;
 const HINT_H: f32 = 24.0;
@@ -520,6 +520,11 @@ impl EqPanel {
         self.save.is_some()
     }
 
+    /// Opens "Bewaar als…" (demo scene `eq-bewaren`).
+    pub fn open_save(&mut self) {
+        self.save = Some(SaveDialog::default());
+    }
+
     /// Selects band `index` of `target`'s chain (demo scenes; the panel shows `target` when it opens).
     pub fn select(&mut self, target: EqTarget, index: Option<usize>) {
         self.target = Some(target);
@@ -652,37 +657,26 @@ pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, area: Option<Rect>) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(area.center().x - width / 2.0, area.top() + EDGE))
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(theme::BAR_BG)
-                .stroke(Stroke::new(1.0, theme::BORDER2))
-                .corner_radius(14)
-                .inner_margin(Margin::symmetric(PAD_X, PAD_Y))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 8],
-                    blur: 24,
-                    spread: 0,
-                    color: Color32::from_black_alpha(140),
-                })
-                .show(ui, |ui| {
-                    ui.set_width(inner_w);
-                    // What does not fit (many bands, small windows) scrolls inside the timeline area.
-                    egui::ScrollArea::vertical()
-                        .id_salt("eq-paneel-scroll")
-                        .max_height(inner_h)
-                        .min_scrolled_height(want_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_width(inner_w);
-                            let top = ui.cursor().top();
-                            header(app, ui, &target, &eq);
-                            ui.add_space(SECTION_GAP);
-                            plot(app, ui, &target, &eq, plot_h);
-                            ui.add_space(SECTION_GAP);
-                            cards(app, ui, &target, &eq);
-                            hint(app, ui);
-                            app.eq.rest_h = Some((eq.bands.len(), ui.cursor().top() - top - plot_h));
-                        });
-                });
+            theme::panel_frame().shadow(theme::shadow()).show(ui, |ui| {
+                ui.set_width(inner_w);
+                // What does not fit (many bands, small windows) scrolls inside the timeline area.
+                egui::ScrollArea::vertical()
+                    .id_salt("eq-paneel-scroll")
+                    .max_height(inner_h)
+                    .min_scrolled_height(want_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        let top = ui.cursor().top();
+                        header(app, ui, &target, &eq);
+                        ui.add_space(SECTION_GAP);
+                        plot(app, ui, &target, &eq, plot_h);
+                        ui.add_space(SECTION_GAP);
+                        cards(app, ui, &target, &eq);
+                        hint(app, ui);
+                        app.eq.rest_h = Some((eq.bands.len(), ui.cursor().top() - top - plot_h));
+                    });
+            });
         });
     app.eq.panel = Some(r.response.rect);
     save_dialog(app, ctx, &eq);
@@ -774,7 +768,7 @@ fn target_name(app: &MaatwerkApp, target: &EqTarget) -> String {
 
 fn header(app: &mut MaatwerkApp, ui: &mut Ui, target: &EqTarget, eq: &Eq) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("EQ").size(18.0).strong());
+        ui.label(theme::caps("EQ"));
         ui.add_space(6.0);
         // One tab per strip plus Master.
         let mut tabs: Vec<(String, EqTarget)> = app
@@ -810,13 +804,12 @@ fn header(app: &mut MaatwerkApp, ui: &mut Ui, target: &EqTarget, eq: &Eq) {
                 }
             });
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let close = ui
-                .add(Button::new(RichText::new("✕").size(14.0)).min_size(Vec2::splat(HEADER_H)))
-                .on_hover_text(match key_hint(&app.keymap, Action::PanelEq) {
+            let close = theme::close_button(ui, "EQ-paneel sluiten").on_hover_text(
+                match key_hint(&app.keymap, Action::PanelEq) {
                     Some(k) => format!("EQ-paneel sluiten ({k} of Esc)"),
                     None => "EQ-paneel sluiten (Esc)".to_owned(),
-                });
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "EQ-paneel sluiten"));
+                },
+            );
             if close.clicked() {
                 app.ctrl.close_eq();
             }
@@ -1506,15 +1499,11 @@ fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
     };
     let mut close = false;
     let mut submit = false;
+    let mut open = true;
     egui::Modal::new(Id::unique("eq-preset-bewaren"))
-        .frame(
-            Frame::popup(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(18)),
-        )
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new("EQ-preset bewaren").strong().size(15.0));
             ui.label(
                 RichText::new("Presets zijn er in elk nummer.")
                     .size(12.0)
@@ -1554,7 +1543,9 @@ fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
                     close = true;
                 }
             });
+            theme::window_title(ui, "EQ-preset bewaren", Some(&mut open));
         });
+    close |= !open;
     if submit && !close {
         match (preset_file_name(&d.name), app.eq.presets_dir.clone()) {
             (Err(e), _) => d.error = Some(e),

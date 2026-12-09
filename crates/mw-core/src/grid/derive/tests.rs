@@ -750,3 +750,29 @@ fn extend_back_from_the_first_line_reaches_the_song_start() {
         "bar 1 stays bar 1"
     );
 }
+
+#[test]
+fn own_beat_spans_are_the_doorgetrokken_and_tapped_regions() {
+    let d = user_piano_man();
+    assert!(
+        d.own_beat_spans().is_empty(),
+        "every region follows the detected beats"
+    );
+    let g = d.grid().unwrap();
+    // Doortrekken to the end from bar index 20: from its line to +∞.
+    let t = g.bar_start(RecBar(20)).0;
+    let mut x = d.clone();
+    x.extend_forward(&g, t, 80.0).unwrap();
+    let s = x.own_beat_spans();
+    assert_eq!(s.len(), 1);
+    assert_abs_diff_eq!(s[0].0, t, epsilon = 1e-9);
+    assert_eq!(s[0].1, f64::INFINITY);
+    // Doortrekken to the start from bar index 10: from −∞ to its line.
+    let u = g.bar_start(RecBar(10)).0;
+    let mut y = d.clone();
+    y.extend_back(&g, u).unwrap();
+    let s = y.own_beat_spans();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].0, f64::NEG_INFINITY);
+    assert_abs_diff_eq!(s[0].1, u, epsilon = 1e-9);
+}

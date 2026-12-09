@@ -139,7 +139,7 @@ impl SelectionSpectrum {
                 .name("mw-k2".into())
                 .spawn(move || worker(rx, shared));
             if let Err(e) = spawned {
-                tracing::warn!("K2-spectrum: geen thread: {e}");
+                tracing::warn!("Spectrum: kon niet starten: {e}");
                 return;
             }
             self.tx = Some(tx);

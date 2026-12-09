@@ -8,6 +8,7 @@ use mw_core::{Grid, GridSource, RecBar, TimeSig};
 
 use super::super::demo;
 use super::super::test_support::{T, setup, setup_with};
+use super::super::timeline::{DragOp, HANDLE_PX};
 use super::*;
 
 /// The demo with triplet eighths found as beats (Piano Man), the playhead in bar 40 (index).
@@ -320,34 +321,279 @@ fn regions_and_a_tapped_region() {
     assert!(t.h.get_by_label(BACK).accesskit_node().is_disabled());
 }
 
-#[test]
-fn dragging_a_detected_beat_only_from_the_tick_strip() {
+/// The edit bar open on the triplet demo, zoomed in to 600 px per second around detected beat `i` of bar 40.
+fn zoomed_edit() -> (T, Vec<f64>) {
     let mut t = triplets();
     t.key(egui::Key::G, Modifiers::NONE);
     let detected = grid(&t).beats;
-    let i = grid(&t).bars[40].first_beat + 1;
-    // Zoomed in: 600 px per second.
+    let i = grid(&t).bars[40].first_beat;
     t.app_mut().view.px_per_s = 600.0;
     t.app_mut().view.start_s = detected[i] - 1.0;
     t.app_mut().view.last_user_scroll = t.app().ctrl.now();
     t.frames(2);
+    (t, detected)
+}
+
+/// Presses at `from` and moves to `to` (the button still down).
+fn drag_to(t: &mut T, from: Pos2, to: Pos2) {
+    t.h.hover_at(from);
+    t.h.run_steps(1);
+    t.h.drag_at(from);
+    t.h.run_steps(1);
+    for k in 1..=6 {
+        t.h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        t.h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_dragged_beat_lands_where_it_is_released() {
+    // R3: the tick is drawn where it will land, and lands there (no onset here to snap to).
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
     let g = t.geom();
-    // In the numbers (upper part of the ruler) a drag makes a loop (UX 1).
-    let top = g.ruler.top() + 8.0;
-    t.drag(pos2(g.x(detected[i]), top), pos2(g.x(detected[i + 2]), top));
-    assert!(t.app().ctrl.state.active_loop.is_some());
-    assert!(grid(&t).derive.is_none(), "no beat moved");
-    t.app_mut().ctrl.execute_or_toast(LoopCmd::Clear);
-    // In the tick strip, on a bar line: also a loop, not the downbeat's beat.
     let low = g.ruler.bottom() - 6.0;
+    let from = pos2(g.x(detected[i]), low);
+    let to = pos2(from.x + 23.4, low);
+    drag_to(&mut t, from, to);
+    let (drop, preview) = t.app().grid_edit.drop.clone().expect("dragging a beat");
+    assert!(
+        (g.x(drop.t) - to.x).abs() <= 1.0,
+        "drawn at {} for {}",
+        g.x(drop.t),
+        to.x
+    );
+    assert!(!drop.snapped);
+    let preview = preview.expect("the grid it gives");
+    assert_eq!(
+        preview.beats[i], drop.t,
+        "the grid's own tick moves along during the drag"
+    );
+    t.h.drop_at(to);
+    t.frames(2);
+    assert!(t.app().grid_edit.drop.is_none());
+    let after = grid(&t);
+    let d = after.derive.clone().expect("derived");
+    assert!((t.geom().x(d.detected[i]) - to.x).abs() <= 1.0);
+    assert_eq!(d.detected[i], drop.t, "lands where it was drawn");
+    assert_eq!(after.beats, preview.beats, "the grid drawn during the drag");
+    // Only that beat moved.
+    let moved: Vec<usize> = (0..detected.len())
+        .filter(|&k| d.detected[k] != detected[k])
+        .collect();
+    assert_eq!(moved, vec![i]);
+    // Past its neighbour it stops just before it (no error).
+    let from = pos2(t.geom().x(d.detected[i]), low);
+    t.drag(from, pos2(t.geom().x(detected[i + 1]) + 30.0, low));
+    let d = grid(&t).derive.clone().unwrap();
+    assert!(d.detected[i] < detected[i + 1] && d.detected[i] > detected[i + 1] - 0.05);
+    assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+}
+
+#[test]
+fn a_flick_after_the_release_does_not_move_the_beat() {
+    // R3, the overshoot seen on The Handler: the mouse moves on after the button is released, in the same frame.
+    // The beat lands at the release, not where the pointer is when the frame runs.
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let from = pos2(g.x(detected[i]), low);
+    let to = pos2(from.x + 20.0, low);
+    drag_to(&mut t, from, to);
+    // Both events in one frame (the harness's queue would give each its own).
+    let events = &mut t.h.input_mut().events;
+    events.push(Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    events.push(Event::PointerMoved(to + egui::vec2(40.0, 0.0)));
+    t.frames(2);
+    let d = grid(&t).derive.clone().expect("derived");
+    assert!(
+        (g.x(d.detected[i]) - to.x).abs() <= 1.0,
+        "{} vs {}",
+        g.x(d.detected[i]),
+        to.x
+    );
+}
+
+#[test]
+fn a_dragged_beat_snaps_to_an_onset_only_within_a_few_pixels() {
+    // R3: before, it jumped to the strongest onset within 60 ms (36 px at this zoom) on release.
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
+    let onset = detected[i] + 0.040;
+    // The original: silent with one attack at `onset` (a low rate keeps the analysis copy quick).
+    let rate = 8_000u32;
+    let pcm: std::sync::Arc<[f32]> = (0..((onset + 1.0) * f64::from(rate)) as usize)
+        .flat_map(|n| {
+            let s = n as f64 / f64::from(rate) - onset;
+            let v = if s >= 0.0 {
+                ((-s / 0.05).exp() * (2.0 * std::f64::consts::PI * 200.0 * s).sin() * 0.5) as f32
+            } else {
+                0.0
+            };
+            [v, v]
+        })
+        .collect();
+    let k2 = &mut t.app_mut().ctrl.selection_spectrum;
+    k2.set_tracks(&[mw_audio::facade::TrackPcm {
+        id: mw_core::mixer::TrackId::new("original"),
+        role: None,
+        sample_rate: rate,
+        pcm,
+    }]);
+    let t0 = std::time::Instant::now();
+    let heard = loop {
+        if let Some(x) = t.app().ctrl.selection_spectrum.onset_near(onset, 0.01) {
+            break x;
+        }
+        assert!(t0.elapsed().as_secs() < 30, "the analysis copy is never ready");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    // 12 px before the onset: lands at the release, not on the onset.
+    let to = pos2(g.x(onset) - 12.0, low);
+    t.drag(pos2(g.x(detected[i]), low), to);
+    let d = grid(&t).derive.clone().unwrap();
+    assert!(
+        (g.x(d.detected[i]) - to.x).abs() <= 1.0,
+        "{} vs {}",
+        g.x(d.detected[i]),
+        to.x
+    );
+    // 2 px from it: on the onset, drawn there during the drag.
+    let to = pos2(g.x(heard) + 2.0, low);
+    drag_to(&mut t, pos2(g.x(d.detected[i]), low), to);
+    let (drop, _) = t.app().grid_edit.drop.clone().unwrap();
+    assert!(drop.snapped);
+    assert_eq!(drop.t, heard);
+    t.h.drop_at(to);
+    t.frames(2);
+    assert_eq!(grid(&t).derive.unwrap().detected[i], heard);
+    // Alt = free.
+    let free = t.app_mut().ctrl.beat_drop(i, heard + 2.0 / 600.0, 600.0, true);
+    assert!(!free.snapped && (free.t - heard - 2.0 / 600.0).abs() < 1e-9);
+}
+
+#[test]
+fn in_the_edit_mode_the_ruler_moves_beats_and_never_makes_a_loop() {
+    let (mut t, detected) = zoomed_edit();
     let k = grid(&t).bars[40].first_beat;
-    t.drag(pos2(g.x(detected[k]), low), pos2(g.x(detected[k] + 0.03), low));
-    assert!(grid(&t).derive.is_none(), "a beat on a bar line is not dragged");
-    // A detected beat away from a bar line, in the tick strip: dragged (snaps to an onset, none here).
+    let g = t.geom();
+    let top = g.ruler.top() + 8.0;
+    // R3: a downbeat's tick (on the bar line), from the numbers: it moves with its bar line; no loop.
+    let from = pos2(g.x(detected[k]), top);
+    t.drag(from, pos2(from.x + 15.0, top));
+    assert!(t.app().ctrl.state.active_loop.is_none());
+    let after = grid(&t);
+    let d = after.derive.clone().expect("derived");
+    assert!((g.x(d.detected[k]) - from.x - 15.0).abs() <= 1.0);
+    assert_eq!(
+        after.bar_start(RecBar(40)).0,
+        d.detected[k],
+        "bar 40's line moved along"
+    );
+    // Between ticks: the view pans, nothing else.
+    let mid = 0.5 * (detected[k + 2] + detected[k + 3]);
+    let start = t.app().view.start_s;
+    t.drag(pos2(g.x(mid), top), pos2(g.x(mid) + 60.0, top));
+    assert!(t.app().ctrl.state.active_loop.is_none());
+    assert!(t.app().view.start_s < start - 0.05, "panned");
+    assert_eq!(grid(&t).derive.unwrap().detected, d.detected);
+    // The bar closed: a drag in the ruler makes a loop again.
+    t.press(DONE);
+    let g = t.geom();
+    let top = g.ruler.top() + 8.0;
+    t.drag(pos2(g.x(detected[k + 3]), top), pos2(g.x(detected[k + 6]), top));
+    assert!(t.app().ctrl.state.active_loop.is_some());
+}
+
+#[test]
+fn zoomed_out_the_ruler_pans_where_ticks_are_too_close_to_grab() {
+    // R3 review: ticks are drawn from 3 px apart, but a drag grabs one only from 2 × HANDLE_PX (else every drag
+    // in the ruler took a beat).
+    let (mut t, detected) = zoomed_edit();
+    let k = grid(&t).bars[40].first_beat;
+    let spacing = detected[k + 1] - detected[k];
+    t.app_mut().view.px_per_s = 10.0 / spacing;
+    t.app_mut().view.start_s = detected[k] - 2.0;
+    t.app_mut().view.last_user_scroll = t.app().ctrl.now();
+    t.frames(2);
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let start = t.app().view.start_s;
+    t.drag(pos2(g.x(detected[k]), low), pos2(g.x(detected[k]) + 30.0, low));
+    assert!(t.app().view.start_s < start - 0.05, "panned");
+    assert!(grid(&t).derive.is_none(), "no beat moved");
+    assert!(t.app().ctrl.state.active_loop.is_none());
+    // Just far enough apart: the tick is grabbed.
+    t.app_mut().view.px_per_s = 2.02 * f64::from(HANDLE_PX) / spacing;
+    t.app_mut().view.start_s = detected[k] - 2.0;
+    t.app_mut().view.last_user_scroll = t.app().ctrl.now();
+    t.frames(2);
+    let g = t.geom();
+    t.drag(pos2(g.x(detected[k]), low), pos2(g.x(detected[k]) + 8.0, low));
+    let d = grid(&t).derive.expect("a beat moved");
+    assert!(d.detected[k] > detected[k]);
+}
+
+#[test]
+fn a_press_without_moving_leaves_the_beat() {
+    // R3 review: the tick jumps under the cursor only once the pointer moved past egui's click distance; a press
+    // held on a tick (egui calls it a drag after a while) and released on the spot changes nothing.
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let at = pos2(g.x(detected[i]) + 5.0, low);
+    let undo = t.app().ctrl.history.undo_len();
+    t.h.hover_at(at);
+    t.h.run_steps(1);
+    t.h.drag_at(at);
+    t.h.run_steps(60);
+    assert!(
+        matches!(t.app().drag, Some(DragOp::Beat { moved: false, .. })),
+        "{:?}",
+        t.app().drag
+    );
+    assert!(t.app().grid_edit.drop.is_none(), "not drawn elsewhere");
+    t.h.drop_at(pos2(at.x + 3.0, low));
+    t.frames(2);
+    assert!(grid(&t).derive.is_none(), "unchanged");
+    assert_eq!(t.app().ctrl.history.undo_len(), undo, "no undo step");
+    // Moved away and back: it lands where it is released (5 px from where it was).
+    drag_to(&mut t, at, pos2(at.x + 30.0, low));
+    drag_to_continue(&mut t, pos2(at.x + 30.0, low), at);
+    t.h.drop_at(at);
+    t.frames(2);
+    let d = grid(&t).derive.expect("moved");
+    assert!((t.geom().x(d.detected[i]) - at.x).abs() <= 1.0);
+}
+
+/// Moves on from `from` to `to` with the button still down.
+fn drag_to_continue(t: &mut T, from: Pos2, to: Pos2) {
+    for k in 1..=6 {
+        t.h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        t.h.run_steps(1);
+    }
+}
+
+#[test]
+fn dragging_a_detected_beat_from_the_tick_strip() {
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    // A detected beat in the tick strip: dragged.
     t.drag(pos2(g.x(detected[i]), low), pos2(g.x(detected[i] + 0.03), low));
     let d = grid(&t).derive.clone().expect("derived");
     assert!(
-        (d.detected[i] - detected[i] - 0.03).abs() < 0.01,
+        (d.detected[i] - detected[i] - 0.03).abs() < 0.002,
         "{}",
         d.detected[i] - detected[i]
     );

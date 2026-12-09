@@ -2,7 +2,7 @@
 //! "Ronde 2 · Mengtafel onderaan"). All text colours have ≥ 4.5:1 contrast on the surfaces they are used on
 //! (`TEXT_DIM` #8a929c on `SURFACE` #16191c ≈ 5.8:1).
 
-use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
+use egui::{Color32, CornerRadius, FontId, RichText, Stroke, Visuals};
 
 pub const BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x17);
 pub const BAR_BG: Color32 = Color32::from_rgb(0x17, 0x1a, 0x1e);
@@ -164,6 +164,187 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         s.spacing.interact_size.y = 28.0;
     });
+}
+
+// ------------------------------------------------------------------------------------- windows and panels (R4)
+// One look (0.4.1 R4): every floating window and modal dialog has a title bar over its full width with the
+// title left and × in the top-right corner ([`window`] or [`window_frame`], then [`window_title`] or
+// [`window_body`]); every docked panel has the small caps header left and its × at the right of the same line
+// ([`panel_frame`], [`caps`], [`close_button`]).
+
+/// Corner radius of windows, dialogs and panels.
+pub const RADIUS: u8 = 10;
+/// Height of a window's title bar.
+pub const TITLE_H: f32 = 40.0;
+/// Padding around a window's contents (below the title bar).
+pub const WINDOW_PAD: i8 = 16;
+/// Padding inside a docked panel.
+pub const PANEL_PAD: i8 = 10;
+/// Side of the × button (windows and panels).
+pub const CLOSE_SIZE: f32 = 24.0;
+/// Gap between a window's × and its right edge (as from the top edge: the × sits in the corner).
+const CLOSE_INSET: f32 = (TITLE_H - CLOSE_SIZE) / 2.0;
+/// Height a window's frame adds around its contents: the title bar and the padding.
+pub const WINDOW_CHROME_H: f32 = TITLE_H + 2.0 * WINDOW_PAD as f32;
+
+/// The shadow of windows, dialogs and the panels that float over the timeline (EQ).
+pub fn shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(140),
+    }
+}
+
+/// The frame of every window and modal dialog: the contents padded by [`WINDOW_PAD`], with room for the title
+/// bar above them ([`window_title`] draws it in that room).
+pub fn window_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(BAR_BG)
+        .stroke(Stroke::new(1.0, BORDER2))
+        .corner_radius(RADIUS)
+        .shadow(shadow())
+        .inner_margin(egui::Margin {
+            left: WINDOW_PAD,
+            right: WINDOW_PAD,
+            top: (TITLE_H as i8).saturating_add(WINDOW_PAD),
+            bottom: WINDOW_PAD,
+        })
+}
+
+/// The frame of every docked panel (piano, grid edit bar, EQ).
+pub fn panel_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(BAR_BG)
+        .stroke(Stroke::new(1.0, BORDER2))
+        .corner_radius(RADIUS)
+        .inner_margin(egui::Margin::same(PANEL_PAD))
+}
+
+/// A floating window in the one style: [`window_frame`], not collapsible, without egui's own title bar (it centres
+/// the title); draw the bar with [`window_title`] or [`window_body`] inside `show`. The caller adds id, position and
+/// size (of the contents, as with egui's frame).
+pub fn window(title: &str) -> egui::Window<'static> {
+    egui::Window::new(title.to_owned())
+        .title_bar(false)
+        .collapsible(false)
+        .frame(window_frame())
+}
+
+/// `add`, then the title bar ([`window_title`]).
+pub fn window_body<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    close: Option<&mut bool>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let r = add(ui);
+    window_title(ui, title, close);
+    r
+}
+
+/// The title bar of a window or dialog in [`window_frame`], called with its contents' `ui` after the contents (then
+/// their width is known): over the full width, `title` left, × in the top-right corner when `close` is given (it
+/// sets it to `false`; its accessible name is "<title> sluiten").
+pub fn window_title(ui: &mut egui::Ui, title: &str, close: Option<&mut bool>) {
+    use egui::{Rect, UiBuilder};
+    let pad = f32::from(WINDOW_PAD);
+    let content = ui.min_rect().union(ui.max_rect());
+    let head = Rect::from_min_max(
+        egui::pos2(content.left() - pad, content.top() - pad - TITLE_H),
+        egui::pos2(content.right() + pad, content.top() - pad),
+    );
+    // The bar lies in the frame's margin, outside the contents' clip rect.
+    let mut bar = ui.new_child(UiBuilder::new().max_rect(head));
+    bar.set_clip_rect(head.expand(1.0));
+    let r = RADIUS.saturating_sub(1);
+    let corners = CornerRadius {
+        nw: r,
+        ne: r,
+        sw: 0,
+        se: 0,
+    };
+    bar.painter().rect_filled(head, corners, SURFACE2);
+    bar.painter()
+        .hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, BORDER));
+    let close_rect = Rect::from_center_size(
+        egui::pos2(head.right() - CLOSE_INSET - CLOSE_SIZE / 2.0, head.center().y),
+        egui::Vec2::splat(CLOSE_SIZE),
+    );
+    let title_rect = head
+        .with_min_x(head.left() + pad)
+        .with_max_x(close_rect.left() - 8.0);
+    // Painted, not a label: a window carries its title for accessibility itself (as with egui's title bar).
+    let galley = egui::WidgetText::from(RichText::new(title).font(prop(15.0)).color(TEXT)).into_galley(
+        &bar,
+        Some(egui::TextWrapMode::Truncate),
+        title_rect.width(),
+        egui::TextStyle::Body,
+    );
+    let at = egui::pos2(title_rect.left(), title_rect.center().y - galley.size().y / 2.0);
+    bar.painter().galley(at, galley, TEXT);
+    // A modal dialog has no such node: there the title is a label.
+    if !ui.stack().iter().any(|f| f.kind() == Some(egui::UiKind::Window)) {
+        let r = bar.interact(title_rect, bar.scope_id().with("titel"), egui::Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    }
+    if let Some(open) = close {
+        let label = format!("{title} sluiten");
+        if close_at(&mut bar, close_rect, &label)
+            .on_hover_text("Sluiten")
+            .clicked()
+        {
+            *open = false;
+        }
+    }
+}
+
+/// The small dim capitals of a panel header ("KLAVIER", "NOTITIES").
+pub fn caps(text: &str) -> RichText {
+    RichText::new(text).size(12.0).color(TEXT2).strong()
+}
+
+/// A key hint next to a panel header.
+pub fn hint(text: &str) -> RichText {
+    RichText::new(text).font(mono(11.0)).color(TEXT_DIM)
+}
+
+/// The × of every window and panel, laid out in `ui` ([`CLOSE_SIZE`] square); `label` is its accessible name.
+pub fn close_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(CLOSE_SIZE), egui::Sense::hover());
+    close_at(ui, rect, label)
+}
+
+/// The × at `rect`.
+fn close_at(ui: &mut egui::Ui, rect: egui::Rect, label: &str) -> egui::Response {
+    let id = ui.scope_id().with(("sluiten", label));
+    let r = ui.interact(rect, id, egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let p = ui.painter();
+    let color = if r.hovered() || r.has_focus() {
+        p.rect_filled(rect, 6, WIDGET_HOVER);
+        TEXT
+    } else {
+        TEXT3
+    };
+    let c = rect.center();
+    let d = 4.5;
+    let s = Stroke::new(1.5, color);
+    p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], s);
+    p.line_segment([c + egui::vec2(d, -d), c + egui::vec2(-d, d)], s);
+    r
+}
+
+/// Selects all of the text field `id`'s `text` when it gets the keyboard (`r`: its response; or `now`), so typing
+/// replaces it (R5: a click put the cursor next to "7", typing 12 gave "712").
+pub fn select_all_on_focus(ui: &egui::Ui, r: &egui::Response, id: egui::Id, text: &str, now: bool) {
+    if (now || r.gained_focus())
+        && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id)
+    {
+        (state.cursor).set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
+        state.store(ui.ctx(), id);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------- Dutch numbers

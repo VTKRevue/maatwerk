@@ -3,10 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::controller::{
-    BANNER_TEXT, INSTALL_BUTTON, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
+    BANNER_TEXT, GRID_TIME, INSTALL_BUTTON, REDO_GRID, REDO_STEMS, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION,
+    STEMS_READY,
 };
 use super::test_support::{T, fake_analysis, noise_wav, open_with_analysis, script, setup_with, temp_dir};
 use crate::settings::SeparationModel;
@@ -66,8 +67,13 @@ fn the_banner_can_be_dismissed() {
     let (mut t, _d) = song(false, false);
     t.press("Niet nu");
     assert!(t.h.query_by_label(BANNER_TEXT).is_none());
-    // The menu still offers it.
-    t.menu(INSTALL_BUTTON);
+    // The menu still offers it, saying on hover what it is for.
+    t.press(super::menu::MENU);
+    let row = t.in_menu(INSTALL_BUTTON).rect();
+    t.h.hover_at(row.center());
+    t.frames(45);
+    t.h.get_by_label(super::menu::INSTALL_HOVER);
+    t.press(INSTALL_BUTTON);
     t.h.get_by_label(SETUP_CONFIRM);
     t.press("Annuleren");
     assert!(!t.app().ctrl.analysis.confirm_open);
@@ -133,6 +139,103 @@ fn progress_in_the_top_bar_and_stop_in_the_menu() {
     assert!(t.app().ctrl.analysis_busy());
     t.app_mut().ctrl.cancel_analysis();
     frames_until(&mut t, "stopped again", |t| !t.app().ctrl.analysis_busy());
+}
+
+/// R2: the two ☰ rows each ask first, saying what is replaced and how long it takes; Esc cancels, Enter starts.
+#[test]
+fn analysing_again_asks_first() {
+    let (mut t, _d) = song(true, false);
+    frames_until(&mut t, "analysed", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some()
+            && c.loaded_tracks.iter().any(|t| t.as_str() == "vocals")
+            && !c.analysis_busy()
+            && !c.loading()
+    });
+    t.press(super::menu::MENU);
+    for row in [REDO_GRID, REDO_STEMS] {
+        let why = t.app().ctrl.redo_disabled(super::controller::Redo::Grid);
+        assert!(!t.in_menu(row).accesskit_node().is_disabled(), "{row}: {why:?}");
+    }
+    t.press(REDO_GRID);
+    t.h.get_by_label_contains(&format!("opnieuw bepaald uit de opname ({GRID_TIME}"));
+    t.h.get_by_label_contains("ook als je het bewerkt hebt. Ctrl + Z brengt het vorige terug");
+    t.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(t.app().ctrl.analysis.redo_confirm.is_none());
+    assert!(
+        t.h.query_by_label_contains("ook als je het bewerkt hebt")
+            .is_none()
+    );
+    assert!(!t.app().ctrl.analysis_busy(), "cancelled: nothing runs");
+    // The stems: the model of Instellingen, named, with its time.
+    t.app_mut().ctrl.settings.separation_model = SeparationModel::Fast;
+    t.menu(REDO_STEMS);
+    t.h.get_by_label_contains("met het model uit Instellingen: snel (htdemucs). Dat duurt ±4 min");
+    t.press("Annuleren");
+    assert!(t.app().ctrl.analysis.redo_confirm.is_none());
+    // Enter starts; the rows are disabled while it runs, with the reason on hover.
+    t.menu(REDO_GRID);
+    t.probe.take_log();
+    t.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(t.app().ctrl.analysis.redo_confirm.is_none());
+    t.h.get_by_label_contains("Het rooster wordt opnieuw bepaald");
+    // Enter is not "Restart" (Enter in the keymap) while the question is open.
+    let seeks = t.probe.take_log();
+    assert!(
+        !seeks
+            .iter()
+            .any(|e| matches!(e, mw_audio::facade::EngineCommand::Seek(_))),
+        "{seeks:?}"
+    );
+    frames_until(&mut t, "done", |t| {
+        t.app()
+            .ctrl
+            .toasts
+            .iter()
+            .any(|x| x.text.starts_with("Het rooster is opnieuw bepaald"))
+    });
+    // While it ran the rows were disabled (the reason on hover): `the_rows_say_why_they_cannot_run`.
+}
+
+/// Review 0.4.1 (opnieuw 3, probe E; stijl 3): Enter starts only when no widget has the keyboard: a line typed in
+/// the notes while the question is open is not a "yes", and Enter on a Tab-focused "Annuleren" cancels.
+#[test]
+fn enter_in_a_field_or_on_cancel_does_not_start_analysing_again() {
+    let (mut t, _d) = song(true, false);
+    frames_until(&mut t, "analysed", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some()
+            && c.loaded_tracks.iter().any(|t| t.as_str() == "vocals")
+            && !c.analysis_busy()
+            && !c.loading()
+    });
+    t.menu(REDO_GRID);
+    assert!(t.app().ctrl.analysis.redo_confirm.is_some());
+    t.h.get_by_label(super::notes::NOTES_FIELD).click();
+    t.frames(2);
+    t.typed("intro");
+    t.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(!t.app().ctrl.analysis_busy(), "Enter in the notes: no re-run");
+    assert!(t.app().ctrl.analysis.redo_confirm.is_some(), "still asking");
+    assert!(
+        (t.app().ctrl.state.project.notes.as_deref()).is_some_and(|n| n.starts_with("intro")),
+        "{:?}",
+        t.app().ctrl.state.project.notes
+    );
+    // Enter on the focused "Annuleren" cancels, nothing more.
+    t.h.get_by_label("Annuleren").focus();
+    t.frames(2);
+    t.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(t.app().ctrl.analysis.redo_confirm.is_none());
+    assert!(!t.app().ctrl.analysis_busy());
+    // The app keeps the controller's Undo key (for the toasts) to the keymap.
+    assert_eq!(t.app().ctrl.undo_key.as_deref(), Some("Ctrl + Z"));
+    t.app_mut().keymap.set(
+        mw_core::Action::Undo,
+        vec![mw_core::KeyChord::plain(mw_core::Key::U)],
+    );
+    t.frames(1);
+    assert_eq!(t.app().ctrl.undo_key.as_deref(), Some("U"));
 }
 
 #[test]

@@ -240,6 +240,7 @@ impl MaatwerkApp {
         }
         self.screen = Some(super::diagnose::ScreenInfo::from_ctx(&ctx));
         let now = ctx.input(|i| i.time);
+        self.ctrl.undo_key = keys::key_hint(&self.keymap, Action::Undo);
         self.ctrl.tick(now);
         if self.ctrl.song_generation() != self.view_song {
             // Another song was installed (not before: a failed open keeps the current view).
@@ -331,6 +332,7 @@ impl MaatwerkApp {
         super::package::windows(self, &ctx);
         super::support::problem_window(self, &ctx);
         menu::install_window(self, &ctx);
+        menu::redo_window(self, &ctx);
         super::empty_score::window(self, &ctx);
         settings::window(self, &ctx);
         settings::persist(self, &ctx);
@@ -472,6 +474,10 @@ impl MaatwerkApp {
                     consumed.push(p.index);
                     continue;
                 }
+            }
+            // The "… opnieuw" confirmation has the keyboard: its window reads Enter (start) and Esc (cancel).
+            if self.ctrl.analysis.redo_confirm.is_some() {
+                continue;
             }
             // The project's dialogs and window close on Esc (a field being edited takes its Esc first).
             if p.key == egui::Key::Escape
@@ -1051,12 +1057,12 @@ impl MaatwerkApp {
                     .execute(mw_core::command::GridCmd::ReplaceGrid { grid: None });
                 self.ctrl.history.clear();
                 self.ctrl.toasts.clear();
-                self.ctrl
-                    .info("Maten nog niet bekend: koppel een analysemap of zet het rooster met de hand.");
+                let hint = self.ctrl.no_grid_hint();
+                self.ctrl.info(hint);
                 self.ctrl.seek(SourceTime(74.0));
                 self.view.center_on_secs = Some((60.0, 110.0));
             }
-            Scene::EqPanel | Scene::EqConsole => {
+            Scene::EqPanel | Scene::EqConsole | Scene::EqSave => {
                 use mw_core::command::{EqCmd, MixerCmd};
                 use mw_core::mixer::{CutSlope, Eq, EqBand, EqTarget, TrackId};
                 run(self, "63-66");
@@ -1105,6 +1111,9 @@ impl MaatwerkApp {
                 } else {
                     self.ctrl.open_eq(EqTarget::Track(TrackId::new("bass")));
                     self.eq.select(EqTarget::Track(TrackId::new("bass")), Some(2));
+                    if scene == Scene::EqSave {
+                        self.eq.open_save();
+                    }
                 }
             }
             Scene::Score => {
@@ -1124,6 +1133,8 @@ impl MaatwerkApp {
                 self.view.center_on_bars = Some((55, 77));
             }
             Scene::Settings => self.settings_open = true,
+            Scene::NameDialog => super::show::open_name_dialog(self),
+            Scene::EmptyScoreConfirm => self.empty_score.confirm = true,
             Scene::Problem => super::support::open_problem(self),
             Scene::InstallAnalysis => {
                 // The data folder only names the place in the text; the window's button is not pressed.
@@ -1206,9 +1217,7 @@ impl MaatwerkApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(self.ctrl.analysis_banner_text()).color(theme::TEXT))
-                            .on_hover_text(
-                                "Of werk met een analysemap van de werk-pc (Analysemap koppelen… in het menu linksboven).",
-                            );
+                            .on_hover_text("Zonder analyse kun je het rooster ook met de hand zetten: Rooster… in het menu.");
                         if ui.button(super::controller::INSTALL_BUTTON).clicked() {
                             self.ctrl.analysis.confirm_open = true;
                         }
@@ -1380,26 +1389,21 @@ impl MaatwerkApp {
         let mut open = true;
         let size = super::overlay::size(ctx.content_rect());
         let global = self.global_rows();
-        let r = egui::Window::new("Sneltoetsen")
+        let r = theme::window("Sneltoetsen")
             .id(Id::unique("sneltoetsen"))
-            .open(&mut open)
-            .collapsible(false)
             .fixed_size(size)
             .anchor(Align2::CENTER_TOP, [0.0, super::overlay::top(ctx.content_rect())])
-            .frame(
-                Frame::window(&ctx.global_style())
-                    .fill(theme::BAR_BG)
-                    .inner_margin(Margin::same(18)),
-            )
             .show(ctx, |ui| {
-                super::overlay::shortcuts(
-                    ui,
-                    &self.keymap,
-                    &mut self.key_edit,
-                    size,
-                    global.as_ref(),
-                    self.support.repo.is_some(),
-                )
+                theme::window_body(ui, "Sneltoetsen", Some(&mut open), |ui| {
+                    super::overlay::shortcuts(
+                        ui,
+                        &self.keymap,
+                        &mut self.key_edit,
+                        size,
+                        global.as_ref(),
+                        self.support.repo.is_some(),
+                    )
+                })
             });
         match r.and_then(|r| r.inner).flatten() {
             Some(OverlayRequest::Capture(a, i)) => {
@@ -1428,14 +1432,9 @@ impl MaatwerkApp {
         // Modal (UI-3): the backdrop blocks the timeline, the console and the fields until the result is
         // installed; the keyboard transport (Space, ←/→, Enter) keeps working through the controller.
         egui::Modal::new(Id::unique("laden"))
-            .frame(
-                Frame::popup(&ctx.global_style())
-                    .fill(theme::BAR_BG)
-                    .inner_margin(Margin::same(18)),
-            )
+            .frame(theme::window_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new(p.title).strong());
                 ui.add(egui::ProgressBar::new(p.fraction).show_percentage());
                 ui.label(RichText::new(p.text).color(theme::TEXT3));
                 ui.label(
@@ -1443,6 +1442,7 @@ impl MaatwerkApp {
                         .small()
                         .color(theme::TEXT_DIM),
                 );
+                theme::window_title(ui, &p.title, None);
             });
     }
 
@@ -1482,13 +1482,9 @@ impl MaatwerkApp {
                 return;
             }
         };
-        let (mut close, mut cancel) = (false, false);
+        let (mut close, mut cancel, mut open) = (false, false, true);
         egui::Modal::new(Id::unique("afsluiten-tijdens-scheiden"))
-            .frame(
-                Frame::popup(&ctx.global_style())
-                    .fill(theme::BAR_BG)
-                    .inner_margin(Margin::same(18)),
-            )
+            .frame(theme::window_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(text);
@@ -1497,7 +1493,9 @@ impl MaatwerkApp {
                     close = ui.button("Afsluiten").clicked();
                     cancel = ui.button("Annuleren").clicked();
                 });
+                theme::window_title(ui, "Maatwerk afsluiten", Some(&mut open));
             });
+        cancel |= !open;
         if close && package.is_some() {
             // Stop it; the window closes once the task has cleaned up.
             self.ctrl.stop_package_task();

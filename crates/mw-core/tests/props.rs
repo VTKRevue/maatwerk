@@ -294,7 +294,7 @@ proptest! {
         let d = g.with_scaled_tempo(TempoFactor::Double).unwrap();
         d.validate().unwrap();
         prop_assert_eq!(d.beats.len(), 2 * g.beats.len());
-        prop_assert!(mw_core::is_doubled(&d, &g));
+        prop_assert!(d.beats.iter().step_by(2).zip(&g.beats).all(|(a, b)| (a - b).abs() < 1e-9), "every other beat is an old one");
         prop_assert!(subset(&bar_lines(&g), &bar_lines(&d)), "×2 keeps every bar line");
         prop_assert!(d.bar_count() >= g.bar_count() && d.bar_count() <= 2 * g.bar_count());
         prop_assert_eq!(d.pickup_start, g.pickup_start);

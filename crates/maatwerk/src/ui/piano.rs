@@ -19,7 +19,7 @@
 //! fundamentals in full colour (peaks and marks from them), the raw spectrum faint (30 %) behind them. The source
 //! and speed choosers are below them, then the status line; all of it fits the drawer at [`DRAWER_H`].
 
-use egui::{Align2, Color32, Frame, Id, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mw_core::mixer::TrackId;
 
 use super::app::MaatwerkApp;
@@ -38,6 +38,8 @@ const _: () = assert!(LOW == semitones::LOW && HIGH == semitones::HIGH);
 /// (176: the side column with the K2 source and speed choosers.)
 pub const DRAWER_H: f32 = 176.0;
 pub const DRAWER_MAX_H: f32 = 260.0;
+/// Accessible name of the drawer's ×.
+pub const CLOSE: &str = "Klavier sluiten";
 /// The keys' height: at least this, at most [`KEYS_MAX_H`]; the spectrum strip gets the rest.
 const KEYS_MIN_H: f32 = 60.0;
 const KEYS_MAX_H: f32 = 110.0;
@@ -125,21 +127,32 @@ pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, zone: Option<Rect>) {
     egui::Area::new(Id::unique("klavier"))
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(theme::BAR_BG)
-                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
-                .corner_radius(12)
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    let inner = rect.size() - vec2(20.0, 20.0);
-                    ui.set_min_size(inner);
-                    ui.set_max_size(inner);
-                    ui.horizontal_top(|ui| {
-                        side(app, ui, inner.y, wanted.as_ref());
-                        ui.add_space(8.0);
-                        want = keys(app, ui, inner.y, wanted.as_ref().map(|(k, _)| k));
-                    });
+            theme::panel_frame().show(ui, |ui| {
+                let pad = 2.0 * f32::from(theme::PANEL_PAD);
+                let inner = rect.size() - vec2(pad, pad);
+                ui.set_min_size(inner);
+                ui.set_max_size(inner);
+                let top_right = ui.max_rect().right_top();
+                ui.horizontal_top(|ui| {
+                    side(app, ui, inner.y, wanted.as_ref());
+                    ui.add_space(8.0);
+                    want = keys(app, ui, inner.y, wanted.as_ref().map(|(k, _)| k));
                 });
+                // The × at the right of the header line ("KLAVIER" is at its left), in a column of its own.
+                let close = egui::Rect::from_min_size(
+                    top_right - vec2(theme::CLOSE_SIZE, 0.0),
+                    egui::Vec2::splat(theme::CLOSE_SIZE),
+                );
+                let hint = super::keys::key_hint(&app.keymap, mw_core::Action::PanelPiano);
+                let tip = match &hint {
+                    Some(k) => format!("Klavier sluiten ({k})"),
+                    None => "Klavier sluiten".to_owned(),
+                };
+                let r = ui.put(close, |ui: &mut Ui| theme::close_button(ui, CLOSE));
+                if r.on_hover_text(tip).clicked() {
+                    app.ctrl.state.view.piano_open = false;
+                }
+            });
         });
     if ctx.input(|i| !i.focused) {
         want = None;
@@ -187,19 +200,11 @@ fn side(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&(Key, S
             ui.spacing_mut().interact_size.y = 22.0;
             let hint = super::keys::key_hint(&app.keymap, mw_core::Action::PanelPiano);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("KLAVIER").size(12.0).color(theme::TEXT2).strong());
+                ui.set_min_height(theme::CLOSE_SIZE);
+                ui.label(theme::caps("KLAVIER"));
                 if let Some(k) = &hint {
-                    ui.label(RichText::new(k).font(theme::mono(11.0)).color(theme::TEXT_DIM));
+                    ui.label(theme::hint(k));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let tip = match &hint {
-                        Some(k) => format!("Klavier sluiten ({k})"),
-                        None => "Klavier sluiten".to_owned(),
-                    };
-                    if ui.small_button("✕").on_hover_text(tip).clicked() {
-                        app.ctrl.state.view.piano_open = false;
-                    }
-                });
             });
             ui.spacing_mut().slider_width = SIDE_W - 72.0;
             let r = super::settings::piano_volume(app, ui).on_hover_text("Volume van het klavier");
@@ -388,8 +393,8 @@ pub fn peak_name(n: u8, transpose: f64) -> String {
 
 /// Draws the spectrum strip and the keys below it; returns the key the mouse holds down.
 fn keys(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&Key>) -> Option<u8> {
-    let w = ui
-        .available_width()
+    // The rightmost column is the ×'s.
+    let w = (ui.available_width() - theme::CLOSE_SIZE - 6.0)
         .min(MAX_WHITE_W * white_count() as f32)
         .max(white_count() as f32 * 10.0);
     let keys_h = (height * 0.55).clamp(KEYS_MIN_H, KEYS_MAX_H).min(height);

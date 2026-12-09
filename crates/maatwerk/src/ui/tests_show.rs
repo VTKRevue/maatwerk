@@ -703,7 +703,7 @@ fn the_project_window_shows_renames_made_elsewhere_and_keeps_only_the_typed_row(
     t.frames(2);
     t.typed("Billy Joel");
     t.frames(1);
-    t.h.get_by_label("Close window").click();
+    t.h.get_by_label("Project sluiten").click();
     t.frames(3);
     assert!(!t.app().show_view.window);
     assert_eq!(
@@ -773,4 +773,145 @@ fn a_show_number_two_songs_have_is_marked() {
     t.h.get_by_label("Nummer van a").hover();
     t.frames(60);
     assert!(t.h.query_by_label_contains(super::show::DUPLICATE).is_none());
+}
+
+/// Types `text` as a keyboard does: per character the key press with its text, then the release.
+fn keyboard(t: &mut T, text: &str) {
+    for c in text.chars() {
+        let key = egui::Key::from_name(&c.to_string()).expect("a key for every character");
+        for pressed in [true, false] {
+            t.h.event(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            if pressed {
+                t.h.event(egui::Event::Text(c.to_string()));
+            }
+            t.frames(1);
+        }
+    }
+}
+
+/// Types `text` as an input method does on Wayland (GNOME's IBus): no key events, each character committed.
+fn ime(t: &mut T, text: &str) {
+    for c in text.chars() {
+        t.h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        }));
+        t.h.event(egui::Event::Ime(egui::ImeEvent::Commit(c.to_string())));
+        t.frames(1);
+        t.h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: Some(0..0),
+        }));
+        t.frames(1);
+    }
+}
+
+/// The show number of the song `name` (`songs/<name>/<name>.maatwerk.json`) in the show file.
+fn number_of(show_path: &Path, dir: &Path, name: &str) -> Option<u32> {
+    let s = show::load(show_path).unwrap();
+    let want = dir.join("songs").join(name).join(format!("{name}.maatwerk.json"));
+    (s.songs.iter())
+        .find(|x| Show::song_path(show_path, x) == want)
+        .and_then(|x| x.number)
+}
+
+/// R5: a two-digit show number typed in "Project…" sticks: in an empty field and in one that already has a
+/// number (clicking it selects the number, so typing replaces it; before, the cursor landed next to it and "2"
+/// became "212", refused as out of range), typed on a keyboard or through an input method, however the field is
+/// left (Enter, Tab, a click elsewhere, closing the window). The number shows in the title, the song list and the
+/// window title.
+#[test]
+fn a_two_digit_show_number_is_typed_in_the_project_window() {
+    let dir = temp_dir("show-ui");
+    let (mut t, show_path) = show_window(dir.path());
+    let d = dir.path().to_path_buf();
+    t.app_mut().ctrl.add_to_show(d.join("songs/c/c.wav"));
+    assert_eq!(number_of(&show_path, &d, "c"), None);
+    let ways = [
+        ("c", "enter", 12, false),
+        ("a", "enter", 12, false),
+        ("b", "tab", 11, true),
+        ("a", "click", 14, false),
+        ("b", "close", 13, false),
+    ];
+    for (song, how, n, by_ime) in ways {
+        if !t.app().show_view.window {
+            t.menu(super::menu::SHOW_WINDOW);
+            t.frames(2);
+        }
+        t.h.get_by_label(&format!("Nummer van {song}")).click();
+        t.frames(2);
+        if by_ime {
+            ime(&mut t, &n.to_string());
+        } else {
+            keyboard(&mut t, &n.to_string());
+        }
+        assert!(
+            !t.app().focus_cmd && t.app().cmd_text.is_empty(),
+            "{how}: the digits stay in the field"
+        );
+        match how {
+            "enter" => t.key(egui::Key::Enter, Modifiers::NONE),
+            "tab" => t.key(egui::Key::Tab, Modifiers::NONE),
+            "click" => {
+                t.h.get_by_label(super::show::PROJECT_NAME).click();
+                t.frames(2);
+            }
+            _ => {
+                t.h.get_by_label("Project sluiten").click();
+                t.frames(3);
+            }
+        }
+        assert_eq!(number_of(&show_path, &d, song), Some(n), "{how}");
+    }
+    assert!(!t.app().show_view.window);
+    assert_eq!(t.app().ctrl.song_label().as_deref(), Some("14. a — Toto"));
+    assert_eq!(t.app().title_sent.as_deref(), Some("Maatwerk — 14. a — Toto"));
+    t.press("▾ 14. a — Toto");
+    assert!(
+        t.h.query_by_label("13. b").is_some(),
+        "the song list shows b's new number"
+    );
+}
+
+/// R6: the song list shows the "partituur" status only once a song of the show has a linked score, then for all.
+#[test]
+fn the_song_list_shows_the_score_status_only_when_a_song_has_a_score() {
+    let dir = temp_dir("show-ui");
+    let (mut t, _) = show_window(dir.path());
+    let entries = t.app().ctrl.show_entries();
+    assert!(!super::show::score_column(&entries));
+    assert_eq!(
+        super::show::status_text(&entries[0], false),
+        "geen sporen · geen rooster"
+    );
+    t.press("▾ 02. a — Toto");
+    t.h.get_by_label("01. b").hover();
+    t.frames(60);
+    assert!(
+        t.h.query_by_label_contains("geen rooster").is_some(),
+        "b's status shows"
+    );
+    assert!(t.h.query_by_label_contains("partituur").is_none());
+    // The open song a gets a score: b's status names the score too.
+    t.app_mut().ctrl.state.project.score = Some(ScoreLink {
+        path: "a.mscz".into(),
+        ..Default::default()
+    });
+    let b = entries[0].id.clone();
+    t.app_mut().ctrl.set_show_number(&b, Some(3)).unwrap();
+    assert!(super::show::score_column(&t.app().ctrl.show_entries()));
+    t.frames(2);
+    t.h.get_by_label("03. b").hover();
+    t.frames(60);
+    assert!(
+        t.h.query_by_label_contains("geen rooster · geen partituur")
+            .is_some()
+    );
 }

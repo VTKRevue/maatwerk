@@ -16,6 +16,10 @@
 //!     undo history; then the cache grid goes through the grid rule as above.
 //! - A job that failed or was stopped is not started again by itself for that song in this run of the app;
 //!   "Analyse starten" in the menu does.
+//! - "Rooster opnieuw bepalen…" / "Sporen opnieuw scheiden…" ([`Redo`], 0.4.1 R2) run `beats` / `separate` again
+//!   from the audio after a confirmation, overwriting the cache entry's results. A re-determined grid replaces
+//!   the song's grid as ONE undoable step even when it was edited; new stems load as above. Leaving the song
+//!   does not lose a re-run: a stopped one is queued again, a finished one applied, when the song is reopened.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,19 +53,47 @@ pub const SETUP_DISK: &str = "±1,5 GB";
 /// The window's button that starts the download.
 pub const SETUP_CONFIRM: &str = "Downloaden en installeren";
 /// The window's note on Windows (not yet tested there).
-pub const WINDOWS_EXPERIMENTAL: &str = "Op Windows is de analyse nog experimenteel (nog niet getest). Werkt iets niet? Meld het via ☰ → Probleem melden…";
+pub const WINDOWS_EXPERIMENTAL: &str = "Op Windows is de analyse nog experimenteel (nog niet getest). Werkt iets niet? Meld het via Probleem melden… in het menu.";
 /// The banner when an app update changed the analysis parts.
 pub const BANNER_OUTDATED: &str = "Maatwerk is bijgewerkt: de analyse eenmalig opnieuw installeren";
 /// The hint for a song without a grid while `beats` runs or waits.
 pub const NO_GRID_RUNNING: &str = "Maten nog niet bekend: de analyse loopt.";
 /// The button (banner, ☰ menu, Instellingen).
 pub const INSTALL_BUTTON: &str = "Analyse installeren…";
-/// The toast when the refined grid replaced the unedited one.
-pub const REFINED_TOAST: &str = "Maatrooster verfijnd met het drumspoor (Ctrl+Z = vorige)";
+/// The toast when the refined grid replaced the unedited one; then " (<Undo> = vorige)"
+/// ([`Controller::undo_note`]).
+pub const REFINED_TOAST: &str = "Maatrooster verfijnd met het drumspoor";
 /// The banner while new stems wait for a pause.
 pub const STEMS_READY: &str = "Sporen klaar";
-/// The ☰ row that separates the stems again with the good model (stems made by the fast one).
-pub const RESEPARATE: &str = "Sporen opnieuw scheiden (goed)";
+/// The ☰ row that determines the grid again from the audio (0.4.1 R2).
+pub const REDO_GRID: &str = "Rooster opnieuw bepalen…";
+/// The ☰ row that separates the stems again from the audio, with the model of Instellingen (0.4.1 R2).
+pub const REDO_STEMS: &str = "Sporen opnieuw scheiden…";
+/// The toast when a re-determined grid replaced the song's grid (edited or not); then " (<Undo> = vorige)".
+pub const REDO_GRID_TOAST: &str = "Nieuw rooster";
+/// The toast when a re-determined grid is the grid the song has.
+pub const REDO_GRID_SAME: &str = "Het rooster is opnieuw bepaald: het blijft hetzelfde.";
+/// How long determining the grid takes (the installation window says the same).
+pub const GRID_TIME: &str = "±1–2 min";
+
+/// What "… opnieuw" runs again from the audio (0.4.1 R2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redo {
+    /// `beats` (with the refinement from the drum stem the song already has): the grid, nothing else.
+    Grid,
+    /// `separate` with the model of Instellingen (then the grid is refined with the new drum stem, as always).
+    Stems,
+}
+
+impl Redo {
+    /// The ☰ row.
+    pub fn row(self) -> &'static str {
+        match self {
+            Redo::Grid => REDO_GRID,
+            Redo::Stems => REDO_STEMS,
+        }
+    }
+}
 
 /// The open song's analysis needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +118,8 @@ struct Arrived {
     key: String,
     job: Job,
     summary: String,
+    /// Asked for with "Rooster opnieuw bepalen": the grid is replaced even when it was edited.
+    redo: bool,
 }
 
 /// State of the analysis on this computer.
@@ -107,6 +141,12 @@ pub struct LocalAnalysis {
     arrived: Vec<Arrived>,
     /// `(song key, job)` that failed or was stopped: not started again by itself.
     stopped: HashSet<(String, Job)>,
+    /// `(song key, job)` queued by "… opnieuw" ([`Redo`]): the top bar names it, and a `beats` result replaces the
+    /// grid even when it was edited.
+    redo: HashSet<(String, Job)>,
+    /// The confirmation of "… opnieuw" is open, for the song of this generation
+    /// ([`Controller::song_generation`]).
+    pub redo_confirm: Option<(Redo, u64)>,
 }
 
 /// One line for the top bar.
@@ -117,15 +157,19 @@ pub struct AnalysisStatus {
     pub fraction: f32,
 }
 
-/// `grid` in the tempo of the user's grid `current`: when `current` has the analysis beats doubled (Tempo ×2,
-/// [`mw_core::is_doubled`]), `grid` doubled too; else `grid` as it is.
+/// `grid` in the tempo of the user's grid `current`: when the user's tempo (median beat interval) is about twice
+/// (half) the analysis grid's, within 3 % (Tempo ×2 / ÷2), `grid` doubled (halved) too; else `grid` as it is. The
+/// tempo, not the beat positions: a new analysis (a re-run, the tempo model) moves the beats a little.
 pub fn in_users_tempo(current: Option<&Grid>, grid: Grid) -> Grid {
-    match current {
-        Some(cur) if mw_core::is_doubled(cur, &grid) => {
-            grid.with_scaled_tempo(TempoFactor::Double).unwrap_or(grid)
-        }
-        _ => grid,
-    }
+    let ratio = current.map_or(0.0, Grid::median_bpm) / grid.median_bpm();
+    let factor = if (ratio / 2.0 - 1.0).abs() <= 0.03 {
+        TempoFactor::Double
+    } else if (ratio * 2.0 - 1.0).abs() <= 0.03 {
+        TempoFactor::Half
+    } else {
+        return grid;
+    };
+    grid.with_scaled_tempo(factor).unwrap_or(grid)
 }
 
 impl Controller {
@@ -205,8 +249,13 @@ impl Controller {
         }
         let r = self.analysis.orch.as_ref()?.running()?;
         let pct = (r.fraction * 100.0).floor();
+        let redo = r
+            .job
+            .is_some_and(|j| self.analysis.redo.contains(&(r.key.clone(), j)));
         let mut text = match r.job {
             None => "Analyse: voorbereiden…".to_owned(),
+            Some(Job::Beats) if redo => format!("Rooster opnieuw bepalen: {pct:.0} %"),
+            Some(Job::Separate) if redo => format!("Sporen opnieuw scheiden: {pct:.0} %"),
             Some(Job::Beats) => format!("Analyse: tellen… {pct:.0} %"),
             Some(Job::Separate) => format!("Sporen scheiden: {pct:.0} %"),
         };
@@ -258,23 +307,85 @@ impl Controller {
         self.enqueue_song(&song, song.missing.clone(), model);
     }
 
-    /// "Sporen opnieuw scheiden (goed)" makes sense: installed, the open song's stems were made by the fast
-    /// model, nothing of it queued.
-    pub fn can_reseparate(&self) -> bool {
-        let fast = (self.state.project.analysis.as_ref()).and_then(|a| a.stems_model.as_deref())
-            == Some(SeparationModel::Fast.model());
-        fast && self.analysis_installed()
-            && (self.analysis.song.as_ref())
-                .is_some_and(|s| !self.analysis.orch.as_ref().is_some_and(|o| o.has(&s.key)))
+    /// Why "Rooster opnieuw bepalen…" / "Sporen opnieuw scheiden…" cannot run now (the row's hover text), or
+    /// `None` when it can: a real song with its own audio (the stems: not a stem folder), the analysis installed,
+    /// nothing of the song running or queued.
+    pub fn redo_disabled(&self, what: Redo) -> Option<&'static str> {
+        let Some(s) = self.session.as_ref() else {
+            return Some("Open eerst een nummer");
+        };
+        if !s.autosave {
+            return Some("Niet in het demonummer");
+        }
+        if !self.analysis_installed() {
+            return Some("Installeer eerst de analyse (Analyse installeren…)");
+        }
+        if self.loading() {
+            return Some("Het nummer laadt nog");
+        }
+        let Some(song) = &self.analysis.song else {
+            return Some("Dit nummer heeft geen eigen opname om te analyseren");
+        };
+        if what == Redo::Stems && matches!(song.source, Source::Entry(_)) {
+            return Some("Dit nummer bestaat al uit losse sporen");
+        }
+        if self.analysis_has(&song.key) {
+            return Some("De analyse van dit nummer loopt al");
+        }
+        None
     }
 
-    /// Separates the open song again with the good model; the new stems replace the old ones when it succeeds.
-    pub fn reseparate(&mut self) {
+    /// Opens the confirmation of "… opnieuw" for the open song.
+    pub fn ask_redo(&mut self, what: Redo) {
+        self.analysis.redo_confirm = Some((what, self.song_generation()));
+    }
+
+    /// The confirmation that is open, if it still applies (the same song, still possible); else it closes.
+    pub fn redo_asked(&mut self) -> Option<Redo> {
+        let (what, song) = self.analysis.redo_confirm?;
+        if song != self.song_generation() || self.redo_disabled(what).is_some() {
+            self.analysis.redo_confirm = None;
+            return None;
+        }
+        Some(what)
+    }
+
+    /// Runs the open song's grid or separation again from the audio (the confirmation's "start"); the cache
+    /// entry's results are overwritten. The grid: `beats` only (refined with the drum stem the song has); its
+    /// result replaces the grid as ONE undoable step, also an edited one. The stems: `separate` with the model of
+    /// Instellingen (then the grid is refined with the new drum stem, as after a first separation; a missing grid
+    /// is determined first); the new stems load as new stems do.
+    pub fn redo_analysis(&mut self, what: Redo) {
+        self.analysis.redo_confirm = None;
+        if self.redo_disabled(what).is_some() {
+            return;
+        }
         let Some(song) = self.analysis.song.clone() else {
             return;
         };
-        self.analysis.stopped.remove(&(song.key.clone(), Job::Separate));
-        self.enqueue_song(&song, vec![Job::Separate], SeparationModel::Good);
+        let model = self.settings.separation_model;
+        let (jobs, job) = match what {
+            Redo::Grid => (vec![Job::Beats], Job::Beats),
+            Redo::Stems => {
+                let mut jobs: Vec<Job> = (song.missing.iter().copied())
+                    .filter(|j| *j == Job::Beats)
+                    .collect();
+                jobs.push(Job::Separate);
+                (jobs, Job::Separate)
+            }
+        };
+        (self.analysis.stopped).retain(|(k, j)| *k != song.key || !jobs.contains(j));
+        self.analysis.redo.insert((song.key.clone(), job));
+        self.enqueue_song(&song, jobs, model);
+        match what {
+            Redo::Grid => self.info(format!("Het rooster wordt opnieuw bepaald ({GRID_TIME})…")),
+            Redo::Stems => self.info(format!(
+                "De sporen worden opnieuw gescheiden met het model {}, {} (afhankelijk van de computer); \
+                 afspelen blijft werken.",
+                model.label(),
+                model.duration()
+            )),
+        }
     }
 
     /// Stops the running job and drops the queued ones ("Analyse stoppen").
@@ -355,9 +466,15 @@ impl Controller {
             && self.analysis_installed()
             && !self.analysis.orch.as_ref().is_some_and(|o| o.has(&song.key))
         {
-            let jobs: Vec<Job> = (song.missing.iter().copied())
+            let mut jobs: Vec<Job> = (song.missing.iter().copied())
                 .filter(|j| !self.analysis.stopped.contains(&(song.key.clone(), *j)))
                 .collect();
+            // A re-run ([`Redo`]) the song lost when another song opened (its separation stops) is resumed.
+            for job in [Job::Beats, Job::Separate] {
+                if self.analysis.redo.contains(&(song.key.clone(), job)) && !jobs.contains(&job) {
+                    jobs.push(job);
+                }
+            }
             let model = self.settings.separation_model;
             self.enqueue_song(&song, jobs, model);
         }
@@ -370,16 +487,33 @@ impl Controller {
         });
         let banner = self.analysis_banner();
         if running || banner {
-            // The session's "Nog geen analyse … koppel een analysemap" does not apply: it is being made, or the
-            // banner offers to make it.
+            // The session's "Nog geen analyse voor dit nummer" says no more than the progress or the banner.
             self.toasts
                 .retain(|t| !t.text.starts_with("Nog geen analyse voor dit nummer"));
         }
         if running {
             self.info(NO_GRID_RUNNING);
         } else if !banner {
-            self.info("Maten nog niet bekend: koppel een analysemap of zet het rooster met de hand.");
+            let hint = self.no_grid_hint();
+            self.info(hint);
         }
+    }
+
+    /// The hint for a real song without a grid when the analysis is not making one: the menu row that fits the
+    /// state of the analysis on this computer, and the grid by hand. (No "☰": the fonts lack it.)
+    pub fn no_grid_hint(&self) -> String {
+        let a = &self.analysis;
+        if a.setup.is_some() {
+            return "Maten nog niet bekend: de analyse wordt geïnstalleerd.".to_owned();
+        }
+        let row = if a.data.is_some() && !self.analysis_installed() {
+            INSTALL_BUTTON
+        } else if self.can_start_analysis() {
+            "Analyse starten"
+        } else {
+            return "Maten nog niet bekend: zet het rooster met de hand (Rooster… in het menu).".to_owned();
+        };
+        format!("Maten nog niet bekend: kies {row} in het menu, of zet het rooster met de hand (Rooster…).")
     }
 
     /// What the open song still needs. A single file: `beats` and/or `separate` on its decoded audio. A stem
@@ -511,14 +645,26 @@ impl Controller {
         match u {
             Update::Finished { key, job, outcome } => match outcome {
                 JobOutcome::Done(summary) => {
+                    if self.current_key() == Some(key.as_str()) {
+                        // The entry changed (new `tempo.json`): the "tellen wijken af" bands are read again.
+                        self.derive_cache = None;
+                    }
+                    let redo = self.analysis.redo.remove(&(key.clone(), job));
                     self.analysis.arrived.retain(|a| !(a.key == key && a.job == job));
-                    self.analysis.arrived.push(Arrived { key, job, summary });
+                    self.analysis.arrived.push(Arrived {
+                        key,
+                        job,
+                        summary,
+                        redo,
+                    });
                 }
                 JobOutcome::Failed(e) => {
                     self.error(format!("Analyse ({}) mislukt: {e}", job.label()));
+                    self.analysis.redo.remove(&(key.clone(), job));
                     self.analysis.stopped.insert((key, job));
                 }
                 JobOutcome::Cancelled => {
+                    self.analysis.redo.remove(&(key.clone(), job));
                     // Stopped by the user; a job of a song that was left (focus) is queued again on reopening.
                     if self.current_key() == Some(key.as_str()) {
                         self.analysis.stopped.insert((key, job));
@@ -528,24 +674,33 @@ impl Controller {
             Update::Failed { key, message } => {
                 self.error(format!("Analyse kon niet starten: {message}"));
                 for job in [Job::Beats, Job::Separate] {
+                    self.analysis.redo.remove(&(key.clone(), job));
                     self.analysis.stopped.insert((key.clone(), job));
                 }
             }
         }
     }
 
-    /// Applies the results that wait, when no load runs: those of another song are dropped (its cache entry has
-    /// them; reopening it shows them). A grid now; new stems when paused.
+    /// Applies the results that wait, when no load runs: a grid now; new stems when paused. Those of another
+    /// song are dropped (its cache entry has them; reopening it shows them), except a re-run ([`Redo`]): its
+    /// result waits until that song is open again (the plain grid rule would keep the old grid).
     fn apply_arrived(&mut self) {
         if self.loader.is_some() || self.analysis.arrived.is_empty() {
             return;
         }
         let current = self.current_key().map(str::to_owned);
-        self.analysis.arrived.retain(|a| Some(&a.key) == current.as_ref());
-        while let Some(i) = self.analysis.arrived.iter().position(|a| a.job == Job::Beats) {
+        self.analysis
+            .arrived
+            .retain(|a| a.redo || Some(&a.key) == current.as_ref());
+        let mine = |a: &Arrived| Some(&a.key) == current.as_ref();
+        while let Some(i) = (self.analysis.arrived.iter()).position(|a| a.job == Job::Beats && mine(a)) {
             let a = self.analysis.arrived.remove(i);
-            self.info(format!("Maten klaar: {}.", a.summary));
-            self.apply_cache_grid();
+            if a.redo {
+                self.apply_cache_grid_with(true);
+            } else {
+                self.info(format!("Maten klaar: {}.", a.summary));
+                self.apply_cache_grid();
+            }
         }
         if !self.playing() && self.stems_waiting() {
             self.load_waiting_stems();
@@ -572,7 +727,8 @@ impl Controller {
         if self.loader.is_some() {
             return;
         }
-        self.analysis.arrived.retain(|a| a.job != Job::Separate);
+        let current = self.current_key().map(str::to_owned);
+        (self.analysis.arrived).retain(|a| a.job != Job::Separate || Some(&a.key) != current.as_ref());
         self.flush_save();
         let project = self.state.project.clone();
         self.spawn_loader(LoadKind::Stems, "Sporen".to_owned(), move |progress| {
@@ -629,6 +785,13 @@ impl Controller {
     /// as ONE undoable `ReplaceGrid` (tap-along and downbeat drafts end: a grid was installed under them); an
     /// edited one is offered in the banner, in the user's tempo.
     fn apply_cache_grid(&mut self) {
+        self.apply_cache_grid_with(false);
+    }
+
+    /// [`Controller::apply_cache_grid`]; `redo` ("Rooster opnieuw bepalen"): the cache grid replaces the song's
+    /// grid as ONE undoable `ReplaceGrid` also when it was edited or derived (in the user's tempo, as an offer
+    /// would be), with [`REDO_GRID_TOAST`].
+    fn apply_cache_grid_with(&mut self, redo: bool) {
         let Some(entry) = self.song_entry() else {
             return;
         };
@@ -640,16 +803,28 @@ impl Controller {
         }
         let replaced = self.state.grid().is_some();
         let derived = self.state.grid().is_some_and(|g| g.derive.is_some());
-        match session::grid_rule(&mut self.state.project, &entry) {
+        let offer = if redo {
+            session::grid_rule_redo(&mut self.state.project, &entry)
+                .map(|g| g.map(|g| GridOffer::Install(in_users_tempo(self.state.grid(), g))))
+        } else {
+            session::grid_rule(&mut self.state.project, &entry)
+        };
+        match offer {
             Err(e) => self.error(e),
+            Ok(Some(GridOffer::Install(g))) if redo && self.state.grid() == Some(&g) => {
+                self.pending_grid = None;
+                self.info(REDO_GRID_SAME);
+            }
             Ok(None) => {}
             Ok(Some(GridOffer::Install(g))) => {
                 if self.execute_or_toast(GridCmd::ReplaceGrid { grid: Some(g) }) {
                     self.grid_draft.anchors.clear();
                     self.taps = None;
                     self.pending_grid = None;
-                    if replaced {
-                        self.info(REFINED_TOAST);
+                    if redo {
+                        self.info(format!("{REDO_GRID_TOAST}{}", self.undo_note("vorige")));
+                    } else if replaced {
+                        self.info(format!("{REFINED_TOAST}{}", self.undo_note("vorige")));
                     }
                 }
             }
@@ -675,10 +850,18 @@ impl Controller {
         let n = d.remove_beats_at(&gone);
         if n > 0 && self.execute_or_toast(GridCmd::Derive(Box::new(d))) {
             let what = if n == 1 { "gevonden tel" } else { "gevonden tellen" };
+            let undo = self.undo_note("terug");
             self.info(format!(
-                "Verfijnd met het drumspoor: {n} {what} weggehaald, je stukken blijven (Ctrl+Z = terug)."
+                "Verfijnd met het drumspoor: {n} {what} weggehaald, je stukken blijven{undo}."
             ));
         }
+    }
+
+    /// " (Ctrl + Z = vorige)" for a toast after an undoable step: the Undo key of the user's keymap
+    /// ([`Controller::undo_key`]); " (ongedaan maken = vorige)" when Undo has no key.
+    pub(super) fn undo_note(&self, what: &str) -> String {
+        let key = self.undo_key.as_deref().unwrap_or("ongedaan maken");
+        format!(" ({key} = {what})")
     }
 
     /// "Terug naar de analyse" makes sense: the song has an analysis (whether it has a grid

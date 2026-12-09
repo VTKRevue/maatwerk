@@ -32,7 +32,7 @@ pub const MENU_ROW: &str = "Notities en markers…";
 /// Accessible label of the notes field.
 pub const NOTES_FIELD: &str = "Notities bij dit nummer";
 /// Placeholder of the empty notes field.
-pub const NOTES_HINT: &str = "Notities bij dit nummer (gaan mee in een pakket)";
+pub const NOTES_HINT: &str = "Notities bij dit nummer";
 /// The line above read-only notes.
 pub const LOCKED_LINE: &str = "notities van de maker van het pakket";
 /// The button that adds a marker at the playhead (its accessible name adds the key, as [`with_key`]).
@@ -163,19 +163,15 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Notities en markers")
+    const TITLE: &str = "Notities en markers";
+    theme::window(TITLE)
         .id(Id::unique("notities-venster"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(true)
         .default_size(vec2(400.0, 440.0))
         .default_pos(egui::pos2(24.0, 90.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(14)),
-        )
-        .show(ctx, |ui| content(app, ui, "venster"));
+        .show(ctx, |ui| {
+            theme::window_body(ui, TITLE, Some(&mut open), |ui| content(app, ui, "venster"))
+        });
     if !open {
         app.tools.notes = false;
     }
@@ -183,7 +179,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
 
 /// A small dim header in capitals ("NOTITIES"), as the console and drawer headers.
 fn header(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).size(12.0).color(theme::TEXT2).strong());
+    ui.label(theme::caps(title));
 }
 
 /// Notes above, markers below (scrolling); `salt` tells the panel's widgets from the window's.

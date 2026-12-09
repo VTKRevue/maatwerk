@@ -1260,12 +1260,44 @@ fn the_menu_reaches_everything_the_side_column_had() {
             "Instellingen…",
             super::menu::REPORT_PROBLEM,
         ];
-        let status = t.h.get_by_label_contains("geluid:").rect();
-        for item in items {
-            let r = t.h.get_by_label(item).rect();
-            assert!(r.bottom() <= status.top(), "{item} {r:?}, status {status:?}");
-        }
-        assert!(status.bottom() <= 720.0, "{status:?}");
+        let all_above_the_status_line = |t: &T, items: &[&str]| {
+            let status = t.h.get_by_label_contains("geluid:").rect();
+            for item in items {
+                let r = t.h.get_by_label(item).rect();
+                assert!(r.bottom() <= status.top(), "{item} {r:?}, status {status:?}");
+            }
+            assert!(status.bottom() <= 720.0, "{status:?}");
+        };
+        all_above_the_status_line(&t, &items);
+        // The analysis installed and a job of the song running (0.4.1 R2, review integratie 3): "Analyse stoppen"
+        // instead of the installation, plus the two "… opnieuw" rows; still above the status line.
+        let dir = temp_dir("menu-vol2");
+        let wav = dir
+            .path()
+            .join("Een nummer met een vrij lange naam uit de revue van dit jaar.wav");
+        super::test_support::noise_wav(&wav);
+        let (dd, providers) = super::test_support::fake_analysis(dir.path(), true, true);
+        let mut t = setup_with(1280.0, 720.0, |app| {
+            let root = dir.path().join("cache");
+            super::test_support::open_with_analysis(&mut app.ctrl, &wav, &root, dd, providers);
+            let grid = super::demo::session().project.grid;
+            assert!(app.ctrl.execute_or_toast(GridCmd::ReplaceGrid { grid }));
+            app.ctrl.show = Some(super::controller::OpenShow {
+                path: dir.path().join("Revue 2027.maatwerkproject"),
+                show: crate::show::Show::new("Revue 2027"),
+                open_song: None,
+                on_disk: String::new(),
+            });
+        });
+        assert!(t.app().ctrl.analysis_busy());
+        t.press(super::menu::MENU);
+        let mut items = items.to_vec();
+        items.retain(|i| *i != super::controller::INSTALL_BUTTON);
+        items.push("Analyse stoppen");
+        items.push(super::controller::REDO_GRID);
+        items.push(super::controller::REDO_STEMS);
+        all_above_the_status_line(&t, &items);
+        t.app_mut().ctrl.cancel_analysis();
     }
 }
 
@@ -1596,4 +1628,61 @@ fn the_song_name_and_artist_are_set_from_the_title_dropdown() {
     t.key(egui::Key::Escape, Modifiers::NONE);
     assert_eq!(title(&t), "Piano Man");
     assert!(t.app().show_view.name.is_none());
+}
+
+/// R4 (0.4.1): every window has its title at the left of a bar over the full width and its × in the top-right
+/// corner, at the same place everywhere; the piano drawer's × is at the right of its header line.
+#[test]
+fn every_window_has_its_close_in_the_top_right_corner() {
+    type Open = fn(&mut super::app::MaatwerkApp);
+    let windows: [(&str, Open); 7] = [
+        ("Instellingen", |a| a.settings_open = true),
+        ("Sneltoetsen", |a| a.ctrl.state.view.shortcuts_open = true),
+        ("Notities en markers", |a| a.tools.notes = true),
+        ("Sporen", |a| a.tools.tracks = true),
+        ("Probleem melden", super::support::open_problem),
+        ("Naam en artiest", super::show::open_name_dialog),
+        (super::grid_edit::RAMP_TITLE, |a| {
+            a.ctrl.state.view.grid_edit_open = true;
+            super::grid_edit::open_ramp(a, 60.0);
+        }),
+    ];
+    for (title, open) in windows {
+        let mut t = demo(1280.0, 720.0);
+        open(t.app_mut());
+        t.frames(4);
+        // A window carries its title (a modal dialog: its title label, in the bar).
+        let head = t.h.get_by_label(title).rect();
+        let close = t.h.get_by_label(&format!("{title} sluiten")).rect();
+        // The window: the smallest area around its title (the main panels are areas too); the × inside it.
+        let win = t.h.ctx.memory(|m| {
+            (m.layer_ids().filter_map(|l| m.area_rect(l.id)))
+                .filter(|r| r.contains_rect(head))
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+        });
+        let win = win.unwrap_or_else(|| panic!("{title}: no window"));
+        assert!(
+            win.contains_rect(close),
+            "{title}: × {close:?} outside the window {win:?}"
+        );
+        let (right, top) = (win.right() - close.right(), close.top() - win.top());
+        assert!(
+            (right - top).abs() < 1.5 && right < 12.0,
+            "{title}: × in the corner ({right}, {top})"
+        );
+        assert!(
+            head.left() - win.left() < 20.0 && head.top() - win.top() < 20.0,
+            "{title}: title at the left"
+        );
+    }
+    let mut t = demo(1280.0, 720.0);
+    t.key(egui::Key::P, Modifiers::NONE);
+    let caps = t.h.get_by_label("KLAVIER").rect();
+    let close = t.h.get_by_label(super::piano::CLOSE).rect();
+    let keys = t.app().piano.keys_rect.expect("open");
+    assert!(close.left() > keys.right(), "× right of the keys");
+    assert!(
+        (close.center().y - caps.center().y).abs() < 3.0,
+        "× on the header line"
+    );
 }

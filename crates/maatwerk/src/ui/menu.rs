@@ -18,7 +18,7 @@ use mw_core::time::format_time;
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::controller::{
-    INSTALL_BUTTON, RESEPARATE, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, WINDOWS_EXPERIMENTAL,
+    GRID_TIME, INSTALL_BUTTON, Redo, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, WINDOWS_EXPERIMENTAL,
 };
 use super::keys::with_key;
 use super::theme;
@@ -183,6 +183,21 @@ fn row_with(
     keymap: &mw_core::action::Keymap,
     right: f32,
 ) -> bool {
+    row_response(ui, enabled, disabled_hint, label, action, checked, keymap, right).clicked()
+}
+
+/// [`row_with`]'s response (for a hover text on an enabled row).
+#[allow(clippy::too_many_arguments)]
+fn row_response(
+    ui: &mut Ui,
+    enabled: bool,
+    disabled_hint: &str,
+    label: &str,
+    action: Option<Action>,
+    checked: bool,
+    keymap: &mw_core::action::Keymap,
+    right: f32,
+) -> egui::Response {
     let key = action.and_then(|a| super::keys::key_hint(keymap, a));
     let name = action.map_or_else(|| label.to_owned(), |a| with_key(keymap, label, a));
     let r = ui
@@ -227,7 +242,7 @@ fn row_with(
     if r.clicked() {
         ui.close();
     }
-    r.clicked()
+    r
 }
 
 /// A small dim text button at the right of a row ("map met sporen…"): brighter on hover.
@@ -255,7 +270,7 @@ fn open_row(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
         if row_with(ui, true, "", OPEN, None, false, km, OPEN_LINKS_W) {
             app.pick(DialogKind::Open);
         }
-        if link(ui, STEMS_FOLDER, "Een map met losse sporen openen (S3)").clicked() {
+        if link(ui, STEMS_FOLDER, "Een map met losse sporen openen").clicked() {
             ui.close();
             app.pick(DialogKind::StemsFolder);
         }
@@ -442,32 +457,127 @@ pub const PATH_ATTACH: &str = "Koppelen";
 /// The hint on a row that needs a grid, with a song open.
 const NO_GRID: &str = "Nog geen rooster";
 
-/// The analysis on this computer (S1), one row: install it, start/stop the jobs of the open song, or (stems made
-/// by the fast model, nothing else to do) separate again with the good model (the old stems stay until the new
-/// ones are there).
+/// The analysis on this computer (S1). Not installed: one row to install it (or stop installing), the remedy for
+/// everything below (the menu fits 720 px: `the_menu_reaches_everything_the_side_column_had`). Installed: "Analyse
+/// stoppen" while a job runs, "Analyse starten" when the open song lacks something, then "Rooster opnieuw
+/// bepalen…" and "Sporen opnieuw scheiden…" (0.4.1 R2; each asks first, [`redo_window`]), disabled with the
+/// reason on hover. In the demo only those two, disabled.
 fn analysis_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
     let c = &app.ctrl;
+    let demo = c.session.as_ref().is_some_and(|s| !s.autosave);
     if c.analysis.data.is_none() {
+        if demo {
+            redo_rows(app, ui, km);
+        }
         return;
     }
     if c.analysis_setup_running() {
         if row(ui, true, "Installeren stoppen", None, false, km) {
             app.ctrl.cancel_setup();
         }
-    } else if !c.analysis_installed() {
-        if row(ui, true, INSTALL_BUTTON, None, false, km) {
+        return;
+    }
+    if !c.analysis_installed() {
+        if row_response(ui, true, "", INSTALL_BUTTON, None, false, km, 0.0)
+            .on_hover_text(INSTALL_HOVER)
+            .clicked()
+        {
             app.ctrl.analysis.confirm_open = true;
         }
-    } else if c.analysis_busy() {
+        return;
+    }
+    if c.analysis_busy() {
         if row(ui, true, "Analyse stoppen", None, false, km) {
             app.ctrl.cancel_analysis();
         }
-    } else if c.can_reseparate() && !c.can_start_analysis() {
-        if row(ui, true, RESEPARATE, None, false, km) {
-            app.ctrl.reseparate();
-        }
-    } else if row(ui, c.can_start_analysis(), "Analyse starten", None, false, km) {
+    } else if c.can_start_analysis() && row(ui, true, "Analyse starten", None, false, km) {
         app.ctrl.start_analysis();
+    }
+    redo_rows(app, ui, km);
+}
+
+/// "Rooster opnieuw bepalen…" and "Sporen opnieuw scheiden…": open the confirmation, or say on hover why not.
+fn redo_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
+    for what in [Redo::Grid, Redo::Stems] {
+        let why = app.ctrl.redo_disabled(what);
+        if row_with(
+            ui,
+            why.is_none(),
+            why.unwrap_or(""),
+            what.row(),
+            None,
+            false,
+            km,
+            0.0,
+        ) {
+            app.ctrl.ask_redo(what);
+        }
+    }
+}
+
+/// The hover of "Analyse installeren…" in the menu.
+pub const INSTALL_HOVER: &str = "Nodig om de sporen en het rooster te bepalen (ook opnieuw)";
+
+/// The confirmation's start buttons.
+pub const REDO_GRID_START: &str = "Opnieuw bepalen";
+pub const REDO_STEMS_START: &str = "Opnieuw scheiden";
+
+/// The confirmation of "Rooster opnieuw bepalen…" / "Sporen opnieuw scheiden…": what is replaced and how long it
+/// takes. Enter = start, Esc = cancel (`MaatwerkApp::handle_keys` leaves the keys to it while it is open).
+pub fn redo_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
+    let Some(what) = app.ctrl.redo_asked() else {
+        return;
+    };
+    let undo = super::keys::key_hint(&app.keymap, Action::Undo);
+    let model = app.ctrl.settings.separation_model;
+    let (title, start) = match what {
+        Redo::Grid => ("Rooster opnieuw bepalen", REDO_GRID_START),
+        Redo::Stems => ("Sporen opnieuw scheiden", REDO_STEMS_START),
+    };
+    let (mut go, mut cancel) = (false, false);
+    let closed = super::show::dialog(ctx, title, |ui| {
+        let (text, note) = match what {
+            Redo::Grid => (
+                format!(
+                    "De maten en tellen worden opnieuw bepaald uit de opname ({GRID_TIME}, op de achtergrond; \
+                     de sporen blijven)."
+                ),
+                match &undo {
+                    Some(k) => format!(
+                        "Het nieuwe rooster vervangt het huidige, ook als je het bewerkt hebt. {k} brengt het \
+                         vorige terug."
+                    ),
+                    None => "Het nieuwe rooster vervangt het huidige, ook als je het bewerkt hebt. Ongedaan \
+                             maken brengt het vorige terug."
+                        .to_owned(),
+                },
+            ),
+            Redo::Stems => (
+                format!(
+                    "De sporen worden opnieuw gescheiden uit de opname, met het model uit Instellingen: {}. Dat \
+                     duurt {} (afhankelijk van de computer), op de achtergrond; afspelen blijft werken.",
+                    model.label(),
+                    model.duration()
+                ),
+                "De nieuwe sporen vervangen de huidige zodra ze klaar zijn, en het rooster wordt opnieuw verfijnd \
+                 met het nieuwe drumspoor (een bewerkt rooster blijft staan)."
+                    .to_owned(),
+            ),
+        };
+        ui.label(RichText::new(text).size(14.0));
+        ui.add_space(6.0);
+        ui.label(RichText::new(note).size(12.0).color(theme::TEXT3));
+        ui.add_space(10.0);
+        let (enter, esc) = super::show::enter_esc(ui);
+        ui.horizontal(|ui| {
+            go = ui.button(start).clicked() || enter;
+            cancel = ui.button("Annuleren").clicked() || esc;
+        });
+    });
+    if go {
+        app.ctrl.redo_analysis(what);
+    } else if cancel || closed {
+        app.ctrl.analysis.redo_confirm = None;
     }
 }
 
@@ -487,17 +597,10 @@ pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         .as_ref()
         .map(|d| d.root.display().to_string())
         .unwrap_or_default();
-    egui::Window::new("Analyse installeren")
+    theme::window("Analyse installeren")
         .id(Id::unique("analyse-installeren"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0])
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(18)),
-        )
         .show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(RichText::new(SETUP_QUESTION).strong().size(15.0));
@@ -511,8 +614,8 @@ pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
             ui.label(
                 RichText::new(
                     "Daarna telt Maatwerk bij elk nieuw nummer de maten (±1–2 min) en scheidt het de sporen \
-                     (±15 min op een laptop), op de achtergrond en met lage prioriteit: afspelen blijft gewoon \
-                     werken.",
+                     (±15 min, afhankelijk van de computer), op de achtergrond en met lage prioriteit: afspelen \
+                     blijft gewoon werken.",
                 )
                 .color(theme::TEXT3),
             );
@@ -525,6 +628,7 @@ pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                 install = ui.button(SETUP_CONFIRM).clicked();
                 cancel = ui.button("Annuleren").clicked();
             });
+            theme::window_title(ui, "Analyse installeren", Some(&mut open));
         });
     if install {
         app.ctrl.start_setup();
@@ -587,20 +691,15 @@ fn tool_window(ctx: &egui::Context, title: &str, open: &mut bool, k: usize, add:
     if !*open {
         return;
     }
-    egui::Window::new(title)
+    theme::window(title)
         .id(Id::unique(("menu-venster", title)))
-        .open(open)
-        .collapsible(false)
         .resizable(false)
         .default_pos(egui::pos2(24.0 + 372.0 * k as f32, 90.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(14)),
-        )
         .show(ctx, |ui| {
-            ui.set_width(320.0);
-            add(ui);
+            theme::window_body(ui, title, Some(open), |ui| {
+                ui.set_width(320.0);
+                add(ui);
+            })
         });
 }
 

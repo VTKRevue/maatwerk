@@ -350,20 +350,15 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         app.check_score_file(false);
     }
     let mut open = true;
-    egui::Window::new("Partituur")
+    theme::window("Partituur")
         .id(Id::unique("partituur-venster"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .default_pos(egui::pos2(24.0 + 372.0 * 3.0, 90.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(14)),
-        )
         .show(ctx, |ui| {
-            ui.set_width(400.0);
-            contents(app, ui);
+            theme::window_body(ui, "Partituur", Some(&mut open), |ui| {
+                ui.set_width(400.0);
+                contents(app, ui);
+            })
         });
     if !open {
         app.score.open = false;

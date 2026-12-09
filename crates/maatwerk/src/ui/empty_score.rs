@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use egui::{Frame, Id, Margin};
+use egui::Id;
 use mw_core::command::ScoreMapCmd;
 
 use super::app::{DialogKind, MaatwerkApp};
@@ -322,17 +322,10 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         .unwrap_or_default();
     let (mut make, mut cancel) = (false, false);
     let mut open = true;
-    egui::Window::new("Lege partituur maken")
+    theme::window("Lege partituur maken")
         .id(Id::unique("lege-partituur"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0])
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(18)),
-        )
         .show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(format!(
@@ -344,6 +337,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                 make = ui.button("Toch maken").clicked();
                 cancel = ui.button("Annuleren").clicked();
             });
+            theme::window_title(ui, "Lege partituur maken", Some(&mut open));
         });
     if make {
         app.empty_score.confirm = false;

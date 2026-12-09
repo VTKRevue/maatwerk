@@ -55,12 +55,12 @@ mod grid_edit;
 mod package;
 mod show;
 
-pub use grid_edit::{ShortBarFix, set_beats_per_bar, set_factor};
+pub use grid_edit::{BeatDrop, DISAGREE_MARGIN_S, ShortBarFix, set_beats_per_bar, set_factor};
 mod midi;
 #[cfg(all(test, unix))]
-pub use analysis::BANNER_TEXT;
+pub use analysis::{BANNER_TEXT, REDO_GRID, REDO_STEMS};
 pub use analysis::{
-    INSTALL_BUTTON, LocalAnalysis, RESEPARATE, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
+    GRID_TIME, INSTALL_BUTTON, LocalAnalysis, Redo, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
     WINDOWS_EXPERIMENTAL,
 };
 pub use midi::{MidiConfig, MidiPlay};
@@ -237,6 +237,9 @@ pub struct Controller {
     band_listen: Option<BandSolo>,
     /// The open song (`None` before anything was opened).
     pub session: Option<Session>,
+    /// The key of Undo in the user's keymap ([`super::keys::key_hint`]) for toasts ("Ctrl + Z = vorige"); the app
+    /// keeps it current.
+    pub undo_key: Option<String>,
     /// The grid edit bar's derivation of the current grid (`grid_edit`), made once per grid.
     derive_cache: Option<Box<grid_edit::DeriveCache>>,
     /// Ids of the tracks the engine got with `SetTracks`, in order (meter indices).
@@ -425,6 +428,7 @@ impl Controller {
             pending_grid: None,
             score_follow_up: None,
             derive_cache: None,
+            undo_key: super::keys::key_hint(&mw_core::Keymap::defaults(), mw_core::Action::Undo),
             loader: None,
             grid_draft: GridDraft::default(),
             taps: None,

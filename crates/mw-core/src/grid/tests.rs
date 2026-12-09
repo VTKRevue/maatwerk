@@ -508,30 +508,6 @@ fn scale_tempo_double_counts_short_bars_that_become_full() {
 }
 
 #[test]
-fn is_doubled_recognises_a_doubled_analysis_grid() {
-    let g = Grid::uniform(
-        (0..16).map(|i| 0.5 * i as f64).collect(),
-        4,
-        TimeSig::FOUR_FOUR,
-        0,
-        auto(),
-    )
-    .unwrap();
-    let d = g.with_scaled_tempo(TempoFactor::Double).unwrap();
-    assert!(is_doubled(&d, &g));
-    assert!(!is_doubled(&g, &g));
-    assert!(!is_doubled(&g, &d));
-    // A refined grid has the same beats with other bars: still recognised; a moved beat is not.
-    let refined = Grid::from_bar_starts(g.beats.clone(), &[0, 5, 9, 13], None, auto()).unwrap();
-    assert!(is_doubled(&d, &refined));
-    let mut moved = d.clone();
-    moved.beats[4] += 0.02;
-    assert!(!is_doubled(&moved, &g));
-    moved.beats[4] -= 0.016;
-    assert!(is_doubled(&moved, &g));
-}
-
-#[test]
 fn scale_tempo_half_pairs_restart_at_old_bar_lines() {
     // A 3-beat pickup, then bars of 3, 4, 3, 4 beats (beats every 0.5 s from 0).
     let beats: Vec<f64> = (0..17).map(|i| 0.5 * i as f64).collect();

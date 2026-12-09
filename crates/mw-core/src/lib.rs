@@ -33,7 +33,7 @@ pub use command::{
     Command, EqCmd, GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, ScoreMapCmd, SectionCmd, TransportCmd,
     ViewCmd,
 };
-pub use grid::{Bar, BarLabel, BarMap, BeatInfo, Grid, GridError, GridSource, TempoFactor, is_doubled};
+pub use grid::{Bar, BarLabel, BarMap, BeatInfo, Grid, GridError, GridSource, TempoFactor};
 pub use mixer::{ChannelMode, ClickSubdivision, ListenSource, Track, TrackId, TrackRole};
 pub use project::{AudioSource, Project, SchemaError, migrate};
 pub use score_map::{AfterGridChange, ScoreMap, Segment};

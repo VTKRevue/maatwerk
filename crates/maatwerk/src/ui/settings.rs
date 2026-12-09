@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, DragValue, Frame, Id, Margin, RichText};
+use egui::{Align2, DragValue, Id, RichText};
 
 use super::app::MaatwerkApp;
 use super::eq::parse_number;
@@ -166,7 +166,7 @@ fn analysis_settings(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     });
     ui.label(
         RichText::new(
-            "Goed: de beste sporen (zoals op de werk-pc), maar ±4× trager dan snel. Geldt voor de volgende analyse; \
+            "Goed: de beste sporen, maar ±4× trager dan snel. Geldt voor de volgende analyse; \
              een model dat nog niet gebruikt werd, downloadt die dan eerst (snel ±85 MB, goed ±340 MB).",
         )
         .size(12.0)
@@ -174,8 +174,8 @@ fn analysis_settings(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     );
 }
 
-/// Height of the settings window around its contents: title bar and margins.
-const WINDOW_CHROME_H: f32 = 80.0;
+/// Width of the contents.
+const CONTENT_W: f32 = 440.0;
 /// Height of the close row under the scrolling contents (with its separator).
 const CLOSE_ROW_H: f32 = 44.0;
 /// The contents scroll beyond this height, also on a large screen.
@@ -192,34 +192,31 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     // A fixed size (the whole window 120 px lower than the screen), anchored at the top: nothing moves or grows
     // from frame to frame.
-    let inner_h = (screen.height() - 120.0 - WINDOW_CHROME_H).min(MAX_CONTENT_H);
-    let top = (screen.height() - inner_h - WINDOW_CHROME_H) / 2.0;
+    let inner_h = (screen.height() - 120.0 - theme::WINDOW_CHROME_H).min(MAX_CONTENT_H);
+    let top = (screen.height() - inner_h - theme::WINDOW_CHROME_H) / 2.0;
     let mut close = false;
-    egui::Window::new("Instellingen")
+    theme::window("Instellingen")
         .id(Id::unique("instellingen"))
-        .open(&mut open)
-        .collapsible(false)
-        .fixed_size([440.0, inner_h])
+        .fixed_size([CONTENT_W, inner_h])
         .anchor(Align2::CENTER_TOP, [0.0, top])
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(18)),
-        )
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("instellingen-inhoud")
-                .auto_shrink([false, false])
-                .max_height(inner_h - CLOSE_ROW_H)
-                .show(ui, |ui| contents(app, ui));
-            ui.separator();
-            ui.horizontal(|ui| {
-                close = ui.button(CLOSE).on_hover_text("Esc sluit ook").clicked();
-                let where_ = match &app.config_dir {
-                    Some(d) => format!("Bewaard in {}", d.join(settings::SETTINGS_FILE).display()),
-                    None => "Deze instellingen worden niet bewaard.".to_owned(),
-                };
-                ui.add(egui::Label::new(RichText::new(where_).size(11.0).color(theme::TEXT_DIM)).truncate());
+            theme::window_body(ui, "Instellingen", Some(&mut open), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("instellingen-inhoud")
+                    .auto_shrink([false, false])
+                    .max_height(inner_h - CLOSE_ROW_H)
+                    .show(ui, |ui| contents(app, ui));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    close = ui.button(CLOSE).on_hover_text("Esc sluit ook").clicked();
+                    let where_ = match &app.config_dir {
+                        Some(d) => format!("Bewaard in {}", d.join(settings::SETTINGS_FILE).display()),
+                        None => "Deze instellingen worden niet bewaard.".to_owned(),
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(where_).size(11.0).color(theme::TEXT_DIM)).truncate(),
+                    );
+                });
             });
         });
     if !open || close {
@@ -229,7 +226,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
 
 /// What the settings window holds.
 fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
-    ui.set_width(440.0);
+    ui.set_width(CONTENT_W);
     let explain = |ui: &mut egui::Ui, text: &str| {
         ui.label(RichText::new(text).size(12.0).color(theme::TEXT3));
     };
@@ -283,7 +280,7 @@ fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     }
     explain(
         ui,
-        "De mediatoetsen en globale sneltoetsen werken zolang Maatwerk getekend wordt. Komt er een binnen \
+        "De mediatoetsen en globale sneltoetsen werken zolang het venster zichtbaar is. Komt er een binnen \
          terwijl het venster geminimaliseerd of helemaal bedekt is, dan meldt Maatwerk dat achteraf.",
     );
     // Only in a build that knows its GitHub repo (phase 4a step 4).

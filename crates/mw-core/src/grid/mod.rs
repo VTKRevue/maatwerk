@@ -24,7 +24,7 @@ pub use derive::{
     BeatPos, DERIVE_VERSION, Extrapolated, GridDerive, LINE_TOL_S, NumberAnchor, Ramp, RampPlan, Region,
     TapLine, scaled_sig,
 };
-pub use edit::{MIN_DOUBLED_BEAT_S, TempoFactor, is_doubled};
+pub use edit::{MIN_DOUBLED_BEAT_S, TempoFactor};
 pub use manual::{LabeledAnchor, ManualAnchor, ManualGridParams, TAP_DEBOUNCE_S, build_manual_grid};
 pub use numbering::{BarLabel, BarMap};
 

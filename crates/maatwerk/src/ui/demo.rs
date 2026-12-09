@@ -13,7 +13,7 @@
 //! opened from the command line: the edit bar at the first tempo disagreement), `partituur` (links the `.mscz` in `MAATWERK_DEMO_SCORE`
 //! and opens its window), `midi` (plays the `.mid` in `MAATWERK_DEMO_MIDI` along and opens its window), `loops`,
 //! `instellingen`, `notities` (notes and markers in the console's panel), `notities-vast` (the same, read-only as from
-//! a package, with the window open).
+//! a package, with the window open), `naam-artiest`, `lege-partituur`, `eq-bewaren` (one dialog each).
 //! `MAATWERK_DEMO_SCENE` also applies to a song opened from the command line, once it has loaded (screenshots of
 //! real songs). It edits the song, so autosave is off for that session: the project file is never written.
 
@@ -104,6 +104,12 @@ pub enum Scene {
     Update,
     /// The "Analyse installeren" question (download size, disk space; phase 4a step 4). Nothing is installed.
     InstallAnalysis,
+    /// The "Naam en artiest" dialog (0.4.1 R4: every window has a scene).
+    NameDialog,
+    /// "Lege partituur maken" when a score is linked already (0.4.1 R4).
+    EmptyScoreConfirm,
+    /// The EQ panel with its "EQ-preset bewaren" dialog (0.4.1 R4).
+    EqSave,
 }
 
 impl Scene {
@@ -150,6 +156,9 @@ impl Scene {
             "probleem-melden" => Scene::Problem,
             "nieuwe-versie" => Scene::Update,
             "analyse-installeren" => Scene::InstallAnalysis,
+            "naam-artiest" => Scene::NameDialog,
+            "lege-partituur" => Scene::EmptyScoreConfirm,
+            "eq-bewaren" => Scene::EqSave,
             _ => Scene::Plain,
         }
     }

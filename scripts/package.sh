@@ -111,7 +111,7 @@ site="${REPO:+https://github.com/$REPO}"
   echo "Analyse (sporen scheiden, maten tellen): open een nummer en kies \"Analyse installeren…\". Pas na je"
   echo "bevestiging downloadt Maatwerk eenmalig ±0,7 GB (Python, PyTorch, Demucs, beat_this en de modellen);"
   echo "dat neemt ±1,5 GB schijfruimte in, plus ±150 MB per geanalyseerd nummer, en duurt enkele minuten."
-  echo "Sporen scheiden duurt daarna ±15 minuten per nummer op een laptop."
+  echo "Sporen scheiden duurt daarna ±15 minuten per nummer (afhankelijk van de computer)."
   [[ "$KIND" == linux ]] || echo "Op Windows is de analyse nog experimenteel (nog niet getest)."
   echo
   [[ -z "$site" ]] || echo "Handleiding: $site/blob/main/docs/handleiding.md"

@@ -10,8 +10,17 @@ use mw_core::{Grid, RecBar, Snap, SourceTime, TimeSig};
 
 use super::Controller;
 
-/// A beat dropped or added on the ruler snaps to the strongest onset of the mix within this distance.
+/// A beat added on the ruler snaps to the strongest onset of the mix within this distance.
 pub const ONSET_SNAP_S: f64 = 0.06;
+/// A dragged beat snaps to an onset only this close to the pointer (on screen), and never farther than
+/// [`ONSET_SNAP_S`]: it lands where it is released (R3).
+pub const DROP_SNAP_PX: f64 = 4.0;
+/// A dragged beat stays this far from its neighbours.
+pub const DROP_GAP_S: f64 = 0.03;
+/// The ruler's "tellen wijken af" band reaches this far around the disagreement.
+pub const DISAGREE_MARGIN_S: f64 = 0.2;
+/// Two sets of beats "differ" in a band where a beat moved more than this.
+const EDITED_TOL_S: f64 = 1e-3;
 /// Said once when the bar closes and sections, markers or loops moved with the grid.
 pub const MOVED_ALONG: &str = "Secties, markers en loops schuiven mee met het rooster.";
 
@@ -26,8 +35,56 @@ pub struct DeriveCache {
     pub active_edits: usize,
     /// Bars of another length than their stuk's.
     pub irregular: Vec<RecBar>,
-    /// Where the beat tracker left the analysis' tempo model (`tempo.json`), marked faintly on the ruler.
+    /// Where the beat tracker left the analysis' tempo model (`tempo.json`), marked faintly on the ruler; without
+    /// the places where the user edited the grid ([`untouched_bands`]).
     pub disagreements: Vec<(f64, f64)>,
+}
+
+/// Where a dragged detected beat lands (R3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeatDrop {
+    /// Its time.
+    pub t: f64,
+    /// `true` if it snapped to an onset.
+    pub snapped: bool,
+}
+
+/// The values of sorted `v` within `lo..=hi`.
+fn within(v: &[f64], lo: f64, hi: f64) -> &[f64] {
+    &v[v.partition_point(|&x| x < lo)..v.partition_point(|&x| x <= hi)]
+}
+
+/// `true` if `a` and `b` (sorted times) differ within `lo..=hi`: another count, or a time moved over
+/// [`EDITED_TOL_S`].
+fn differs(a: &[f64], b: &[f64], lo: f64, hi: f64) -> bool {
+    let (x, y) = (within(a, lo, hi), within(b, lo, hi));
+    x.len() != y.len() || x.iter().zip(y).any(|(p, q)| (p - q).abs() > EDITED_TOL_S)
+}
+
+/// The tempo model's disagreement `bands` that the user has not edited yet (R3): only what the user did to the
+/// beats there counts. A band counts as edited when, within it and its drawn margin [`DISAGREE_MARGIN_S`], the
+/// detected beats of `g`'s derivation differ from the beats of the `analysis` grid the bands belong to (a beat
+/// moved, added or removed; without a derivation: `g`'s beats from those of the analysis grid in `g`'s tempo,
+/// [`super::analysis::in_users_tempo`]), or when a region whose beats the user chose (doorgetrokken, a ramp,
+/// tapped) overlaps the band itself. Bar lines, Tel 1, the meter, the factor (×2, ÷2, ÷3) and Tempo ×2 / ÷2 leave
+/// every band. Undo brings the grid back, and with it the band. Without the analysis grid every band stays.
+pub fn untouched_bands(bands: &[(f64, f64)], analysis: Option<&Grid>, g: &Grid) -> Vec<(f64, f64)> {
+    let Some(a) = analysis else {
+        return bands.to_vec();
+    };
+    let (detected, own, reference) = match &g.derive {
+        Some(d) => (&d.detected, d.own_beat_spans(), a.beats.clone()),
+        None => (
+            &g.beats,
+            Vec::new(),
+            super::analysis::in_users_tempo(Some(g), a.clone()).beats,
+        ),
+    };
+    let edited = |x: f64, y: f64| {
+        differs(&reference, detected, x - DISAGREE_MARGIN_S, y + DISAGREE_MARGIN_S)
+            || own.iter().any(|&(s, e)| s < y && e > x)
+    };
+    (bands.iter().copied()).filter(|&(x, y)| !edited(x, y)).collect()
 }
 
 /// How a short bar can go ("Korte maat weghalen", UX 7).
@@ -72,7 +129,16 @@ impl Controller {
         let g = self.state.grid()?;
         if self.derive_cache.as_ref().is_none_or(|c| c.grid != *g) {
             let g = g.clone();
-            let disagreements = self.tempo_fit().map(|f| f.disagreements).unwrap_or_default();
+            let entry = self.song_entry();
+            let fit = entry.as_ref().and_then(crate::analysis::tempo::load);
+            let disagreements = match fit {
+                Some(f) if !f.disagreements.is_empty() => {
+                    let analysis =
+                        (entry.as_ref()).and_then(|e| crate::analysis::grid_of_entry(e).ok().flatten());
+                    untouched_bands(&f.disagreements, analysis.as_ref(), &g)
+                }
+                _ => Vec::new(),
+            };
             let derive = g
                 .derive
                 .as_deref()
@@ -256,7 +322,10 @@ impl Controller {
                     self.info("Het rooster is al dat van de analyse.");
                 } else if self.execute_or_toast(GridCmd::ReplaceGrid { grid: Some(g) }) {
                     self.pending_grid = None;
-                    self.info("Rooster van de analyse terug (Ctrl+Z = vorige).");
+                    self.info(format!(
+                        "Rooster van de analyse terug{}.",
+                        self.undo_note("vorige")
+                    ));
                 }
             }
             Some(Err(e)) => self.error(format!("Het maatrooster uit de analyse is onbruikbaar: {e:#}")),
@@ -270,9 +339,40 @@ impl Controller {
         self.selection_spectrum.onset_near(t, ONSET_SNAP_S).unwrap_or(t)
     }
 
-    /// Drops a detected beat at `t` (snapped unless `free`), moving detected beat `i`.
-    pub fn move_detected_beat(&mut self, i: usize, t: f64, free: bool) -> bool {
-        let t = if free { t } else { self.snap_to_onset(t) };
+    /// Where detected beat `i` lands when it is dropped at pointer time `t` with `px_per_s` on screen (R3): there,
+    /// or on an onset within [`DROP_SNAP_PX`] (not when `free`), and at least [`DROP_GAP_S`] from its neighbours.
+    /// The ruler draws the drag with it and drops with it, so the beat lands where it was drawn.
+    pub fn beat_drop(&mut self, i: usize, t: f64, px_per_s: f64, free: bool) -> BeatDrop {
+        let d = self.derive_cache().map(|c| &c.derive.detected);
+        let (lo, hi) = d.map_or((f64::NEG_INFINITY, f64::INFINITY), |d| {
+            (
+                i.checked_sub(1)
+                    .and_then(|k| d.get(k))
+                    .map_or(f64::NEG_INFINITY, |x| x + DROP_GAP_S),
+                d.get(i + 1).map_or(f64::INFINITY, |x| x - DROP_GAP_S),
+            )
+        });
+        let clamp = |x: f64| if lo < hi { x.clamp(lo, hi) } else { x };
+        let t = clamp(t);
+        let radius = (DROP_SNAP_PX / px_per_s.max(1e-6)).min(ONSET_SNAP_S);
+        match self.selection_spectrum.onset_near(t, radius).filter(|_| !free) {
+            Some(s) => BeatDrop {
+                t: clamp(s),
+                snapped: true,
+            },
+            None => BeatDrop { t, snapped: false },
+        }
+    }
+
+    /// The grid as it would be with detected beat `i` at `t` (the drag's preview), if that is a valid grid.
+    pub fn grid_with_beat_at(&mut self, i: usize, t: f64) -> Option<Grid> {
+        let mut d = self.derive_base()?;
+        d.move_beat(i, t).ok()?;
+        d.grid().ok()
+    }
+
+    /// Moves detected beat `i` to `t` exactly (the ruler computed `t` with [`Controller::beat_drop`]).
+    pub fn move_detected_beat(&mut self, i: usize, t: f64) -> bool {
         self.derive_with(|d, _| d.move_beat(i, t))
     }
 

@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, Button, Color32, Frame, Id, Margin, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
+use egui::{Align2, Button, Color32, Id, RichText, Sense, TextEdit, Ui, pos2, vec2};
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::controller::ShowEntry;
@@ -286,12 +286,13 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
         // The songs scroll when they do not fit the window (18 songs at 720 px).
         let max_h = (ui.ctx().content_rect().height() - 320.0).max(3.0 * ROW_H);
         let mut open = None;
+        let with_score = score_column(&entries);
         egui::ScrollArea::vertical()
             .id_salt("nummerlijst-nummers")
             .max_height(max_h)
             .show(ui, |ui| {
                 for e in &entries {
-                    if song_row(ui, e) {
+                    if song_row(ui, e, with_score) {
                         open = Some(e.id.clone());
                     }
                 }
@@ -363,9 +364,29 @@ fn legend(ui: &mut Ui) {
     }
 }
 
-/// One song of the show: number and title, artist, the status dots. `true` when clicked (never the open song or a
-/// missing one).
-fn song_row(ui: &mut Ui, e: &ShowEntry) -> bool {
+/// The song list shows the "partituur" status only when a song of the show has a linked score (R6).
+pub fn score_column(entries: &[ShowEntry]) -> bool {
+    entries.iter().any(|e| e.status.score)
+}
+
+/// The status dots of a song: word and colour (`None` = not there yet); "partituur" only `with_score`.
+fn status_parts(e: &ShowEntry, with_score: bool) -> Vec<(&'static str, Option<Color32>)> {
+    let grid = match e.status.grid {
+        GridStatus::None => None,
+        GridStatus::Automatic => Some(theme::ACCENT_SOFT),
+        GridStatus::Edited => Some(theme::METER),
+    };
+    let on = |b: bool| b.then_some(theme::METER);
+    let mut parts = vec![("sporen", on(e.status.stems)), ("rooster", grid)];
+    if with_score {
+        parts.push(("partituur", on(e.status.score)));
+    }
+    parts
+}
+
+/// One song of the show: number and title, artist, the status dots (the score's only `with_score`). `true` when
+/// clicked (never the open song or a missing one).
+fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
     let clickable = e.status.found && !e.open;
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), sense);
@@ -397,7 +418,7 @@ fn song_row(ui: &mut Ui, e: &ShowEntry) -> bool {
         theme::prop(13.0),
         dim,
     );
-    let status_w = 200.0;
+    let status_w = if with_score { 200.0 } else { 130.0 };
     let text_x = rect.left() + 44.0;
     let max_w = rect.right() - status_w - text_x - 8.0;
     let title = fit(ui, &e.title, 14.0, max_w);
@@ -422,30 +443,20 @@ fn song_row(ui: &mut Ui, e: &ShowEntry) -> bool {
             );
         }
     }
-    // The status: three dots with a word each (lit when there, the grid amber while automatic), right-aligned; or
+    // The status: a dot with a word each (lit when there, the grid amber while automatic), right-aligned; or
     // "niet gevonden".
     if e.status.found {
-        let grid = match e.status.grid {
-            GridStatus::None => None,
-            GridStatus::Automatic => Some(theme::ACCENT_SOFT),
-            GridStatus::Edited => Some(theme::METER),
-        };
-        let on = |b: bool| b.then_some(theme::METER);
-        let parts = [
-            ("sporen", on(e.status.stems)),
-            ("rooster", grid),
-            ("partituur", on(e.status.score)),
-        ];
-        let galleys: Vec<_> = (parts.iter())
+        let galleys: Vec<_> = (status_parts(e, with_score).into_iter())
             .map(|(word, c)| {
                 let text_c = if c.is_some() { theme::TEXT3 } else { theme::TICK };
                 (
-                    p.layout_no_wrap((*word).to_owned(), theme::prop(11.0), text_c),
+                    p.layout_no_wrap(word.to_owned(), theme::prop(11.0), text_c),
                     c.unwrap_or(theme::TICK),
                 )
             })
             .collect();
-        let total: f32 = galleys.iter().map(|(g, _)| g.size().x + 9.0).sum::<f32>() + 14.0 * 2.0;
+        let gaps = galleys.len().saturating_sub(1) as f32;
+        let total: f32 = galleys.iter().map(|(g, _)| g.size().x + 9.0).sum::<f32>() + 14.0 * gaps;
         let mut x = rect.right() - 12.0 - total;
         for (g, c) in galleys {
             p.circle_filled(pos2(x + 3.0, cy), 3.0, c);
@@ -463,7 +474,7 @@ fn song_row(ui: &mut Ui, e: &ShowEntry) -> bool {
         );
     }
     let hint = if e.status.found {
-        format!("{}\n{}", status_text(e), e.path.display())
+        format!("{}\n{}", status_text(e, with_score), e.path.display())
     } else {
         format!("Niet gevonden: {}", e.path.display())
     };
@@ -474,23 +485,25 @@ fn song_row(ui: &mut Ui, e: &ShowEntry) -> bool {
     clicked
 }
 
-/// "sporen klaar · rooster nagekeken · partituur gekoppeld".
-pub fn status_text(e: &ShowEntry) -> String {
+/// "sporen klaar · rooster nagekeken · partituur gekoppeld" (the score's part only `with_score`).
+pub fn status_text(e: &ShowEntry, with_score: bool) -> String {
     let s = &e.status;
-    [
+    let mut parts = vec![
         if s.stems { "sporen klaar" } else { "geen sporen" },
         match s.grid {
             GridStatus::None => "geen rooster",
             GridStatus::Automatic => "rooster automatisch",
             GridStatus::Edited => "rooster nagekeken",
         },
-        if s.score {
+    ];
+    if with_score {
+        parts.push(if s.score {
             "partituur gekoppeld"
         } else {
             "geen partituur"
-        },
-    ]
-    .join(" · ")
+        });
+    }
+    parts.join(" · ")
 }
 
 /// `text` shortened with "…" to fit `max_w` at `size`.
@@ -522,23 +535,20 @@ pub fn windows(app: &mut MaatwerkApp, ctx: &egui::Context) {
     confirm_remove(app, ctx);
 }
 
-/// A small centred dialog frame.
-fn dialog(ctx: &egui::Context, title: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Window::new(title)
+/// A small centred dialog; `true` when its × was clicked (the caller treats it as "Annuleren").
+pub(super) fn dialog(ctx: &egui::Context, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+    let mut open = true;
+    theme::window(title)
         .id(Id::unique(("dialoog", title)))
-        .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_TOP, vec2(0.0, 120.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
-                .inner_margin(Margin::same(16)),
-        )
         .show(ctx, |ui| {
-            ui.set_width(360.0);
-            add(ui);
+            theme::window_body(ui, title, Some(&mut open), |ui| {
+                ui.set_width(360.0);
+                add(ui);
+            })
         });
+    !open
 }
 
 /// A labelled single-line field; `focus` takes the keyboard once, with the text selected (typing replaces it).
@@ -565,9 +575,17 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, focus: &mut bo
     r
 }
 
-/// Enter / Esc this frame.
-fn enter_esc(ui: &Ui) -> (bool, bool) {
-    ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)))
+/// Enter / Esc this frame, for a small dialog's two buttons. Enter only when no widget has the keyboard: a line
+/// typed in the notes is not a "yes", and Enter on a Tab-focused button presses that button only. (A dialog's own
+/// single-line field gives the keyboard up on Enter before this is asked: there Enter confirms.)
+pub(super) fn enter_esc(ui: &Ui) -> (bool, bool) {
+    let free = ui.memory(|m| m.focused()).is_none();
+    ui.input(|i| {
+        (
+            free && i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    })
 }
 
 /// "Naam en artiest": the open song's title (empty = the file name) and artist. Another song opening closes it
@@ -581,7 +599,7 @@ fn name_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
         return;
     };
     let (mut save, mut cancel) = (false, false);
-    dialog(ctx, "Naam en artiest", |ui| {
+    let closed = dialog(ctx, "Naam en artiest", |ui| {
         let mut no_focus = false;
         field(
             ui,
@@ -597,6 +615,7 @@ fn name_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
             cancel = ui.button("Annuleren").clicked() || esc;
         });
     });
+    cancel |= closed;
     if save {
         let (t, a) = (n.title.clone(), n.artist.clone());
         app.show_view.name = None;
@@ -619,7 +638,7 @@ fn new_show_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
         .as_ref()
         .filter(|s| s.autosave)
         .map(|s| s.title.clone());
-    dialog(ctx, "Nieuw project", |ui| {
+    let closed = dialog(ctx, "Nieuw project", |ui| {
         ui.label(
             RichText::new("Een project is een lijst nummers voor één revue, elk met een shownummer.")
                 .size(12.0)
@@ -642,6 +661,7 @@ fn new_show_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
             cancel = ui.button("Annuleren").clicked() || esc;
         });
     });
+    cancel |= closed;
     if go {
         app.show_view.new_title = title.trim().to_owned();
         app.show_view.new_show = None;
@@ -685,18 +705,12 @@ fn project_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     let (mut add, mut add_open, mut make_package) = (false, false, false);
     let can_add_open = app.ctrl.session.as_ref().is_some_and(|s| s.autosave) && !app.ctrl.in_show();
     let max_rows_h = (ctx.content_rect().height() - 300.0).max(120.0);
+    let with_score = score_column(&entries);
     let view = &mut app.show_view;
-    egui::Window::new("Project")
+    theme::window("Project")
         .id(Id::unique("project-venster"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .default_pos(pos2(24.0, 90.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(14)),
-        )
         .show(ctx, |ui| {
             ui.set_width(660.0);
             // The project's name (the file keeps its name).
@@ -754,13 +768,17 @@ fn project_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                                                 RichText::new("open").size(11.0).color(theme::ACCENT_SOFT),
                                             )
                                             .on_hover_text(
-                                                format!("{}\n{}", status_text(e), e.path.display()),
+                                                format!(
+                                                    "{}\n{}",
+                                                    status_text(e, with_score),
+                                                    e.path.display()
+                                                ),
                                             );
                                         }
                                         true => {
                                             let b = ui.small_button("openen").on_hover_text(format!(
                                                 "{}\n{}",
-                                                status_text(e),
+                                                status_text(e, with_score),
                                                 e.path.display()
                                             ));
                                             b.widget_info(|| {
@@ -817,6 +835,7 @@ fn project_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     .size(11.0)
                     .color(theme::TEXT_DIM),
             );
+            theme::window_title(ui, "Project", Some(&mut open));
         });
     // Closed with × while typing in a row: what was typed is kept.
     if !open
@@ -871,13 +890,13 @@ struct RowFields {
 /// Number, title and artist fields of one row (ids by field and song id, so they follow the song when the
 /// order changes). `dup`: the number is used twice (error colour, tooltip).
 fn song_fields(ui: &mut Ui, e: &ShowEntry, f: &mut Draft, dup: bool) -> RowFields {
-    let mut number = TextEdit::singleline(&mut f.1)
-        .id(Id::unique(("project-nr", &e.id)))
-        .hint_text("–");
+    let nr_id = Id::unique(("project-nr", &e.id));
+    let mut number = TextEdit::singleline(&mut f.1).id(nr_id).hint_text("–");
     if dup {
         number = number.text_color(theme::ERROR);
     }
     let mut n = ui.add_sized([34.0, 24.0], number);
+    theme::select_all_on_focus(ui, &n, nr_id, &f.1, false);
     if dup {
         n = n.on_hover_text(DUPLICATE);
     }
@@ -941,7 +960,7 @@ fn confirm_remove(app: &mut MaatwerkApp, ctx: &egui::Context) {
         return;
     };
     let (mut yes, mut no) = (false, false);
-    dialog(ctx, "Uit het project halen", |ui| {
+    let closed = dialog(ctx, "Uit het project halen", |ui| {
         ui.label(RichText::new(format!("{title} uit het project halen?")).size(14.0));
         ui.label(
             RichText::new("De bestanden blijven staan.")
@@ -955,6 +974,7 @@ fn confirm_remove(app: &mut MaatwerkApp, ctx: &egui::Context) {
             no = ui.button("Annuleren").clicked();
         });
     });
+    no |= closed;
     if yes {
         app.show_view.confirm_remove = None;
         app.ctrl.remove_from_show(&id);

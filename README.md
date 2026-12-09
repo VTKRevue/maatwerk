@@ -17,8 +17,8 @@ Download de nieuwste versie bij [Releases](https://github.com/VTKRevue/maatwerk/
 
 Zelf sporen scheiden en maten tellen (de analyse) zit in beide downloads. De eerste keer vraagt Maatwerk of het
 de onderdelen mag downloaden (±0,7 GB: Python, PyTorch, Demucs, beat_this en de modellen; ±1,5 GB op schijf,
-enkele minuten). Sporen scheiden duurt daarna ±15 minuten per nummer op een laptop. Op Windows is de analyse nog
-experimenteel.
+enkele minuten). Sporen scheiden duurt daarna ±15 minuten per nummer (afhankelijk van de computer). Op Windows is
+de analyse nog experimenteel.
 
 Alles over installeren, een pakket openen, afspelen, vertragen, loops, sneltoetsen en een probleem melden staat in
 de **[handleiding](docs/handleiding.md)**. Een probleem of idee? Open een

@@ -8,6 +8,7 @@
 //! |---|---|
 //! | click | seek (snapped with the snap setting; Alt = free) |
 //! | drag in the ruler (or the empty LOOPS lane) | create/replace the loop (snapped; Alt = free) |
+//! | grid edit bar open: drag in the ruler | move the detected beat under the pointer (else pan; never a loop, R3) |
 //! | drag in the lower zone or the markers lane, middle-button drag anywhere | pan (like a map) |
 //! | Shift + drag anywhere | scrub (A6): hear the audio under the pointer; the transport resumes on release |
 //! | drag a loop edge | resize |
@@ -101,7 +102,7 @@ pub fn fixed_h(ctrl: &Controller, ctx: &egui::Context) -> f32 {
         + MARKERS_H
 }
 const MAX_PX_PER_S: f64 = 2000.0;
-const HANDLE_PX: f32 = 7.0;
+pub(super) const HANDLE_PX: f32 = 7.0;
 /// No auto-follow for this long after the user scrolled the view.
 pub const FOLLOW_PAUSE_S: f64 = 3.0;
 /// While following, the playhead stays at this fraction of the view's width.
@@ -222,8 +223,10 @@ pub enum DragOp {
     Pan { origin_x: f32, start_s: f64 },
     /// Scrub (A6, Shift + drag): the audio under the pointer.
     Scrub,
-    /// Move a detected beat (grid edit bar open, T4).
-    Beat { index: usize },
+    /// Move a detected beat (grid edit bar open, T4), pressed at `origin`; `moved`: the pointer went farther from
+    /// it than a click may (egui's `max_click_dist`). Until then the beat stays where it is (R3: a click, or a
+    /// press held without moving, changes nothing).
+    Beat { index: usize, origin: Pos2, moved: bool },
 }
 
 /// Moves a loop to `new_start`, keeping its length in beats (seconds when gridless).
@@ -335,7 +338,46 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         ..geom
     };
     app.geom = Some(geom);
+    beat_drop_preview(app, ui, &geom);
     paint(app, ui, &geom);
+}
+
+/// While a detected beat is dragged: where it lands with the pointer here and the grid that gives (R3), drawn
+/// instead of the grid; the release drops it there ([`release_beat`]).
+fn beat_drop_preview(app: &mut MaatwerkApp, ui: &Ui, g: &Geom) {
+    let Some(DragOp::Beat { index, origin, moved }) = &mut app.drag else {
+        app.grid_edit.drop = None;
+        return;
+    };
+    let index = *index;
+    let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
+    *moved |= moved_past_click(ui, *origin, p);
+    if !*moved {
+        return;
+    }
+    let free = ui.input(|i| i.modifiers.alt);
+    let drop = app.ctrl.beat_drop(index, g.t(p.x), g.px_per_s, free);
+    if app.grid_edit.drop.as_ref().is_none_or(|(d, _)| *d != drop) {
+        let grid = app.ctrl.grid_with_beat_at(index, drop.t);
+        app.grid_edit.drop = Some((drop, grid));
+    }
+}
+
+/// The drag of detected beat `index` ended at `x`: it lands where [`beat_drop_preview`] drew it. The view stays
+/// put a moment (no follow jump that would look like the beat moved).
+fn release_beat(app: &mut MaatwerkApp, ui: &Ui, g: &Geom, index: usize, x: f32) {
+    let g = Geom {
+        start_s: app.view.start_s,
+        px_per_s: app.view.px_per_s,
+        ..*g
+    };
+    let free = ui.input(|i| i.modifiers.alt);
+    let drop = app.ctrl.beat_drop(index, g.t(x), g.px_per_s, free);
+    app.ctrl.move_detected_beat(index, drop.t);
+    app.grid_edit.drop = None;
+    app.view.last_user_scroll = app.ctrl.now();
 }
 
 fn init_view(app: &mut MaatwerkApp, width: f32, song_end: f64) {
@@ -801,12 +843,23 @@ fn interact(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
         }
     } else if app.drag.is_none()
         && let Some(h) = resp.hover_pos()
-        && matches!(lane_at(g, h), Lane::Drag | Lane::Markers)
-        && !near_loop_edge(app, g, h.x)
     {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        if beat_drag_at(app, g, h).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if matches!(lane_at(g, h), Lane::Drag | Lane::Markers) && !near_loop_edge(app, g, h.x) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    } else if matches!(app.drag, Some(DragOp::Beat { .. })) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
-    let pointer_t = resp.interact_pointer_pos().map(|p| g.t(p.x));
+    // A drag ends where the button went up: not where the pointer is when the frame runs (a mouse that moves on
+    // in the same frame made dragged beats and loop edges overshoot, R3).
+    let pointer_pos = if resp.drag_stopped() {
+        release_pos(ui).or_else(|| resp.interact_pointer_pos())
+    } else {
+        resp.interact_pointer_pos()
+    };
+    let pointer_t = pointer_pos.map(|p| g.t(p.x));
     // The ruler's menu (bar numbering and bar lines; beats while editing the grid).
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
@@ -843,12 +896,14 @@ fn interact(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
             .show(|ui| super::grid_edit::ruler_menu(app, ui, target));
     }
     if resp.drag_stopped()
-        && let Some(DragOp::Beat { index }) = app.drag
+        && let Some(DragOp::Beat { index, origin, moved }) = app.drag
     {
         app.drag = None;
-        if let Some(t) = pointer_t {
-            let free = ui.input(|i| i.modifiers.alt);
-            app.ctrl.move_detected_beat(index, t, free);
+        app.grid_edit.drop = None;
+        if let Some(p) = pointer_pos
+            && (moved || moved_past_click(ui, origin, p))
+        {
+            release_beat(app, ui, g, index, p.x);
         }
         return;
     }
@@ -871,6 +926,26 @@ fn interact(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
     }
 }
 
+/// `true` if `p` is farther from the press at `origin` than a click may move (egui's `max_click_dist`).
+fn moved_past_click(ui: &Ui, origin: Pos2, p: Pos2) -> bool {
+    origin.distance(p) > ui.ctx().options(|o| o.input_options.max_click_dist)
+}
+
+/// Where the primary button was released this frame: the release event's own position.
+fn release_pos(ui: &Ui) -> Option<Pos2> {
+    ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })
+}
+
 /// `true` if `p` is on the active loop's pill (row 0 of the LOOPS lane).
 fn on_active_pill(app: &MaatwerkApp, g: &Geom, p: Pos2) -> bool {
     let st = &app.ctrl.state;
@@ -882,8 +957,9 @@ fn on_active_pill(app: &MaatwerkApp, g: &Geom, p: Pos2) -> bool {
     })
 }
 
-/// `true` if the detected beats are drawn around `x` (their ticks at least 3 px apart).
-fn ticks_visible(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
+/// `true` if the detected beats around `x` are far enough apart to grab one: at least two grab widths
+/// ([`HANDLE_PX`]) apart, so that zoomed out (ticks drawn from 3 px) a drag pans instead (R3).
+fn ticks_grabbable(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
     let Some(d) = app.grid_edit.detected.as_ref() else {
         return false;
     };
@@ -892,20 +968,19 @@ fn ticks_visible(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
         .clamp(1, d.len().saturating_sub(1).max(1));
     d.get(i)
         .zip(d.get(i - 1))
-        .is_some_and(|(b, a)| (b - a) * g.px_per_s >= 3.0)
+        .is_some_and(|(b, a)| (b - a) * g.px_per_s >= 2.0 * f64::from(HANDLE_PX))
 }
 
-/// The detected beat a drag from `p` moves (UX 1): only in the ruler's lower strip where the ticks are drawn,
-/// only where they are visible, and never within reach of a bar line (there a drag makes a loop).
+/// `true` while the grid edit bar shows the detected beats: the ruler is for them then, not for loops (R3).
+fn editing_beats(app: &MaatwerkApp) -> bool {
+    app.grid_edit.detected.is_some()
+}
+
+/// The detected beat a drag from `p` moves: anywhere in the ruler where the ticks can be grabbed
+/// ([`ticks_grabbable`]), the one within reach of the pointer, also on a bar line (R3; before, a downbeat's tick
+/// made a loop there).
 fn beat_drag_at(app: &MaatwerkApp, g: &Geom, p: Pos2) -> Option<usize> {
-    let strip = p.y >= g.ruler.bottom() - super::grid_edit::TICK_STRIP_H && p.y < g.ruler.bottom();
-    if lane_at(g, p) != Lane::Ruler || !strip || !ticks_visible(app, g, p.x) {
-        return None;
-    }
-    let grid = app.ctrl.state.grid()?;
-    let t = SourceTime(g.t(p.x));
-    let on_line = |t: SourceTime| (g.x(grid.snap(t, Snap::Bar).0) - p.x).abs() <= HANDLE_PX;
-    if on_line(t) {
+    if lane_at(g, p) != Lane::Ruler || !ticks_grabbable(app, g, p.x) {
         return None;
     }
     detected_near(app, g, p.x)
@@ -942,11 +1017,19 @@ fn near_loop_edge(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
 
 /// The gesture a (primary) drag from `origin` starts: a loop edge resizes the loop (in every lane but LOOPS),
 /// the loop's pill moves it, the ruler (and the empty LOOPS lane) makes a new loop, below the sections it pans.
+/// With the grid edit bar open the ruler moves a detected beat or pans: never a loop gesture (R3).
 fn start_drag(app: &MaatwerkApp, g: &Geom, origin: Pos2) -> Option<DragOp> {
     let lane = lane_at(g, origin);
     let t = g.t(origin.x);
     if let Some(index) = beat_drag_at(app, g, origin) {
-        return Some(DragOp::Beat { index });
+        return Some(DragOp::Beat {
+            index,
+            origin,
+            moved: false,
+        });
+    }
+    if lane == Lane::Ruler && editing_beats(app) {
+        return Some(pan_from(app, origin));
     }
     if let Some(l) = &app.ctrl.state.active_loop {
         let (xs, xe) = (g.x(l.start.0), g.x(l.end.0));
@@ -1104,18 +1187,22 @@ fn paint(app: &MaatwerkApp, ui: &Ui, g: &Geom) {
 
     let st = &app.ctrl.state;
     let (va, vb) = g.visible();
-    match st.grid() {
+    // While a detected beat is dragged, the grid it gives (R3).
+    let preview = (app.grid_edit.drop.as_ref()).and_then(|(_, g)| g.as_ref());
+    match preview.or(st.grid()) {
         Some(grid) => paint_grid(app, &p, g, grid, va, vb),
         None => paint_time_ruler(&p, g, va, vb),
     }
-    // A detected beat being dragged (T4).
-    if let Some(DragOp::Beat { .. }) = app.drag
-        && let Some(h) = ui.input(|i| i.pointer.hover_pos())
-    {
+    // A detected beat being dragged: where it will land (a dot on top when it snapped to an onset).
+    if let Some((drop, _)) = &app.grid_edit.drop {
+        let x = g.x(drop.t);
         p.line_segment(
-            [pos2(h.x, g.ruler.top() + 4.0), pos2(h.x, g.ruler.bottom())],
+            [pos2(x, g.ruler.top() + 4.0), pos2(x, g.ruler.bottom())],
             Stroke::new(2.0, theme::ACCENT),
         );
+        if drop.snapped {
+            p.circle_filled(pos2(x, g.ruler.top() + 6.0), 3.5, theme::ACCENT);
+        }
     }
 
     // Sections.
@@ -1315,8 +1402,8 @@ fn paint(app: &MaatwerkApp, ui: &Ui, g: &Geom) {
 
     // Hint.
     let hint = if st.grid().is_some() && st.view.grid_edit_open {
-        "sleep in de maatnummers = loop · sleep een streepje onderaan de liniaal = gevonden tel verplaatsen \
-         (Alt = vrij) · rechtsklik op de liniaal = menu · Shift + slepen = scrubben"
+        "sleep een streepje in de liniaal = gevonden tel verplaatsen (Alt = vrij) · loop: sleep in de LOOPS-baan \
+         · rechtsklik op de liniaal = menu · Shift + slepen = scrubben"
             .to_owned()
     } else if st.grid().is_some() {
         format!(
@@ -1394,7 +1481,8 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
         if b < va - 1.0 || a > vb + 1.0 {
             continue;
         }
-        let (x0, x1) = (g.x(a - 0.2), g.x(b + 0.2));
+        let m = super::controller::DISAGREE_MARGIN_S;
+        let (x0, x1) = (g.x(a - m), g.x(b + m));
         let band = Rect::from_x_y_ranges(x0..=x1, g.ruler.y_range());
         p.rect_filled(band, 0.0, super::grid_edit::DISAGREE_BG);
         p.rect_filled(
@@ -1414,7 +1502,7 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
     if let Some(d) = &app.grid_edit.detected {
         let from = d.partition_point(|&t| t < va - 1.0);
         let dragged = match app.drag {
-            Some(DragOp::Beat { index }) => Some(index),
+            Some(DragOp::Beat { index, .. }) => Some(index),
             _ => None,
         };
         let spacing = d
@@ -1434,7 +1522,10 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
             let (top, color) = if dragged == Some(k) {
                 (g.ruler.top() + 4.0, Color32::from_white_alpha(40))
             } else {
-                (g.ruler.bottom() - 22.0, super::grid_edit::DETECTED_TICK)
+                (
+                    g.ruler.bottom() - super::grid_edit::TICK_STRIP_H,
+                    super::grid_edit::DETECTED_TICK,
+                )
             };
             p.line_segment([pos2(x, top), pos2(x, g.ruler.bottom())], Stroke::new(1.5, color));
         }

@@ -75,8 +75,11 @@ rest). Daarvoor zijn eerst extra onderdelen nodig.
    ±1,5 GB schijfruimte in (een eigen Python met PyTorch, Demucs en beat_this, en de modellen), plus ±150 MB per
    geanalyseerd nummer.
 4. Vanaf dan telt Maatwerk bij elk nieuw nummer eerst de maten (±1–2 minuten) en scheidt het daarna de sporen
-   (±15 minuten per nummer op een laptop), op de achtergrond: afspelen blijft gewoon werken. Stoppen kan via ☰ →
-   **Analyse stoppen**.
+   (±15 minuten per nummer, afhankelijk van de computer), op de achtergrond: afspelen blijft gewoon werken.
+   Stoppen kan via ☰ → **Analyse stoppen**.
+5. Opnieuw nodig? ☰ → **Rooster opnieuw bepalen…** telt de maten opnieuw uit de opname en vervangt je rooster,
+   ook als je het bewerkt hebt (Ctrl + Z brengt het vorige terug). ☰ → **Sporen opnieuw scheiden…** maakt de
+   sporen opnieuw, met het model uit de Instellingen; de oude blijven tot de nieuwe klaar zijn. Beide vragen eerst.
 
 Alles staat in de datamap van Maatwerk: op Windows `%LOCALAPPDATA%\maatwerk`, op Linux `~/.local/share/maatwerk`.
 
@@ -128,6 +131,8 @@ Een loop is een stuk dat steeds opnieuw speelt, zodat je het rustig kan uitschri
   (een maat klikken vooraf) of een **pauze** tussen de herhalingen.
 - **Bewaren**: Ctrl + L. Je bewaarde loops staan in de strook LOOPS boven de tijdlijn; klik erop om ze terug te
   halen.
+- Staat de balk "Rooster bewerken" open (**G**), dan verschuift slepen in de liniaal de tellen. Maak dan een loop
+  door te slepen in de strook LOOPS.
 
 ## Secties en maten
 
@@ -147,6 +152,9 @@ nagekeken. Zie je toch iets vreemds, bijvoorbeeld een maatnummer dat niet klopt 
   schuift mee.
 - **Valt tel 1 verkeerd**: druk **G** (de balk "Rooster bewerken" gaat open onder de tijdlijn) en schuif tel 1
   met de toetsen **,** en **.** een tel vroeger of later. **Esc** of "Klaar" sluit de balk.
+- **Staat een tel net naast de muziek**: met die balk open zie je de gevonden tellen als dunne streepjes onderaan
+  de liniaal. Sleep er een: hij komt precies waar je loslaat, en klikt enkel vast op een aanslag die vlak in de
+  buurt ligt. Hou **Alt** ingedrukt om hem vrij te zetten. Zoom in als de streepjes te dicht op elkaar staan.
 - Alles is ongedaan te maken met **Ctrl + Z**.
 
 Twijfel je? Laat het rooster zoals het is en zet een marker ("maat 52 klopt niet?"), en vraag het aan wie het
@@ -198,7 +206,7 @@ Verder: **P** = klavier, **E** = EQ-paneel, **G** = rooster bewerken, **Esc** = 
 Loopt er iets mis? Menu → **Probleem melden…**. Maatwerk bewaart een **diagnoserapport** (een tekstbestand
 in `Documenten/Maatwerk`) en zegt waar het staat. Daarna kan je:
 
-- **Toon rapport**: de map met het rapport opent. Stuur het bestand door naar wie je het pakket gaf, en zeg wat
+- **Toon rapport**: de map met het rapport opent. Stuur het bestand door naar wie je het pakket stuurde, en zeg wat
   je deed en wat er gebeurde.
 - **Issue openen op GitHub**: je browser opent een formulier met al een paar vragen ingevuld. Beschrijf wat je
   deed en wat er gebeurde, en **sleep het rapport in dat venster**. Daarvoor heb je een (gratis) GitHub-account

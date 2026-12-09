@@ -32,14 +32,14 @@ use clap::{Parser, Subcommand};
     about = "Maatwerk: nummers uitschrijven op het gehoor"
 )]
 struct Cli {
-    /// Audio file, `<nummer>.maatwerk.json`, a folder of stems (S3: one track per audio file), a
+    /// Audio file, `<nummer>.maatwerk.json`, a folder of stems (one track per audio file), a
     /// `.maatwerkproject` (a show: its last song opens) or a `.maatwerkpakket` (unpacked once, or it updates its
     /// show) to open.
     file: Option<PathBuf>,
     /// Print versions and build information, then exit.
     #[arg(long)]
     diagnose: bool,
-    /// The mini window (DESIGN §7.2); the main window starts it (Ctrl+M).
+    /// The mini window; the main window starts it (Ctrl+M).
     #[cfg(unix)]
     #[arg(long, conflicts_with = "file")]
     mini: bool,
@@ -49,7 +49,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Import an analysis folder (from the workstation or a `pipeline/` work folder) into the cache of a song.
+    /// Import an analysis folder into the cache of a song.
     ImportAnalysis {
         /// Analysis folder: a Maatwerk cache folder with `manifest.json`, or a legacy folder with
         /// `vocals/drums/bass/other.wav` and optionally `beats.json`/`bars.json`.

@@ -2,7 +2,7 @@
 //! see how it maps onto the recording, switch parts on and off, "samen" or "afwisselend". Opened from the ☰ menu
 //! ("MIDI meespelen…") and from the MIDI strip's "Partijen" button; the strip itself is in `console.rs`.
 
-use egui::{Button, Frame, Id, Margin, RichText, Ui};
+use egui::{Button, Id, RichText, Ui};
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::theme;
@@ -22,6 +22,15 @@ pub const NO_GRID: &str = "Nog geen maatrooster: de MIDI speelt mee zodra er een
 pub const MUSESCORE_FIELD: &str = "MuseScore-commando";
 /// Its test button (`--version`).
 pub const MUSESCORE_TEST: &str = "Testen";
+/// Under the empty command field: what Maatwerk tries then ([`crate::midi::export::commands`]).
+pub const MUSESCORE_HINT: &str = if cfg!(windows) {
+    "Voor \"MIDI meespelen\" uit de gekoppelde partituur. Leeg: MuseScore 4 op de gewone plek \
+     (Program Files), anders mscore."
+} else if cfg!(target_os = "linux") {
+    "Voor \"MIDI meespelen\" uit de gekoppelde partituur. Leeg: mscore, anders de Flatpak van MuseScore."
+} else {
+    "Voor \"MIDI meespelen\" uit de gekoppelde partituur. Leeg: mscore."
+};
 
 /// The window, if open.
 pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
@@ -29,20 +38,15 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(TITLE)
+    theme::window(TITLE)
         .id(Id::unique("midi-venster"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .default_pos(egui::pos2(24.0 + 372.0 * 2.0, 90.0))
-        .frame(
-            Frame::window(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .inner_margin(Margin::same(14)),
-        )
         .show(ctx, |ui| {
-            ui.set_width(340.0);
-            contents(app, ui);
+            theme::window_body(ui, TITLE, Some(&mut open), |ui| {
+                ui.set_width(340.0);
+                contents(app, ui);
+            })
         });
     if !open {
         app.tools.midi = false;
@@ -283,9 +287,6 @@ pub fn musescore_setting(app: &mut MaatwerkApp, ui: &mut Ui) {
         Some(Err(e)) => {
             ui.label(RichText::new(e).size(12.0).color(theme::ERROR));
         }
-        None => dim(
-            ui,
-            "Voor \"MIDI meespelen\" uit de gekoppelde partituur. Leeg: mscore, anders de Flatpak van MuseScore.",
-        ),
+        None => dim(ui, MUSESCORE_HINT),
     }
 }

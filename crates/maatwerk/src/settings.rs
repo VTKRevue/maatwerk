@@ -197,6 +197,15 @@ impl SeparationModel {
         }
     }
 
+    /// How long separating one song takes on a laptop (DESIGN §6.5; the confirmation of "Sporen opnieuw
+    /// scheiden…").
+    pub fn duration(self) -> &'static str {
+        match self {
+            SeparationModel::Good => "±15 min",
+            SeparationModel::Fast => "±4 min",
+        }
+    }
+
     /// From a model name.
     pub fn from_model(name: &str) -> Option<SeparationModel> {
         Self::ALL.into_iter().find(|m| m.model() == name)

@@ -111,6 +111,16 @@ pub fn grid_rule(project: &mut Project, entry: &CacheEntry) -> Result<Option<Gri
     grid_rule_in(project, entry, GridMode::Open)
 }
 
+/// The grid of `entry` for "Rooster opnieuw bepalen" (0.4.1 R2): the user asked for it, so it is the grid to
+/// install whatever `project`'s grid is (edited, or an `Auto` grid of the same version) and whether it was offered
+/// before; marked as offered. `Ok(None)` without a grid in the entry.
+pub fn grid_rule_redo(project: &mut Project, entry: &CacheEntry) -> Result<Option<Grid>, String> {
+    match grid_rule_in(project, entry, GridMode::Redo)? {
+        Some(GridOffer::Install(g) | GridOffer::Offer(g)) => Ok(Some(g)),
+        None => Ok(None),
+    }
+}
+
 /// Atomic save (DESIGN §5): write a temp file, fsync, rename. The first save of a project path after
 /// [`open`] returned it first copies the file on disk to `*.bak`, so the `.bak` is the project as it was when
 /// the session started; later saves leave the `.bak` alone.
@@ -158,6 +168,8 @@ enum GridMode {
     Attach,
     /// New stems from the jobs: the grid is the caller's ([`grid_rule`]).
     Keep,
+    /// "Rooster opnieuw bepalen": always the cache grid ([`grid_rule_redo`]).
+    Redo,
 }
 
 /// [`open`] with an explicit cache root (the controller's, tests). A song whose file names its own analysis
@@ -487,11 +499,7 @@ fn build(
         _ => apply_grid_rule(&mut project, entry.as_ref(), mode, &mut notices),
     };
     if entry.is_none() {
-        notices.push(
-            "Nog geen analyse voor dit nummer: enkel het origineel. \
-             Koppel een analysemap om sporen en maten te krijgen."
-                .to_owned(),
-        );
+        notices.push("Nog geen analyse voor dit nummer: enkel het origineel.".to_owned());
     } else if stem_audio.is_empty() && project.grid.is_none() {
         notices.push("De analyse van dit nummer bevat geen sporen en geen maten.".to_owned());
     }
@@ -623,6 +631,7 @@ fn grid_rule_in(
         == Some(version.as_str());
     let again = mode == GridMode::Attach || !offered;
     let choice = match project.grid.as_ref().map(|g| &g.source) {
+        _ if mode == GridMode::Redo => Some(GridOffer::Install(cache_grid)),
         None => Some(GridOffer::Install(cache_grid)),
         Some(GridSource::Auto { version: v, .. }) => {
             (*v != version && again).then_some(GridOffer::Install(cache_grid))

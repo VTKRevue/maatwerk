@@ -7,10 +7,11 @@
 //! meter, the pickup, bar lines, stukken, tapping, local edits and "Terug naar de analyse". The controls work on
 //! the stuk under the playhead of the grid's derivation (a plain grid gets the one that gives it back exactly, at
 //! the first change). While the bar is open the ruler shows every detected beat as a faint tick in its lower strip:
-//! drag one there (snaps to the nearest onset, Alt = free), right-click for the menu. A song without a grid gets a
-//! bar to tap along the whole song.
+//! drag one anywhere in the ruler, also on a bar line; it lands where it is released, snapping to an onset only
+//! within a few pixels (Alt = free), and the grid it gives is drawn during the drag (R3). Right-click for the menu.
+//! A song without a grid gets a bar to tap along the whole song.
 
-use egui::{Color32, Frame, Id, Margin, Rect, Response, RichText, Stroke, Ui, vec2};
+use egui::{Color32, Id, Rect, Response, RichText, Ui, vec2};
 use mw_core::cmdbar::parse_bar_number;
 use mw_core::command::GridCmd;
 use mw_core::grid::{GridDerive, RampPlan};
@@ -18,7 +19,7 @@ use mw_core::time::format_time;
 use mw_core::{Action, Grid, RecBar, SourceTime, TimeSig};
 
 use super::app::MaatwerkApp;
-use super::controller::{ShortBarFix, set_beats_per_bar};
+use super::controller::{BeatDrop, ShortBarFix, set_beats_per_bar};
 use super::timeline::Docked;
 use super::{console, theme};
 
@@ -73,7 +74,7 @@ pub const FACTORS: [(u8, u8, &str, &str); 6] = [
         3,
         1,
         "÷3",
-        "1 tel = 3 gevonden tellen (triolen gevonden als tellen, bv. Piano Man)",
+        "1 tel = 3 gevonden tellen (triolen gevonden als tellen)",
     ),
     (4, 1, "÷4", "1 tel = 4 gevonden tellen"),
 ];
@@ -110,6 +111,8 @@ pub struct GridEditView {
     pub detected: Option<Vec<f64>>,
     /// Where the beat tracker left the tempo model, marked on the ruler (only while the bar is open).
     pub disagreements: Vec<(f64, f64)>,
+    /// While a detected beat is dragged: where it lands and the grid it gives (drawn instead of the grid).
+    pub drop: Option<(BeatDrop, Option<Grid>)>,
     /// "Meer…" open.
     pub more: bool,
     /// "Terug naar de analyse" asks first.
@@ -260,23 +263,16 @@ fn number_field(
     id: Id,
     focus: bool,
 ) -> (Response, Option<Result<i32, String>>) {
-    let mut out = egui::TextEdit::singleline(text)
-        .id(id)
-        .desired_width(56.0)
-        .font(theme::mono(13.0))
-        .show(ui);
-    let r = out.response.response.clone();
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .desired_width(56.0)
+            .font(theme::mono(13.0)),
+    );
     if focus {
         r.request_focus();
     }
-    if focus || r.gained_focus() {
-        let all = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        );
-        out.state.cursor.set_char_range(Some(all));
-        out.state.store(ui.ctx(), id);
-    }
+    theme::select_all_on_focus(ui, &r, id, text, focus);
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let parsed = enter.then(|| parse_bar_number(text).map_err(|e| e.to_string()));
     (r, parsed)
@@ -303,22 +299,17 @@ pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, zone: Option<Rect>) {
     egui::Area::new(Id::unique("rooster-bewerken"))
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(theme::BAR_BG)
-                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
-                .corner_radius(12)
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    let inner = rect.size() - vec2(24.0, 16.0);
-                    ui.set_min_size(inner);
-                    ui.set_max_size(inner);
-                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
-                    if app.ctrl.state.grid().is_none() {
-                        gridless(app, ui);
-                    } else {
-                        body(app, ui);
-                    }
-                });
+            theme::panel_frame().show(ui, |ui| {
+                let inner = rect.size() - vec2(2.0, 2.0) * f32::from(theme::PANEL_PAD);
+                ui.set_min_size(inner);
+                ui.set_max_size(inner);
+                ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                if app.ctrl.state.grid().is_none() {
+                    gridless(app, ui);
+                } else {
+                    body(app, ui);
+                }
+            });
         });
 }
 
@@ -329,9 +320,9 @@ fn small(text: impl Into<String>) -> RichText {
 /// The title row: title, summary, and at the right "Klaar" and "Meer…".
 fn header(app: &mut MaatwerkApp, ui: &mut Ui, summary: Option<(String, String)>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(TITLE).size(12.0).color(theme::TEXT2).strong());
+        ui.label(theme::caps(TITLE));
         if let Some(k) = super::keys::key_hint(&app.keymap, Action::PanelGridEdit) {
-            ui.label(RichText::new(k).font(theme::mono(11.0)).color(theme::TEXT_DIM));
+            ui.label(theme::hint(&k));
         }
         if let Some((s, hover)) = summary {
             ui.label(RichText::new(s).size(13.0).color(theme::ACCENT_SOFT))
@@ -816,7 +807,7 @@ fn more(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, base: &GridDerive, r: usiz
             }
         }
         ui.label(
-            RichText::new("Liniaal: sleep een gevonden tel onderaan (Alt = vrij) · rechtsklik = menu")
+            RichText::new("Liniaal: sleep een gevonden tel (Alt = vrij) · rechtsklik = menu")
                 .size(11.0)
                 .color(theme::TEXT_DIM),
         );
@@ -1178,16 +1169,14 @@ pub fn ramp_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         .filter_map(|j| map.number(j).map(|n| (j, n)))
         .collect();
     let (mut open, mut apply, mut cancel) = (true, false, false);
-    egui::Window::new(RAMP_TITLE)
+    theme::window(RAMP_TITLE)
         .id(Id::unique("vertraging-versnelling"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
-        .min_width(520.0)
         .pivot(egui::Align2::CENTER_TOP)
         .default_pos(ctx.content_rect().center_top() + vec2(0.0, 140.0))
-        .show(ctx, |ui| {
+        .show(ctx, |ui| theme::window_body(ui, RAMP_TITLE, Some(&mut open), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+            ui.set_min_width(460.0);
             ui.label(format!("Tot {} (de laatste maatstreep: tel 1 van het nieuwe tempo of het slotakkoord)", time_nl(dlg.end)));
             ui.horizontal(|ui| {
                 let l = ui.label("vanaf maat");
@@ -1234,7 +1223,7 @@ pub fn ramp_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     .clicked();
                 cancel = ui.button("Annuleren").clicked();
             });
-        });
+        }));
     if apply {
         app.ctrl.apply_ramp(dlg.start, dlg.end, dlg.bars);
     }
@@ -1249,7 +1238,7 @@ pub const DISAGREE_LABEL: &str = "tellen wijken af";
 pub const DETECTED_TICK: Color32 = Color32::from_rgba_premultiplied(0x6b, 0x52, 0x20, 0xb0);
 /// The grid's own beats on top of them while editing.
 pub const GRID_TICK: Color32 = Color32::from_rgb(0xd8, 0xdc, 0xe0);
-/// Height of the ruler's lower strip where the detected beats are drawn and dragged.
+/// Height of the ruler's lower strip where the detected beats are drawn.
 pub const TICK_STRIP_H: f32 = 22.0;
 
 #[cfg(test)]

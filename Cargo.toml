@@ -6,7 +6,7 @@ members = ["crates/mw-core", "crates/mw-stretch", "crates/mw-audio", "crates/maa
 exclude = ["fase0", "fase0b"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-2.0-or-later"

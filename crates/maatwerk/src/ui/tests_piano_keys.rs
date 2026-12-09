@@ -71,7 +71,7 @@ fn p_and_the_menu_toggle_the_piano() {
     assert!(t.app().piano.keys_rect.is_none());
     t.menu("Klavier (P)");
     assert!(t.app().ctrl.state.view.piano_open);
-    t.press("✕");
+    t.press(super::piano::CLOSE);
     assert!(!t.app().ctrl.state.view.piano_open);
 }
 

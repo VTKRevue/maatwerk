@@ -871,6 +871,28 @@ impl GridDerive {
             .collect()
     }
 
+    /// `(start, end)` of every region whose beats the user chose instead of the detected ones: doorgetrokken
+    /// (also a ramp) or tapped. The first region starts at −∞, the last ends at +∞.
+    pub fn own_beat_spans(&self) -> Vec<(f64, f64)> {
+        let n = self.regions.len();
+        (0..n)
+            .filter(|&r| self.regions[r].extrapolated.is_some() || self.regions[r].tapped())
+            .map(|r| {
+                let a = if r == 0 {
+                    f64::NEG_INFINITY
+                } else {
+                    self.region_time(r)
+                };
+                let b = if r + 1 < n {
+                    self.region_time(r + 1)
+                } else {
+                    f64::INFINITY
+                };
+                (a, b)
+            })
+            .collect()
+    }
+
     // ------------------------------------------------------------------ edits (the UI sends the result)
 
     /// Changes the settings of the stuk of region `r` with `f` (every region of it): factor, beats per bar,

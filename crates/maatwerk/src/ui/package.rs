@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use egui::{Button, Frame, Id, Label, Layout, Margin, RichText, Stroke, Ui};
+use egui::{Button, Id, Label, Layout, RichText, Ui};
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::theme;
@@ -108,19 +108,6 @@ pub fn windows(app: &mut MaatwerkApp, ctx: &egui::Context) {
     progress(app, ctx);
 }
 
-/// The dialogs' frame: like the progress window.
-fn modal_frame(ctx: &egui::Context) -> Frame {
-    Frame::popup(&ctx.global_style())
-        .fill(theme::BAR_BG)
-        .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
-        .inner_margin(Margin::same(18))
-}
-
-fn heading(ui: &mut Ui, text: impl Into<String>) {
-    ui.label(RichText::new(text).strong().size(16.0));
-    ui.add_space(6.0);
-}
-
 fn dim(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text).size(12.0).color(theme::TEXT_DIM));
 }
@@ -139,15 +126,15 @@ fn song_status(s: &SongPlan) -> String {
     format!("{stems} · {grid} · {}", fmt_size(s.bytes))
 }
 
-/// The warning under a song without stems or grid: the others cannot make them (no analysis on their computer).
+/// The warning under a song without stems or grid: the others have to make them with their own analysis.
 fn song_warning(s: &SongPlan) -> Option<&'static str> {
     if s.problem.is_some() {
         return None;
     }
     match (s.stems, s.grid != GridStatus::None) {
-        (false, false) => Some("zonder sporen en rooster: de anderen kunnen die niet zelf maken"),
-        (false, true) => Some("zonder sporen: de anderen kunnen die niet zelf maken"),
-        (true, false) => Some("zonder rooster: de anderen kunnen dat niet zelf maken"),
+        (false, false) => Some("zonder sporen en rooster: de anderen moeten die zelf laten maken (analyse)"),
+        (false, true) => Some("zonder sporen: de anderen moeten die zelf laten maken (analyse)"),
+        (true, false) => Some("zonder rooster: de anderen moeten dat zelf laten maken (analyse)"),
         (true, true) => None,
     }
 }
@@ -166,12 +153,11 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
     let Some(d) = app.package.make.as_mut() else {
         return;
     };
-    let (mut go, mut cancel) = (false, false);
+    let (mut go, mut cancel, mut open) = (false, false, true);
     egui::Modal::new(Id::unique("pakket-maken"))
-        .frame(modal_frame(ctx))
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(540.0);
-            heading(ui, format!("Pakket maken van {title}"));
             dim(
                 ui,
                 "Eén bestand voor de anderen: ze openen het en kunnen meteen aan de slag. Gaat altijd mee: \
@@ -240,7 +226,9 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
                 go = ui.add_enabled(n > 0 && !busy, Button::new(SAVE_AS)).clicked();
                 cancel = ui.button("Annuleren").clicked() || esc;
             });
+            theme::window_title(ui, &format!("Pakket maken van {title}"), Some(&mut open));
         });
+    cancel |= !open;
     if go {
         let d = app.package.make.take().expect("open");
         app.package.pending = Some((d.checked, d.extras));
@@ -269,12 +257,11 @@ fn unpack_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, enter: bool) {
     let Some(ask) = app.ctrl.package.ask_unpack.clone() else {
         return;
     };
-    let (mut go, mut other, mut cancel) = (false, false, false);
+    let (mut go, mut other, mut cancel, mut open) = (false, false, false, true);
     egui::Modal::new(Id::unique("pakket-openen"))
-        .frame(modal_frame(ctx))
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(480.0);
-            heading(ui, format!("Pakket openen: {}", ask.title));
             let what = if ask.songs == 1 { "nummer" } else { "nummers" };
             dim(ui, format!("{} {what}, ±{}", ask.songs, fmt_size(ask.bytes)));
             ui.add_space(8.0);
@@ -295,7 +282,9 @@ fn unpack_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, enter: bool) {
                 other = ui.button(OTHER_FOLDER).clicked();
                 cancel = ui.button("Annuleren").clicked() || esc;
             });
+            theme::window_title(ui, &format!("Pakket openen: {}", ask.title), Some(&mut open));
         });
+    cancel |= !open;
     if go {
         app.ctrl.unpack_package();
     } else if other {
@@ -309,17 +298,16 @@ fn update_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, enter: bool) {
     let Some(plan) = app.ctrl.package.update.as_ref() else {
         return;
     };
-    let (mut go, mut cancel) = (false, false);
+    let (mut go, mut cancel, mut open) = (false, false, true);
     let title = if plan.older {
         format!("Oudere versie van {}", plan.title)
     } else {
         format!("Nieuwere versie van {}", plan.title)
     };
     egui::Modal::new(Id::unique("pakket-bijwerken"))
-        .frame(modal_frame(ctx))
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(520.0);
-            heading(ui, title);
             dim(
                 ui,
                 format!(
@@ -397,7 +385,9 @@ fn update_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, enter: bool) {
                 go = ui.button(UPDATE).clicked() || enter;
                 cancel = ui.button("Annuleren").clicked() || esc;
             });
+            theme::window_title(ui, &title, Some(&mut open));
         });
+    cancel |= !open;
     if go {
         app.ctrl.confirm_update();
     } else if cancel {
@@ -412,16 +402,16 @@ fn progress(app: &mut MaatwerkApp, ctx: &egui::Context) {
     };
     let mut stop = false;
     egui::Modal::new(Id::unique("pakket-voortgang"))
-        .frame(modal_frame(ctx))
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new(format!("{}…", p.title)).strong());
             let pct = format!("{:.0} %", (p.fraction * 100.0).floor());
             ui.add(egui::ProgressBar::new(p.fraction).text(pct));
             ui.label(RichText::new(&p.text).color(theme::TEXT3));
             ui.add_space(6.0);
             let label = if p.stopping { "Stoppen…" } else { STOP };
             stop = ui.add_enabled(!p.stopping, Button::new(label)).clicked();
+            theme::window_title(ui, &format!("{}…", p.title), None);
         });
     if stop {
         app.ctrl.stop_package_task();

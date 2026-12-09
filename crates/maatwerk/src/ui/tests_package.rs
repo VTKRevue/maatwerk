@@ -303,7 +303,7 @@ fn after_making_a_package_the_toast_shows_the_folder_until_closed() {
     for o in [MARKERS, LOOPS, MIXER] {
         assert!(t.h.query_by_label(o).is_some(), "{o}");
     }
-    assert!(t.h.query_by_label_contains("de anderen kunnen").is_some());
+    assert!(t.h.query_by_label_contains("de anderen moeten").is_some());
     let dest = f.dir.join("uit/Revue.maatwerkpakket");
     t.app_mut().dialog_answer = Some(Some(dest.clone()));
     t.press(SAVE_AS);

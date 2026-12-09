@@ -20,16 +20,6 @@ pub enum TempoFactor {
 /// T4a: `Double` is refused when beats would come closer than this (seconds).
 pub const MIN_DOUBLED_BEAT_S: f64 = 0.06;
 
-/// `true` when `current` has the beats of `analysis` at double tempo: twice as many, every other one at an
-/// analysis beat (within 5 ms), as [`Grid::with_scaled_tempo`] `Double` gives. A newer analysis grid for the
-/// same beats (the refined grid) should then be offered doubled too.
-pub fn is_doubled(current: &Grid, analysis: &Grid) -> bool {
-    current.beats.len() == 2 * analysis.beats.len()
-        && (current.beats.iter().step_by(2))
-            .zip(&analysis.beats)
-            .all(|(c, a)| (c - a).abs() <= 0.005)
-}
-
 impl Grid {
     pub(super) fn edited(mut self) -> Result<Grid, GridError> {
         self.source = GridSource::Edited;

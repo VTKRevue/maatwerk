@@ -118,18 +118,11 @@ pub fn problem_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         return;
     };
     let repo = app.support.repo.clone();
-    let (mut reveal, mut issue, mut close) = (false, false, false);
+    let (mut reveal, mut issue, mut close, mut open) = (false, false, false, true);
     egui::Modal::new(Id::unique("probleem-melden"))
-        .frame(
-            Frame::popup(&ctx.global_style())
-                .fill(theme::BAR_BG)
-                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
-                .inner_margin(Margin::same(18)),
-        )
+        .frame(theme::window_frame())
         .show(ctx, |ui| {
             ui.set_width(500.0);
-            ui.label(RichText::new("Probleem melden").strong().size(16.0));
-            ui.add_space(6.0);
             ui.label(if repo.is_some() {
                 "Stuur dit rapport door, of open een issue op GitHub."
             } else {
@@ -182,7 +175,9 @@ pub fn problem_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                 }
                 close = ui.button("Sluiten").clicked() || esc;
             });
+            theme::window_title(ui, "Probleem melden", Some(&mut open));
         });
+    close |= !open;
     let path = problem.saved.ok();
     if reveal && let Some(p) = &path {
         #[cfg(test)]

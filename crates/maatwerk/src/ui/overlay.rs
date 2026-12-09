@@ -157,7 +157,7 @@ pub fn global_section(ui: &mut Ui, g: &GlobalRows) -> Option<GlobalAsk> {
     if ui
         .add_enabled(g.available, egui::Checkbox::new(&mut on, GLOBAL_USE))
         .on_hover_text(
-            "GNOME vraagt de eerste keer in een eigen venster om de toetsen te bevestigen of te kiezen",
+            "Het bureaublad vraagt de eerste keer in een eigen venster om de toetsen te bevestigen of te kiezen",
         )
         .changed()
     {
@@ -184,7 +184,7 @@ pub fn global_section(ui: &mut Ui, g: &GlobalRows) -> Option<GlobalAsk> {
     if g.can_change
         && ui
             .button(GLOBAL_CHANGE)
-            .on_hover_text("Opent het venster van GNOME om de toetsen te wijzigen")
+            .on_hover_text("Opent het venster van het bureaublad om de toetsen te wijzigen")
             .clicked()
     {
         ask = Some(GlobalAsk::Change);
@@ -192,8 +192,9 @@ pub fn global_section(ui: &mut Ui, g: &GlobalRows) -> Option<GlobalAsk> {
     ask
 }
 
-/// Height of the overlay window around its contents: title bar and margins.
-const WINDOW_CHROME_H: f32 = 110.0;
+/// Height of the overlay window around its contents: title bar, margins, the frame's stroke and the 12 px the
+/// contents end below their size.
+const WINDOW_CHROME_H: f32 = super::theme::WINDOW_CHROME_H + 16.0;
 /// Below this window width the list is one column.
 pub const ONE_COLUMN_W: f32 = 1100.0;
 /// Below this window height the rows are tighter.

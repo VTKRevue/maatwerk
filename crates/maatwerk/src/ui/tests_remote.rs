@@ -510,7 +510,7 @@ fn a_refused_dialog_turns_the_setting_off_and_the_checkbox_asks_again() {
     d.h.run_steps(2);
     d.h.get_by_label(super::overlay::GLOBAL_TITLE);
     d.h.get_by_label("Ctrl + Alt + P");
-    d.h.get_by_label_contains("Geweigerd in het venster van GNOME");
+    d.h.get_by_label_contains("Geweigerd in het venster van het bureaublad");
     d.h.get_by_label("Globale sneltoetsen (ook vanuit MuseScore): onderaan de lijst");
     // Below the main window's keys: End scrolls the list to them (and does nothing to the song).
     let speed = d.h.state().ctrl.state.project.playback.speed;

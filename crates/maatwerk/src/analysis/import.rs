@@ -68,9 +68,8 @@ pub fn import(
     if dir.join("manifest.json").is_file() {
         import_cache_folder(dir, audio, root, progress)
     } else {
-        let audio = audio.context(
-            "Dit is een pipeline-map zonder manifest.json: geef het originele audiobestand mee met --audio.",
-        )?;
+        let audio = audio
+            .context("Deze map heeft geen manifest.json: geef het originele audiobestand mee met --audio.")?;
         import_legacy(dir, audio, root, progress)
     }
 }
