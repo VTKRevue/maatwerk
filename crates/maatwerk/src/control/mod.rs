@@ -56,8 +56,8 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
-/// Our effective user id: the owner of the files we create. (Not the owner of `/proc/self`: that is root when
-/// the process is not dumpable, as under GitHub's runner.)
+/// Our effective user id: the owner of the files we create (`/proc/self` would be root's for a process that is
+/// not dumpable).
 fn uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }

@@ -41,9 +41,13 @@ if [[ -z "$DEST" ]]; then
 fi
 [[ "${MW_PROTECT_HOME:-}" == 1 ]] && case "$DEST" in "$HOME"/*) echo "fetch.sh: refusing to write into \$HOME (quota): $DEST" >&2; exit 2 ;; esac
 
-tree_hash() {  # tree_hash <dir>: sha256 over "sha256  ./path" lines of every file except the stamp, C-sorted
-  (cd "$1" && find . -type f ! -path ./.mw-pin -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+# tree_list <dir>: "sha256  ./path" for every file except the stamp, C-sorted. The sed makes the lines the same on
+# Windows, where Git Bash's sha256sum reads in binary mode and writes "sha256 *./path".
+tree_list() {
+  (cd "$1" && find . -type f ! -path ./.mw-pin -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
+    | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /')
 }
+tree_hash() { tree_list "$1" | sha256sum | cut -d' ' -f1; }  # tree_hash <dir>: sha256 of tree_list
 
 if [[ -e "$DEST" ]]; then
   [[ -f "$DEST/.mw-pin" ]] || { echo "fetch.sh: $DEST exists but has no .mw-pin stamp; remove it by hand" >&2; exit 1; }
@@ -107,7 +111,10 @@ if [[ $UPDATE_HASH -eq 1 ]]; then
   sed -i "s/^BUNGEE_TREE_SHA256=.*/BUNGEE_TREE_SHA256=$HASH/" "$PIN"
   echo "fetch.sh: pin.env updated: BUNGEE_TREE_SHA256=$HASH"
 elif [[ "$HASH" != "$BUNGEE_TREE_SHA256" ]]; then
-  echo "fetch.sh: tree sha256 $HASH does not match the pin $BUNGEE_TREE_SHA256" >&2; exit 1
+  echo "fetch.sh: tree sha256 $HASH does not match the pin $BUNGEE_TREE_SHA256" >&2
+  echo "fetch.sh: $(tree_list "$STAGE" | wc -l) files; the first lines of the list:" >&2
+  tree_list "$STAGE" | head -5 >&2
+  exit 1
 fi
 printf 'BUNGEE_COMMIT=%s\nBUNGEE_TREE_SHA256=%s\n' "$BUNGEE_COMMIT" "$HASH" >"$STAGE/.mw-pin"
 # Read-only, so edits to the pinned sources need a deliberate chmod. The top directory stays writable until it

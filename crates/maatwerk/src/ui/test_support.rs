@@ -21,16 +21,23 @@ use super::timeline::Geom;
 
 /// A temp dir for test files (never the real `~/.config`): in `$MW_TEST_TMP` when set (scripts/env.local.sh can
 /// point it at a roomy disk), else in the system temp dir. Keep it short enough for a socket path (`sun_path`:
-/// 108 bytes).
+/// 108 bytes). Private (`0700`) whatever the umask: the IPC tests use it as the socket's directory, which must not
+/// be readable by others (with umask 022, as on GitHub's runners, it would be `0755`).
 pub fn temp_dir(prefix: &str) -> tempfile::TempDir {
     let base = std::env::var_os("MW_TEST_TMP")
         .filter(|v| !v.is_empty())
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
     std::fs::create_dir_all(&base).expect("temp base");
-    tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir_in(base)
-        .expect("temp dir")
+        .expect("temp dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("temp dir 0700");
+    }
+    dir
 }
 
 /// An app on a [`FakeEngine`] with a manual clock, without a song and without a config folder.
