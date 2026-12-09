@@ -1320,6 +1320,8 @@ fn the_menu_has_groups_key_hints_and_a_typed_path_only_on_request() {
     );
 }
 
+/// Linux only: there rfd reports a missing portal as a quick cancel (`poll_dialog`).
+#[cfg(target_os = "linux")]
 #[test]
 fn the_typed_path_opens_when_the_file_dialog_fails() {
     let mut t = setup();

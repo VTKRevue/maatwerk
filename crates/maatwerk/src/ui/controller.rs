@@ -2446,14 +2446,14 @@ mod tests {
         let s = Sessie::load(&state);
         // Before the song file exists, the audio file is what reopens.
         let first = if json.exists() { &json } else { &wav };
-        assert_eq!(s.last.song, Some(std::fs::canonicalize(first).unwrap()));
+        assert_eq!(s.last.song, Some(crate::project_io::canonical(first)));
         assert_eq!((s.recent.len(), s.recent[0].title.as_str()), (1, "kort"));
         // An edit creates the song file; closing records it in place of the audio file, with the new name.
         c.set_song_title("Kort nummer");
         c.flush_save();
         c.remember_song();
         let s = Sessie::load(&state);
-        assert_eq!(s.last.song, Some(std::fs::canonicalize(&json).unwrap()));
+        assert_eq!(s.last.song, Some(crate::project_io::canonical(&json)));
         assert_eq!((s.recent.len(), s.recent[0].title.as_str()), (1, "Kort nummer"));
         // The demo is never recorded.
         c.install(demo::session(), false, None);

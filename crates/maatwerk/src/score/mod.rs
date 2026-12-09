@@ -154,7 +154,12 @@ fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
     let a: Vec<Component<'_>> = from.components().collect();
     let b: Vec<Component<'_>> = to.components().collect();
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    if common <= 1 || !from.is_absolute() || !to.is_absolute() {
+    // The root is one component here and two on Windows (`C:` and `\`): count only folder names.
+    let shared_folders = a[..common]
+        .iter()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if shared_folders == 0 || !from.is_absolute() || !to.is_absolute() {
         return None;
     }
     let mut out = PathBuf::new();

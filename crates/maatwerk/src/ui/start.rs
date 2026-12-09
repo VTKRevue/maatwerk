@@ -627,11 +627,11 @@ mod tests {
             h.state().start.art.as_ref().is_some_and(Option::is_some),
             "the logo decodes"
         );
-        // The typed path only after the file dialog failed.
+        // The typed path only after the file dialog failed (Linux: a missing portal; see `poll_dialog`).
         assert!(h.query_by_label("Openen").is_none());
         let mut h = h;
         h.state_mut().fail_dialog_for_test();
         h.run_steps(3);
-        assert!(h.query_by_label("Openen").is_some());
+        assert_eq!(h.query_by_label("Openen").is_some(), cfg!(target_os = "linux"));
     }
 }

@@ -238,11 +238,12 @@ pub fn save_atomic(path: &Path, project: &Project, keep_backup: bool) -> anyhow:
                 .with_context(|| format!("Opslaan mislukt: kan {} niet schrijven", tmp.display()))?;
         }
         if keep_backup && existing.is_some() {
-            // Copy to a temp name, fsync, rename (the project itself is never absent).
+            // Copy to a temp name, fsync, rename (the project itself is never absent). Opened for writing: on
+            // Windows a read-only handle cannot be flushed (FlushFileBuffers: access denied).
             let bak = with_suffix(path, ".bak");
             let bak_tmp = crate::analysis::cache::tmp_path(&bak);
             let made = fs::copy(path, &bak_tmp)
-                .and_then(|_| fs::File::open(&bak_tmp)?.sync_all())
+                .and_then(|_| fs::OpenOptions::new().write(true).open(&bak_tmp)?.sync_all())
                 .and_then(|()| crate::analysis::cache::rename_retry(&bak_tmp, &bak));
             if made.is_err() {
                 let _ = fs::remove_file(&bak_tmp);
@@ -294,7 +295,7 @@ mod tests {
         assert_eq!(strip_verbatim(r"\\?\Volume{abc}\x"), None);
         assert_eq!(strip_verbatim(r"C:\x"), None);
         let dir = crate::ui::test_support::temp_dir("canonical");
-        let real = fs::canonicalize(dir.path()).unwrap();
+        let real = canonical(dir.path());
         fs::create_dir(dir.path().join("sub")).unwrap();
         // A file that does not exist yet: its folder resolved, its name kept.
         let missing = dir.path().join("sub").join("..").join("nieuw.json");

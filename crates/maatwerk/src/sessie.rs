@@ -408,7 +408,10 @@ mod tests {
         fs::create_dir_all(&show).unwrap();
         assert_eq!(unpacked_folder(d, "abc"), None);
         remember_unpacked(d, "abc", &show);
-        assert_eq!(unpacked_folder(d, "abc"), Some(fs::canonicalize(&show).unwrap()));
+        assert_eq!(
+            unpacked_folder(d, "abc"),
+            Some(crate::project_io::canonical(&show))
+        );
         let text = fs::read_to_string(d.join(FILE)).unwrap();
         assert!(text.contains("\"unpacked\""));
         // Other changes keep it.

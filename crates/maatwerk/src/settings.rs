@@ -930,7 +930,8 @@ mod tests {
             assert_eq!(config_dir(), Some(PathBuf::from(&v)));
             assert_eq!(config_dir_for(true), Some(PathBuf::from(v)));
         } else {
-            assert!(config_dir().is_some_and(|d| d.ends_with("maatwerk")));
+            // `~/.config/maatwerk`; on Windows `%APPDATA%\maatwerk\config`.
+            assert!(config_dir().is_some_and(|d| d.components().any(|c| c.as_os_str() == "maatwerk")));
             assert_eq!(
                 config_dir_for(true),
                 None,

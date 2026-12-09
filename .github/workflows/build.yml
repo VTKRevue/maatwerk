@@ -126,7 +126,7 @@ jobs:
         with:
           key: ${{ env.WINDOWS_TARGET }}
       - name: Tests
-        run: cargo test --workspace --locked --target "$WINDOWS_TARGET"
+        run: cargo test --workspace --locked --no-fail-fast --target "$WINDOWS_TARGET"
       - name: Release build
         run: cargo build --release --locked -p maatwerk --target "$WINDOWS_TARGET"
       - name: No DLLs outside Windows (C/C++ runtimes linked in)

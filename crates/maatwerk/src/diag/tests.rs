@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 use mw_audio::facade::{EngineStats, EngineStatsSource};
@@ -202,6 +203,8 @@ fn sampler_turns_proc_counters_into_rates() {
     assert!(approx(a.frames_per_callback, 480.0) && approx(a.load_avg, 5.0) && approx(a.load_max, 15.0));
 }
 
+/// Linux only: elsewhere there is no `/proc` and the report says "n.v.t." (report.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn sampler_reads_this_process() {
     let mut s = Sampler::new();
@@ -507,7 +510,11 @@ fn report_has_every_section() {
         "commit: ",
         "stretcher: ",
         "CPU: ",
-        "kernel: ",
+        if cfg!(target_os = "linux") {
+            "kernel: "
+        } else {
+            "OS: "
+        },
         "venster: 1600×1000 pt",
         "nummer: Rosanna",
         "beats: 41.2 s, ok",
