@@ -49,7 +49,7 @@ have="$(sha256sum "$WORK/src.tar.gz" | cut -d' ' -f1)"
 [[ "$have" == "$SOUNDFONT_TAR_SHA256" ]] \
   || { echo "fetch.sh: tarball sha256 $have does not match the pin $SOUNDFONT_TAR_SHA256" >&2; exit 1; }
 mkdir -p "$WORK/unpacked" "$WORK/out"
-tar -xzf "$WORK/src.tar.gz" -C "$WORK/unpacked"
+tar -xz -C "$WORK/unpacked" <"$WORK/src.tar.gz"  # stdin: GNU tar reads "D:/..." (Windows) as a remote host
 # The tarball holds one folder (timgm6mb-soundfont_<version>/) with the .sf2.
 install -m 0644 "$WORK"/unpacked/*/"$SOUNDFONT_FILE" "$WORK/out/"
 have="$(sha256sum "$WORK/out/$SOUNDFONT_FILE" | cut -d' ' -f1)"

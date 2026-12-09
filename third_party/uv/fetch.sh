@@ -54,7 +54,7 @@ have="$(sha256sum "$WORK/$ASSET" | cut -d' ' -f1)"
 [[ "$have" == "$SHA" ]] || { echo "fetch.sh: sha256 $have does not match the pin $SHA" >&2; exit 1; }
 mkdir -p "$WORK/unpacked" "$WORK/out"
 if [[ "$PLATFORM" == linux ]]; then
-  tar -xzf "$WORK/$ASSET" -C "$WORK/unpacked"
+  tar -xz -C "$WORK/unpacked" <"$WORK/$ASSET"  # stdin: GNU tar reads "D:/..." (Windows) as a remote host
   # The tarball holds one folder (uv-<target>/) with uv and uvx.
   install -m 0755 "$WORK"/unpacked/*/uv "$WORK"/unpacked/*/uvx "$WORK/out/"
 else
