@@ -56,9 +56,11 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
-/// Our user id (std has no `getuid`; `/proc/self` belongs to us).
+/// Our effective user id: the owner of the files we create. (Not the owner of `/proc/self`: that is root when
+/// the process is not dumpable, as under GitHub's runner.)
 fn uid() -> u32 {
-    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0)
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 /// Makes sure `dir` is a private directory of ours: created `0700` if missing; it must be a real directory (no

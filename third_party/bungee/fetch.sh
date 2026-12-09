@@ -90,7 +90,7 @@ if [[ -z "$FROM" ]]; then  # the tag must point at the pinned commit (protects a
 fi
 tagged="$(git -C "$BREPO" rev-parse "$BUNGEE_TAG^{commit}")"
 [[ "$tagged" == "$BUNGEE_COMMIT" ]] || { echo "fetch.sh: tag $BUNGEE_TAG is $tagged, pin says $BUNGEE_COMMIT" >&2; exit 1; }
-git -C "$BREPO" archive --format=tar "$BUNGEE_COMMIT" | tar -x -C "$STAGE"
+git -C "$BREPO" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$BUNGEE_COMMIT" | tar -x -C "$STAGE"
 
 for spec in "eigen $EIGEN_URL $EIGEN_COMMIT" "pffft $PFFFT_URL $PFFFT_COMMIT" "cxxopts $CXXOPTS_URL $CXXOPTS_COMMIT"; do
   read -r name url commit <<<"$spec"
@@ -99,7 +99,7 @@ for spec in "eigen $EIGEN_URL $EIGEN_COMMIT" "pffft $PFFFT_URL $PFFFT_COMMIT" "c
   [[ "$link" == "$commit" ]] || { echo "fetch.sh: Bungee pins $name at '$link', pin.env says $commit" >&2; exit 1; }
   srepo="$(repo_for "$name" "$url" "$commit")"
   mkdir -p "$STAGE/submodules/$name"
-  git -C "$srepo" archive --format=tar "$commit" | tar -x -C "$STAGE/submodules/$name"
+  git -C "$srepo" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$commit" | tar -x -C "$STAGE/submodules/$name"
 done
 
 HASH="$(tree_hash "$STAGE")"
