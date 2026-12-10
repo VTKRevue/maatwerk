@@ -1686,3 +1686,19 @@ fn every_window_has_its_close_in_the_top_right_corner() {
         "× on the header line"
     );
 }
+
+/// F3 (0.4.2): copy/paste goes through the system clipboard (other apps), not only inside Maatwerk. eframe is
+/// built without its default features, and without `clipboard` egui-winit keeps a clipboard of its own (what the
+/// user had up to 0.4.2). Checked by hand under X11 (Xvnc); Wayland (smithay-clipboard) and Windows by the band.
+#[test]
+fn eframe_is_built_with_the_system_clipboard() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    let doc: toml_edit::DocumentMut = std::fs::read_to_string(path).unwrap().parse().unwrap();
+    let features = doc["workspace"]["dependencies"]["eframe"]["features"]
+        .as_array()
+        .expect("eframe's feature list");
+    assert!(
+        features.iter().any(|f| f.as_str() == Some("clipboard")),
+        "{features}"
+    );
+}

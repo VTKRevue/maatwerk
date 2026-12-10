@@ -2244,3 +2244,71 @@ fn the_grid_edit_base_keeps_anchors_and_the_score_map_from_drifting() {
     );
     assert!(s.close_grid_edit().is_none());
 }
+
+/// 0.4.2 F2 (review 0.4.2b): a Ctrl drag puts time in; sections, markers and loops (also the active one) at or after
+/// the dragged beat move along before the re-snap, so none ends up off the grid. One undo step; later edits in the
+/// bar start from the moved anchors.
+#[test]
+fn a_ctrl_drag_moves_the_anchors_after_it_along() {
+    let mut s = simple_state();
+    let mut h = History::new();
+    for (at, name) in [(1.5, "Verse"), (9.5, "Chorus"), (13.5, "Solo")] {
+        add_section(&mut h, &mut s, at, name);
+    }
+    let marker = MarkerCmd::Add {
+        at: T(10.0),
+        text: "beat".into(),
+    };
+    exec(&mut h, &mut s, marker);
+    let set = |a: f64, b: f64| LoopCmd::Set {
+        start: T(a),
+        end: T(b),
+    };
+    exec(&mut h, &mut s, set(11.5, 13.5));
+    exec(&mut h, &mut s, LoopCmd::Save { name: None });
+    exec(&mut h, &mut s, set(9.5, 11.5));
+    s.view.grid_edit_open = true;
+    s.open_grid_edit();
+    let before = s.structural_snapshot();
+    let n = h.undo_len();
+    // The bar line at 7,5 s 0,7 s later with Ctrl (more than half a beat: a plain re-snap would lose them).
+    let mut d = GridDerive::infer(s.grid().unwrap());
+    d.drag(7.5, 8.2, true).unwrap();
+    let shift = GridCmd::Shift {
+        derive: Box::new(d.clone()),
+        from: T(7.5),
+        by: 0.7,
+    };
+    exec(&mut h, &mut s, shift);
+    assert_eq!(h.undo_len(), n + 1);
+    let check = |s: &ProjectState| {
+        let at: Vec<f64> = s.project.sections.iter().map(|x| x.at.0).collect();
+        for (a, b) in at.iter().zip([1.5, 10.2, 14.2]) {
+            assert_abs_diff_eq!(*a, b, epsilon = 1e-9);
+        }
+        assert!(s.project.sections.iter().all(|x| !x.off_grid));
+        assert_abs_diff_eq!(s.project.markers[0].at.0, 10.7, epsilon = 1e-9);
+        let l = &s.project.loops[0];
+        assert_abs_diff_eq!(l.start.0, 12.2, epsilon = 1e-9);
+        assert_abs_diff_eq!(l.end.0, 14.2, epsilon = 1e-9);
+        let a = s.active_loop.as_ref().unwrap();
+        assert_abs_diff_eq!(a.start.0, 10.2, epsilon = 1e-9);
+        assert_abs_diff_eq!(a.end.0, 12.2, epsilon = 1e-9);
+        assert!(!a.off_grid && !l.off_grid && !s.project.markers[0].off_grid);
+    };
+    check(&s);
+    // A plain drag before it afterwards (the bar re-snaps from its base): the anchors stay moved.
+    let mut d2 = d.clone();
+    d2.drag(3.0, 3.1, false).unwrap();
+    exec(&mut h, &mut s, GridCmd::Derive(Box::new(d2)));
+    check(&s);
+    // Undo both: everything as before (also the bar's base); redo.
+    h.undo(&mut s);
+    check(&s);
+    assert_eq!(h.undo(&mut s), Some("Rooster bewerken"));
+    assert_eq!(s.structural_snapshot(), before);
+    h.redo(&mut s);
+    check(&s);
+    // The bar says once that they moved along.
+    assert!(s.close_grid_edit().unwrap().anchors_moved);
+}

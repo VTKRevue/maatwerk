@@ -337,10 +337,14 @@ fn the_tempo_model_reaches_the_edit_mode_and_the_report() {
     std::fs::write(e.dir.join("tempo.json"), marked.to_json()).unwrap();
     let beats = c.state.grid().unwrap().beats.clone();
     assert_eq!(beats[9], 5.0);
-    assert!(c.move_detected_beat(9, 5.02));
+    assert!(c.drag_beat(5.0, 5.02, false));
     assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+    // A Ctrl drag before the band (time put in at 1,0 s) keeps it: its gaps stay (review 0.4.2b); undo.
+    assert!(c.drag_beat(1.0, 1.3, true));
+    assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)], "Ctrl before it");
+    c.undo();
     // R3: a beat moved inside the band hides it; undo brings it back.
-    assert!(c.move_detected_beat(4, 2.52));
+    assert!(c.drag_beat(beats[4], 2.52, false));
     assert!(
         c.tempo_disagreements().is_empty(),
         "the user edited the grid there"
@@ -1225,7 +1229,8 @@ fn the_undo_toasts_name_the_users_undo_key() {
 fn the_bands_follow_a_new_analysis_of_the_open_song() {
     let d = temp_dir("ana");
     let (mut c, _probe, root) = analysed(d.path());
-    assert!(c.move_detected_beat(9, 5.02));
+    let at = c.state.grid().unwrap().beats[9];
+    assert!(c.drag_beat(at, 5.02, false));
     assert!(c.tempo_disagreements().is_empty());
     let e = CacheEntry::load(&root, &key(&c)).unwrap().unwrap();
     let marked = crate::analysis::tempo::TempoFit {
@@ -1240,4 +1245,34 @@ fn the_bands_follow_a_new_analysis_of_the_open_song() {
         outcome: JobOutcome::Done("sporen".into()),
     });
     assert_eq!(c.tempo_disagreements(), vec![(2.0, 3.0)]);
+}
+
+#[test]
+fn a_ctrl_drag_keeps_the_later_bands_and_a_drag_in_a_band_drops_only_that_one() {
+    use mw_core::grid::GridDerive;
+    use mw_core::{Grid, TimeSig};
+    let v: Vec<f64> = (0..400)
+        .map(|i| 0.5 + 0.48 * f64::from(i) + 0.005 * f64::from(i).sin())
+        .collect();
+    let a = Grid::uniform(v, 4, TimeSig::FOUR_FOUR, 0, GridSource::Manual).unwrap();
+    let bands = vec![(20.0, 22.0), (60.0, 63.0), (120.0, 121.5)];
+    let d0 = GridDerive::infer(&a);
+    let h = d0.handles();
+    let near = |t: f64| h[h.partition_point(|&x| x < t)];
+    let kept =
+        |d: &GridDerive| super::super::grid_edit::untouched_bands(&bands, Some(&a), &d.grid().unwrap());
+    // Ctrl at 40 s, later or earlier: every band stays (the music after it moved, the gaps in the bands did not).
+    for dt in [0.3, -0.2] {
+        let mut d = d0.clone();
+        d.drag(near(40.0), near(40.0) + dt, true).unwrap();
+        assert_eq!(kept(&d), bands, "{dt}");
+    }
+    // A plain drag inside the band at 60–63 s drops that band alone.
+    let mut d = d0.clone();
+    d.drag(near(61.0), near(61.0) + 0.1, false).unwrap();
+    assert_eq!(kept(&d), vec![(20.0, 22.0), (120.0, 121.5)]);
+    // A Ctrl drag inside it too, the later bands stay.
+    let mut d = d0.clone();
+    d.drag(near(61.0), near(61.0) + 0.4, true).unwrap();
+    assert_eq!(kept(&d), vec![(20.0, 22.0), (120.0, 121.5)]);
 }

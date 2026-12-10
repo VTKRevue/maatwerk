@@ -297,6 +297,53 @@ fn make_and_unpack_round_trip_opens_from_the_song_folders() {
     assert_eq!((dir, existing), (parent.join("Revue 2027"), Some(show_file)));
 }
 
+/// 0.4.2 A: the beat tracker's confidence goes along with the song's analysis; a song without one (an older
+/// analysis, a stems folder) comes out without one and opens as before.
+#[test]
+fn the_beat_curve_travels_with_the_analysis() {
+    use crate::analysis::beat_curve::{self, BeatCurve};
+    let f = fixture();
+    let key =
+        sha256_file(&crate::project_io::audio_path(&f.a, &crate::project_io::load(&f.a).unwrap()).unwrap())
+            .unwrap();
+    let mut curve = BeatCurve {
+        fps: 50.0,
+        beat: vec![0, 30, 255, 12, 0],
+        offset: 0.0,
+    };
+    let mut e = CacheEntry::load(&f.root, &key).unwrap().unwrap();
+    curve.write(&e.dir).unwrap();
+    // With the grid's offset onto the drums: it travels too.
+    e.manifest.grid.as_mut().unwrap().extra.extend([
+        beat_curve::grid_extra(),
+        (crate::analysis::GRID_OFFSET_KEY.to_owned(), (-20.0).into()),
+    ]);
+    curve.offset = -0.02;
+    e.save_manifest().unwrap();
+    let req = request(&f, &f.dir.join("p.maatwerkpakket"), false);
+    make(&req, &quiet(), &no()).unwrap();
+    let t = unpack(&req.dest, &f.dir.join("uit"), &quiet(), &no()).unwrap();
+    let s = show::load(&t).unwrap();
+    let a = Show::song_path(&t, s.song("id-a").unwrap());
+    let own = a.parent().unwrap().join(ANALYSIS);
+    let unpacked = CacheEntry::load(&own, &key).unwrap().unwrap();
+    assert_eq!(BeatCurve::load(&unpacked), Some(curve));
+    let b = Show::song_path(&t, s.song("id-b").unwrap());
+    let pb = crate::project_io::load(&b).unwrap();
+    let bkey = pb.analysis.as_ref().unwrap().cache_key.clone().unwrap();
+    let eb = CacheEntry::load(&b.parent().unwrap().join(ANALYSIS), &bkey)
+        .unwrap()
+        .unwrap();
+    assert_eq!(BeatCurve::load(&eb), None);
+    assert_eq!(
+        session::open_in(&b, &f.dir.join("leeg"), &quiet())
+            .unwrap()
+            .tracks
+            .len(),
+        2
+    );
+}
+
 #[test]
 fn without_scores_the_score_stays_home() {
     let f = fixture();

@@ -29,6 +29,9 @@ pub const METER: Color32 = Color32::from_rgb(0x5a, 0xd1, 0x9a);
 pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x8a);
 pub const ERROR_BG: Color32 = Color32::from_rgb(0x3a, 0x1c, 0x20);
 
+/// The Drums track's colour ([`track_color`]; also its hits in the grid edit mode).
+pub const DRUMS: Color32 = Color32::from_rgb(0x7c, 0xc4, 0xf2);
+
 /// Loop fill over the lanes.
 pub fn loop_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(0xf5, 0xa5, 0x24, 26)
@@ -50,7 +53,7 @@ pub fn track_color(tracks: &[mw_core::Track], t: &mw_core::Track) -> Color32 {
     ];
     match t.role {
         R::Vocals => Color32::from_rgb(0xf2, 0x8f, 0xad),
-        R::Drums => Color32::from_rgb(0x7c, 0xc4, 0xf2),
+        R::Drums => DRUMS,
         R::Bass => Color32::from_rgb(0x9a, 0xd9, 0x7a),
         R::Other => Color32::from_rgb(0xc3, 0xa6, 0xf0),
         R::Original => TEXT2,

@@ -6,9 +6,10 @@
 //! fixed row lists the bars of another length, each with "weghalen". "Meer…" shows the rest: beats per bar and
 //! meter, the pickup, bar lines, stukken, tapping, local edits and "Terug naar de analyse". The controls work on
 //! the stuk under the playhead of the grid's derivation (a plain grid gets the one that gives it back exactly, at
-//! the first change). While the bar is open the ruler shows every detected beat as a faint tick in its lower strip:
-//! drag one anywhere in the ruler, also on a bar line; it lands where it is released, snapping to an onset only
-//! within a few pixels (Alt = free), and the grid it gives is drawn during the drag (R3). Right-click for the menu.
+//! the first change). While the bar is open the ruler shows every detected beat as a faint tick in its lower strip,
+//! the beats a drag can move orange (0.4.2 F1): drag one anywhere in the ruler, also on a bar line; it lands where
+//! it is released, snapping to an onset only within a few pixels (Alt = free; Ctrl = every later beat moves along,
+//! F2), and the grid it gives is drawn during the drag (R3). Right-click for the menu.
 //! A song without a grid gets a bar to tap along the whole song.
 
 use egui::{Color32, Id, Rect, Response, RichText, Ui, vec2};
@@ -20,8 +21,9 @@ use mw_core::{Action, Grid, RecBar, SourceTime, TimeSig};
 
 use super::app::MaatwerkApp;
 use super::controller::{BeatDrop, ShortBarFix, set_beats_per_bar};
-use super::timeline::Docked;
+use super::timeline::{Docked, Geom};
 use super::{console, theme};
+use crate::analysis::beat_curve::BeatCurve;
 
 /// The menu item and the Rooster window's button.
 pub const OPEN: &str = "Rooster bewerken…";
@@ -48,6 +50,19 @@ pub const RAMP_TITLE: &str = "Vertraging/versnelling";
 pub const APPLY: &str = "Toepassen";
 pub const FEWER: &str = "− maat";
 pub const MORE_BARS: &str = "+ maat";
+/// How to drag a beat: the edit bar's third row, left of the legend ([`row_note`]); shorter where it does not fit.
+pub const DRAG_HINT: [&str; 3] = [
+    "sleep een oranje streepje = die tel (en de klik) verplaatsen · Ctrl + slepen = alles erna schuift mee · \
+     Alt = niet vastklikken",
+    "oranje streepje slepen = die tel verplaatsen · Ctrl = alles erna schuift mee · Alt = vrij",
+    "oranje slepen = tel · Ctrl = alles erna mee",
+];
+
+/// `+0,50 s` / `−0,12 s`: the time a Ctrl drag inserts or removes (shown next to its drop line).
+pub fn shift_label(dt: f64) -> String {
+    let sign = if dt < 0.0 { "−" } else { "+" };
+    format!("{sign}{} s", theme::comma(dt.abs(), 2))
+}
 /// "Terug naar de analyse" (asks first).
 pub const BACK: &str = "Terug naar de analyse…";
 /// Height of the bar with the main rows only, and with "Meer…".
@@ -109,10 +124,19 @@ pub struct GridEditView {
     pub menu_focus: bool,
     /// The detected beats drawn as faint ticks this frame (only while the bar is open).
     pub detected: Option<Vec<f64>>,
+    /// The beats a drag in the ruler can move (only while the bar is open; 0.4.2 F1), drawn as the orange ticks.
+    pub handles: Vec<f64>,
     /// Where the beat tracker left the tempo model, marked on the ruler (only while the bar is open).
     pub disagreements: Vec<(f64, f64)>,
-    /// While a detected beat is dragged: where it lands and the grid it gives (drawn instead of the grid).
+    /// The drum stem's kick and snare hits, dots under the detected beats (only while the bar is open; 0.4.2 B).
+    pub drums: Option<std::sync::Arc<crate::analysis::onsets::DrumCues>>,
+    /// The beat tracker's confidence, a faint curve under the detected beats (only while the bar is open; 0.4.2 A).
+    pub curve: Option<std::sync::Arc<BeatCurve>>,
+    /// While a beat is dragged: where it lands and the grid it gives (drawn instead of the grid), with that grid's
+    /// handles and whether Ctrl was down (the rest moves along, 0.4.2 F2).
     pub drop: Option<(BeatDrop, Option<Grid>)>,
+    pub drop_handles: Vec<f64>,
+    pub drop_rest: bool,
     /// "Meer…" open.
     pub more: bool,
     /// "Terug naar de analyse" asks first.
@@ -362,7 +386,12 @@ fn body(app: &mut MaatwerkApp, ui: &mut Ui) {
     let r = base.region_at(at.0);
     header(app, ui, Some((summary(&g, base, at), stuk_list(&g, base))));
     main_row(app, ui, &g, base, r);
-    irregular(app, ui, &g, &cache.irregular);
+    let curve = match (&cache.curve, cache.curve_missing) {
+        (Some(_), _) => CurveState::Drawn,
+        (None, true) => CurveState::Missing,
+        (None, false) => CurveState::None,
+    };
+    irregular(app, ui, &g, &cache.irregular, curve);
     if app.grid_edit.more {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -524,7 +553,8 @@ fn extend_buttons(ui: &mut Ui, kind: Option<&str>, forward: bool) -> Option<Exte
 
 /// The bars of another length than their stuk's (also on a derived grid), each a jump link with "weghalen": always
 /// one visible row.
-fn irregular(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, bars: &[RecBar]) {
+/// At its right end [`row_note`].
+fn irregular(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, bars: &[RecBar], curve: CurveState) {
     let groups = irregular_groups(g, bars);
     let map = g.bar_map();
     let mut remove: Option<RecBar> = None;
@@ -537,6 +567,7 @@ fn irregular(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, bars: &[RecBar]) {
         ui.spacing_mut().item_spacing.x = 4.0;
         if groups.is_empty() {
             ui.label(small("Geen afwijkende maten."));
+            row_note(app, ui, curve);
             return;
         }
         let total: usize = groups.iter().map(|(_, v)| v.len()).sum();
@@ -567,6 +598,7 @@ fn irregular(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, bars: &[RecBar]) {
             .small_button("Alle maten gelijk")
             .on_hover_text("Alle maten van elk stuk even lang vanaf zijn tel 1 (luister eerst of de afwijkende maten echt zijn)")
             .clicked();
+        row_note(app, ui, curve);
     });
     if let Some(j) = app.grid_edit.choose {
         short_choices(app, ui, g, j);
@@ -582,6 +614,132 @@ fn irregular(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, bars: &[RecBar]) {
         remove_short(app, b);
     }
 }
+
+/// Whether the song's analysis has the beat tracker's confidence (0.4.2 A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveState {
+    /// It has (drawn under the ticks).
+    Drawn,
+    /// Analysed before it existed.
+    Missing,
+    /// No analysis grid.
+    None,
+}
+
+/// The right end of the bar's second row (0.4.2): [`CURVE_HINT`] when it applies
+/// ([`crate::ui::controller::Controller::curve_hint_applies`]), else the dim legend of what the strip under the
+/// ticks shows ([`legend_text`]), if it fits.
+fn row_note(app: &mut MaatwerkApp, ui: &mut Ui, curve: CurveState) {
+    let link = curve == CurveState::Missing && app.ctrl.curve_hint_applies();
+    let (dots, drawn) = (app.grid_edit.drums.is_some(), curve == CurveState::Drawn);
+    let legends = if link {
+        [CURVE_HINT.to_owned(), CURVE_HINT.to_owned()]
+    } else {
+        [legend_text(dots, drawn, false), legend_text(dots, drawn, true)]
+    };
+    let width = |s: &str| {
+        (ui.painter())
+            .layout_no_wrap(s.to_owned(), theme::prop(11.0), theme::TEXT_DIM)
+            .size()
+            .x
+    };
+    let Some((hint, legend)) = row_note_pick(ui.available_width() - 8.0, &legends, width) else {
+        return;
+    };
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if link && !legend.is_empty() {
+                curve_hint(app, ui);
+            } else if !legend.is_empty() {
+                ui.label(RichText::new(legend).size(11.0).color(theme::TEXT_DIM));
+            }
+            if !hint.is_empty() {
+                ui.add_space(ROW_NOTE_GAP);
+                ui.label(RichText::new(hint).size(11.0).color(theme::TEXT2));
+            }
+        },
+    );
+}
+
+/// Room between the drag hint and the legend in the third row.
+const ROW_NOTE_GAP: f32 = 16.0;
+
+/// What of the drag hint ([`DRAG_HINT`], longest first) and the legend (`legends`: long, short) fits in `w` pixels
+/// (`width` of a text): the hint first, the legend shortened before the hint is; `None` when nothing fits.
+pub fn row_note_pick(
+    w: f32,
+    legends: &[String; 2],
+    width: impl Fn(&str) -> f32,
+) -> Option<(&'static str, String)> {
+    let ([l0, l1], none) = (legends, &String::new());
+    let [h0, h1, h2] = DRAG_HINT;
+    let order = [
+        (h0, l0),
+        (h0, l1),
+        (h1, l0),
+        (h1, l1),
+        (h2, l1),
+        (h0, none),
+        (h1, none),
+        (h2, none),
+        ("", l1),
+    ];
+    order.into_iter().find_map(|(h, l)| {
+        let gap = if h.is_empty() || l.is_empty() {
+            0.0
+        } else {
+            ROW_NOTE_GAP
+        };
+        let need = width(h) + width(l) + gap;
+        (!(h.is_empty() && l.is_empty()) && need <= w).then(|| (h, l.clone()))
+    })
+}
+
+/// The legend of the strip under the ticks: only the parts that are shown (the drum hits, the curve); `short`
+/// for a narrow window. Empty when neither is.
+pub fn legend_text(dots: bool, curve: bool, short: bool) -> String {
+    let parts = [
+        (
+            dots,
+            [
+                "stipjes = kick (laag) / snare of tom (hoog) uit het drumspoor",
+                "stipjes = drumslagen",
+            ],
+        ),
+        (curve, ["groen = hoe zeker de tellen zijn", "groen = zekerheid"]),
+    ];
+    (parts.iter())
+        .filter(|(shown, _)| *shown)
+        .map(|(_, t)| t[usize::from(short)])
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// "Zekerheid van de tellen: Rooster opnieuw bepalen…" at the right of the row (0.4.2 A, [`row_note`]): an
+/// analysis made before the curve existed; a click asks, as the ☰ row does.
+fn curve_hint(app: &mut MaatwerkApp, ui: &mut Ui) {
+    use super::controller::Redo;
+    let undo = app
+        .ctrl
+        .undo_key
+        .clone()
+        .unwrap_or_else(|| "Ongedaan maken".into());
+    let link = ui.link(RichText::new(CURVE_HINT).size(11.0).color(theme::TEXT_DIM));
+    if link
+        .on_hover_text(format!(
+            "Deze analyse toont nog niet hoe zeker elke gevonden tel is. Bepaal het rooster opnieuw om dat \
+             onder de tellen te zien (je aanpassingen aan het rooster worden vervangen; {undo} zet ze terug)."
+        ))
+        .clicked()
+    {
+        app.ctrl.ask_redo(Redo::Grid);
+    }
+}
+
+/// The edit bar's hint for an analysis without the beat tracker's confidence (0.4.2 A).
+pub const CURVE_HINT: &str = "Zekerheid van de tellen: Rooster opnieuw bepalen…";
 
 /// "Korte maat weghalen": the merge when a neighbour makes a full bar, else the two explicit choices.
 fn remove_short(app: &mut MaatwerkApp, j: RecBar) {
@@ -807,7 +965,7 @@ fn more(app: &mut MaatwerkApp, ui: &mut Ui, g: &Grid, base: &GridDerive, r: usiz
             }
         }
         ui.label(
-            RichText::new("Liniaal: sleep een gevonden tel (Alt = vrij) · rechtsklik = menu")
+            RichText::new("Liniaal: rechtsklik = menu")
                 .size(11.0)
                 .color(theme::TEXT_DIM),
         );
@@ -1234,12 +1392,87 @@ pub fn ramp_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
 pub const DISAGREE_BG: Color32 = Color32::from_rgba_premultiplied(0x18, 0x12, 0x06, 0x18);
 /// Its label.
 pub const DISAGREE_LABEL: &str = "tellen wijken af";
-/// Faint colour of the detected beats' ticks.
-pub const DETECTED_TICK: Color32 = Color32::from_rgba_premultiplied(0x6b, 0x52, 0x20, 0xb0);
-/// The grid's own beats on top of them while editing.
+/// The beats a drag can move (0.4.2 F1): an orange foot this high (2 px, [`theme::ACCENT`]) under their white tick.
+pub const HANDLE_FOOT_H: f32 = 8.0;
+/// The grid's own beats while editing.
 pub const GRID_TICK: Color32 = Color32::from_rgb(0xd8, 0xdc, 0xe0);
 /// Height of the ruler's lower strip where the detected beats are drawn.
 pub const TICK_STRIP_H: f32 = 22.0;
+/// The drum stem's kick and snare hits in that strip (0.4.2 B), in the Drums track's colour ([`theme::DRUMS`]):
+/// height above the ruler's bottom (a kick a filled dot low, a snare or tom a ring higher up).
+pub const KICK_DOT_Y: f32 = 4.0;
+pub const SNARE_DOT_Y: f32 = 10.0;
+pub const DOT_R: f32 = 2.0;
+/// The beat tracker's confidence (0.4.2 A): a faint green filled curve up from the ruler's bottom, at most this
+/// high (calm: its peaks must not read as markers next to the ticks; review 0.4.2b).
+pub const CURVE_FILL: Color32 = Color32::from_rgba_premultiplied(0x14, 0x2a, 0x21, 0x3c);
+pub const CURVE_H: f32 = 14.0;
+
+/// The curve's outline over the visible ruler `g.ruler` (`a..b` seconds): one point per frame zoomed in, else per
+/// 2 px column the column's highest frame (a beat's peak never falls between columns). `(x, 0–1)`.
+pub fn curve_points(curve: &BeatCurve, g: &Geom, (a, b): (f64, f64)) -> Vec<(f32, f32)> {
+    let px_per_frame = g.px_per_s / curve.fps;
+    if px_per_frame >= 2.0 {
+        let (a, b) = (a - curve.offset, b - curve.offset);
+        let k0 = ((a * curve.fps).floor().max(0.0)) as usize;
+        let k1 = (((b * curve.fps).ceil() + 1.0).max(0.0) as usize).min(curve.beat.len());
+        (k0..k1)
+            .map(|k| (g.x(curve.time(k)), f32::from(curve.beat[k]) / 255.0))
+            .collect()
+    } else {
+        let (x0, x1) = (g.x(a).max(g.ruler.left()), g.x(b).min(g.ruler.right()));
+        let n = ((x1 - x0) / 2.0).ceil().max(0.0) as usize;
+        (0..=n)
+            .map(|i| {
+                let x = x0 + 2.0 * i as f32;
+                (x, curve.max_in(g.t(x - 1.0), g.t(x + 1.0)) / 255.0)
+            })
+            .collect()
+    }
+}
+
+/// [`curve_points`] filled down to `bottom`.
+pub fn curve_mesh(points: &[(f32, f32)], bottom: f32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for (i, &(x, v)) in points.iter().enumerate() {
+        mesh.colored_vertex(egui::pos2(x, bottom - CURVE_H * v), CURVE_FILL);
+        mesh.colored_vertex(egui::pos2(x, bottom), CURVE_FILL);
+        if i > 0 {
+            let k = 2 * i as u32;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    mesh
+}
+
+/// The dots of the drum hits in `a..b` seconds (`x` = screen x of a time, `bottom` = the ruler's bottom), kick and
+/// snare (`true` = a kick). Only where the detected beats are at least `min_beat_px` apart on screen (`beat_px`):
+/// zoomed out they would merge, and the ticks cannot be grabbed there anyway (0.4.2 B).
+pub fn drum_dots(
+    hits: &crate::analysis::onsets::DrumCues,
+    (a, b): (f64, f64),
+    x: impl Fn(f64) -> f32,
+    bottom: f32,
+    beat_px: f64,
+    min_beat_px: f64,
+) -> Vec<(egui::Pos2, bool)> {
+    if beat_px < min_beat_px {
+        return Vec::new();
+    }
+    [(&hits.kick, true), (&hits.snare, false)]
+        .into_iter()
+        .flat_map(|(v, kick)| {
+            let h = if kick { KICK_DOT_Y } else { SNARE_DOT_Y };
+            let from = v.partition_point(|&t| t < a);
+            v[from..]
+                .iter()
+                .take_while(|&&t| t <= b)
+                .map(|&t| (egui::pos2(x(t), bottom - h), kick))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests;

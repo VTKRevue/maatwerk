@@ -19,6 +19,7 @@ pub mod console;
 pub mod controller;
 pub mod demo;
 pub mod diagnose;
+pub mod drum_hits;
 pub mod empty_score;
 pub mod engine;
 pub mod eq;

@@ -880,6 +880,47 @@ fn a_two_digit_show_number_is_typed_in_the_project_window() {
     );
 }
 
+/// F4 (0.4.2): what is typed in a row of "Project…" is kept when the user clicks straight into another text field:
+/// a field of a row lower down (before, that row took the draft over and the typed number was lost), the row's
+/// own next field, and a row higher up; for the number, the name and the artist.
+#[test]
+fn a_field_of_the_project_window_is_kept_when_another_field_is_clicked() {
+    let dir = temp_dir("show-ui");
+    let (mut t, show_path) = show_window(dir.path());
+    let d = dir.path().to_path_buf();
+    t.app_mut().ctrl.add_to_show(d.join("songs/c/c.wav"));
+    t.menu(super::menu::SHOW_WINDOW);
+    t.frames(2);
+    let song = |d: &Path, name: &str| {
+        crate::project_io::load(&d.join("songs").join(name).join(format!("{name}.maatwerk.json"))).unwrap()
+    };
+    // (field typed in, text, field clicked next), the rows in show order: b (01), a (02), c (–) at the start.
+    let steps = [
+        ("Nummer van b", "12", "Naam van a"),    // a row lower down: a 02, b 12
+        ("Nummer van a", "5", "Artiest van a"),  // its own artist field: a 05
+        ("Nummer van c", "7", "Nummer van a"),   // c, 07, between a and b
+        ("Artiest van c", "Toto", "Naam van b"), // lower down
+        ("Naam van b", "Piano Man", "Nummer van a"), // higher up
+        ("Naam van c", "Rosanna", "Nummer van Piano Man"), // lower down
+    ];
+    for (field, text, next) in steps {
+        t.h.get_by_label(field).click();
+        t.frames(2);
+        t.key(egui::Key::A, Modifiers::COMMAND);
+        t.typed(text);
+        t.frames(1);
+        t.h.get_by_label(next).click();
+        t.frames(3);
+    }
+    assert_eq!(number_of(&show_path, &d, "b"), Some(12));
+    assert_eq!(number_of(&show_path, &d, "a"), Some(5));
+    assert_eq!(number_of(&show_path, &d, "c"), Some(7));
+    assert_eq!(song(&d, "b").title.as_deref(), Some("Piano Man"));
+    assert_eq!(song(&d, "c").title.as_deref(), Some("Rosanna"));
+    assert_eq!(song(&d, "c").artist.as_deref(), Some("Toto"));
+    assert!(t.app().show_view.window);
+}
+
 /// R6: the song list shows the "partituur" status only once a song of the show has a linked score, then for all.
 #[test]
 fn the_song_list_shows_the_score_status_only_when_a_song_has_a_score() {

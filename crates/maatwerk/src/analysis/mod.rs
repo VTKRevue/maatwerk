@@ -5,13 +5,15 @@
 //! - [`legacy`]: `pipeline/` file formats (stem names, `beats.json`, `bars.json`).
 //! - [`flac`]: FLAC writing for stems.
 //! - [`bars`]: bar segmentation (port of `pipeline/scripts/bars.py`); [`onsets`]: drum cues from the drum stem;
-//!   [`tempo`]: the tempo model between the beat tracker and `bars` (evenly spaced beats for steady songs).
+//!   [`tempo`]: the tempo model between the beat tracker and `bars` (evenly spaced beats for steady songs);
+//!   [`beat_curve`]: the tracker's confidence per frame (`beat_curve.json`).
 //! - [`folder`]: stem folders (S3): listing, role guessing, cache key, summed `canonical.flac`.
 //! - [`worker`]: worker protocol v1 client (§6.3); [`providers`]: `providers.toml` (§6.2);
 //!   [`setup`]: data folder and Python environment (§6.5); [`orchestrator`]: the jobs (§6.1).
 //! - [`semitones`]: pitch content per semitone of a selection of one track (K2, the spectrum above the piano).
 
 pub mod bars;
+pub mod beat_curve;
 pub mod cache;
 pub mod flac;
 pub mod folder;
@@ -63,6 +65,20 @@ pub fn grid_of_entry(entry: &CacheEntry) -> anyhow::Result<Option<Grid>> {
     let beats = g.beats.as_deref().map(|p| entry.file(p)).transpose()?;
     let bars = g.bars.as_deref().map(|p| entry.file(p)).transpose()?;
     Ok(legacy::grid_from_files(beats.as_deref(), bars.as_deref(), &g.version)?.map(|(grid, _)| grid))
+}
+
+/// Key in the manifest's `grid` entry: how far the refined grid's beats were moved onto the drum attacks (ms,
+/// negative = earlier; [`onsets::beat_offset`], 0.4.2). `bars.json` has the moved beats; `beats.json`,
+/// `tempo.json` and `beat_curve.json` stay as the tracker made them and are moved by it when loaded.
+pub const GRID_OFFSET_KEY: &str = "offset_ms";
+
+/// The offset of `entry`'s grid ([`GRID_OFFSET_KEY`]) in seconds; 0 without one (entries before 0.4.2).
+pub fn grid_offset_s(entry: &CacheEntry) -> f64 {
+    (entry.manifest.grid.as_ref())
+        .and_then(|g| g.extra.get(GRID_OFFSET_KEY))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|ms| ms.is_finite() && ms.abs() <= 1000.0 * onsets::OFFSET_MAX_S)
+        .map_or(0.0, |ms| ms / 1000.0)
 }
 
 /// The beats the bar segmentation of `entry`'s grid dropped (`bars.json` `removed_beats`); empty when unknown.

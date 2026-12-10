@@ -387,3 +387,79 @@ fn a_declined_analysis_grid_comes_back_from_the_rooster_window() {
     t.app_mut().ctrl.undo();
     assert!(t.app().ctrl.state.grid().is_none());
 }
+
+/// 0.4.2 A: an analysis without the beat tracker's confidence (an older worker) gets one hint in the edit bar; a
+/// click asks to determine the grid again, and the new analysis brings the curve (drawn under the ticks).
+#[test]
+fn an_analysis_without_the_curve_says_how_to_get_it() {
+    use super::grid_edit::CURVE_HINT;
+    let (mut t, d) = song(true, false);
+    frames_until(&mut t, "analysed", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
+    });
+    assert!(
+        t.h.query_by_label(CURVE_HINT).is_none(),
+        "not without the edit bar"
+    );
+    t.app_mut().ctrl.state.view.grid_edit_open = true;
+    t.frames(3);
+    assert!(t.app().grid_edit.curve.is_none());
+    t.h.get_by_label(CURVE_HINT).click();
+    t.frames(2);
+    t.h.get_by_label_contains("ook als je het bewerkt hebt");
+    // The new worker sends the curve.
+    script(
+        &d.path().join("beats.sh"),
+        r#"read req
+ID=$(printf '%s' "$req" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+echo '{"v":1,"id":"'"$ID"'","result":{"beats":[0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4.5,5.0,5.5,6.0],"downbeats":[0.5,2.5,4.5],"beat_curve":{"fps":50,"beat":[0,40,255,30]}}}'"#,
+    );
+    t.press(super::menu::REDO_GRID_START);
+    frames_until(&mut t, "the curve", |t| t.app().grid_edit.curve.is_some());
+    assert_eq!(t.app().grid_edit.curve.as_ref().unwrap().beat, [0, 40, 255, 30]);
+    t.frames(2);
+    assert!(t.h.query_by_label(CURVE_HINT).is_none(), "the hint went");
+    t.app_mut().ctrl.state.view.grid_edit_open = false;
+    t.frames(2);
+    assert!(t.app().grid_edit.curve.is_none(), "drawn only in the edit mode");
+}
+
+/// The hint never offers to replace the user's own grid edits, nor the grid of a song from a package (the
+/// sender's): only the analysis grid as it came, of one's own song.
+#[test]
+fn the_curve_hint_only_for_an_unedited_analysis_grid_of_ones_own() {
+    use super::grid_edit::CURVE_HINT;
+    let (mut t, _d) = song(true, false);
+    frames_until(&mut t, "analysed", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
+    });
+    t.app_mut().ctrl.state.view.grid_edit_open = true;
+    t.frames(3);
+    t.h.get_by_label(CURVE_HINT);
+    // Edited: no hint (undo brings the analysis grid, and the hint, back).
+    let mut edited = t.app().ctrl.state.grid().cloned().unwrap();
+    edited.source = mw_core::GridSource::Edited;
+    assert!(
+        t.app_mut()
+            .ctrl
+            .execute_or_toast(mw_core::GridCmd::ReplaceGrid { grid: Some(edited) })
+    );
+    t.frames(3);
+    assert!(
+        t.h.query_by_label(CURVE_HINT).is_none(),
+        "not over an edited grid"
+    );
+    t.app_mut().ctrl.undo();
+    t.frames(3);
+    t.h.get_by_label(CURVE_HINT);
+    // From a package: no hint.
+    t.app_mut().ctrl.state.project.analysis.as_mut().unwrap().folder = Some("analyse".into());
+    t.frames(3);
+    assert!(!t.app().ctrl.curve_hint_applies());
+    assert!(
+        t.h.query_by_label(CURVE_HINT).is_none(),
+        "not in a song from a package"
+    );
+}

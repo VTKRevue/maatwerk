@@ -248,6 +248,8 @@ pub struct Controller {
     pub lane_levels: Vec<(TrackId, Vec<f32>)>,
     /// The K2 spectrum above the piano: its thread keeps a mono copy of every loaded track.
     pub selection_spectrum: super::selection_spectrum::SelectionSpectrum,
+    /// Kick and snare hits of the drum stem for the grid edit mode (0.4.2 B), computed on their own thread.
+    pub drum_hits: super::drum_hits::DrumHits,
     saved: Option<Project>,
     prev_project: Option<Project>,
     dirty_since: Option<f64>,
@@ -417,6 +419,7 @@ impl Controller {
             loaded_tracks: Vec::new(),
             lane_levels: Vec::new(),
             selection_spectrum: Default::default(),
+            drum_hits: Default::default(),
             saved: None,
             prev_project: None,
             dirty_since: None,
@@ -1422,6 +1425,7 @@ impl Controller {
             .zip(envelopes.iter().map(|e| timeline::lane_levels(e)))
             .collect();
         self.selection_spectrum.set_tracks(&tracks);
+        self.drum_hits.set_tracks(&tracks);
         self.engine.send(EngineCommand::Pause);
         self.engine.send(EngineCommand::SetTracks(tracks));
         self.sent = Sent::default();

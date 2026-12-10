@@ -6,7 +6,7 @@ members = ["crates/mw-core", "crates/mw-stretch", "crates/mw-audio", "crates/maa
 exclude = ["fase0", "fase0b"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-2.0-or-later"
@@ -52,7 +52,7 @@ rustfft = "6.4.1"
 rustysynth = "1.3.8"
 midly = { version = "0.5.3", default-features = false, features = ["std"] }
 # UI
-eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "wayland", "x11", "glow", "wgpu", "accesskit"] }
+eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "wayland", "x11", "glow", "wgpu", "accesskit", "clipboard"] }
 egui = "0.38.0"
 egui_kittest = "0.38.0"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }

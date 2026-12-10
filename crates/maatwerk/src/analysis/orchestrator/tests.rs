@@ -517,6 +517,119 @@ fn the_refined_grid_has_the_tempo_models_beats() {
     assert_eq!(fit.disagreements, vec![(3.625, 4.125)]);
 }
 
+/// An entry whose tracker beats (`n` at 120 BPM from 0.5 s, a downbeat every 4) lie `lag` s after the kicks of
+/// its drum stem (a kick on every beat, in the manifest), with the provisional grid, a tempo fit and a curve.
+fn lag_fixture(n: usize, lag: f64) -> (Fixture, Vec<f64>) {
+    let f = fixture(1.0);
+    let kicks: Vec<f64> = (0..n).map(|i| 0.5 + 0.5 * i as f64).collect();
+    let beats: Vec<f64> = kicks.iter().map(|k| k + lag).collect();
+    let downbeats: Vec<f64> = beats.iter().copied().step_by(4).collect();
+    std::fs::write(
+        f.entry.join("beats.json"),
+        json!({"beats": beats, "downbeats": downbeats}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        f.entry.join("bars.json"),
+        bars::segment(&beats, &downbeats, None).to_bars_json(),
+    )
+    .unwrap();
+    std::fs::write(
+        f.entry.join(tempo::TEMPO_FILE),
+        tempo::regularize(&beats).to_json(),
+    )
+    .unwrap();
+    let curve = BeatCurve {
+        fps: 50.0,
+        beat: vec![0, 255, 0],
+        offset: 0.0,
+    };
+    curve.write(&f.entry).unwrap();
+    // A plain kick on every beat: a 60 Hz thump.
+    let len = (kicks[n - 1] + 1.0) * 44_100.0;
+    let pcm: Vec<i32> = (0..len as usize)
+        .flat_map(|i| {
+            let t = i as f64 / 44_100.0;
+            let k = kicks.partition_point(|&k| k <= t);
+            let v = k.checked_sub(1).map_or(0.0, |k| {
+                let s = t - kicks[k];
+                (2.0 * std::f64::consts::PI * 60.0 * s).sin() * 0.8 * (-s * 25.0).exp()
+            });
+            let v = (v * 20_000.0) as i32;
+            [v, v]
+        })
+        .collect();
+    std::fs::create_dir_all(f.entry.join("stems")).unwrap();
+    flac::write(&f.entry.join("stems/drums.flac"), &pcm, 2, 16, 44_100).unwrap();
+    let mut e = load_entry(&f.entry).unwrap();
+    let mut extra = tempo::grid_extra();
+    extra.extend([beat_curve::grid_extra()]);
+    e.manifest.grid = Some(GridEntry {
+        format: "pipeline".into(),
+        provider: "pipeline-bars".into(),
+        version: "voorlopig".into(),
+        beats: Some("beats.json".into()),
+        bars: Some("bars.json".into()),
+        extra,
+    });
+    e.save_manifest().unwrap();
+    add_drum_stem(&f);
+    (f, beats)
+}
+
+/// 0.4.2: the refined grid follows the drums. Tracker beats 20 ms after the kicks: the grid's beats move 20 ms
+/// earlier, the offset is recorded, the stored tracker files stay raw and are moved when loaded.
+#[test]
+fn the_refined_grid_moves_onto_the_drum_attacks() {
+    let (f, beats) = lag_fixture(64, 0.020);
+    let tempo_before = std::fs::read(f.entry.join(tempo::TEMPO_FILE)).unwrap();
+    refine_grid(&f.entry, Job::Separate).unwrap().expect("refined");
+    let e = load_entry(&f.entry).unwrap();
+    // Whole ms; the attack of this synthetic kick is found within 1 ms.
+    let ms = e.manifest.grid.as_ref().unwrap().extra[crate::analysis::GRID_OFFSET_KEY]
+        .as_f64()
+        .unwrap();
+    assert!((-21.0..=-19.0).contains(&ms) && ms.fract() == 0.0, "{ms}");
+    let off = crate::analysis::grid_offset_s(&e);
+    assert!((off - ms / 1000.0).abs() < 1e-12);
+    let g = crate::analysis::grid_of_entry(&e).unwrap().unwrap();
+    assert_eq!(g.beats.len(), beats.len());
+    for (got, b) in g.beats.iter().zip(&beats) {
+        assert!((got - (b + off)).abs() < 1e-6, "{got} vs {b}");
+    }
+    // tempo.json and the curve stay as the tracker made them; loaded, they are moved too.
+    assert_eq!(
+        std::fs::read(f.entry.join(tempo::TEMPO_FILE)).unwrap(),
+        tempo_before
+    );
+    let fit = tempo::load(&e).unwrap();
+    assert!((fit.pieces[0].first_beat_time - (beats[0] + off)).abs() < 1e-6);
+    let c = BeatCurve::load(&e).unwrap();
+    assert_eq!(c.offset, off);
+    assert!((c.time(1) - (0.02 + off)).abs() < 1e-12);
+    let log = std::fs::read_to_string(log_path(&f.entry, Job::Separate)).unwrap();
+    assert!(
+        log.contains(&format!("tellen {ms:+.0} ms naar de drumslagen")),
+        "{log}"
+    );
+
+    // Fewer than 50 hits: no offset, the grid keeps the tracker's beats.
+    let (f, beats) = lag_fixture(40, 0.020);
+    let _ = refine_grid(&f.entry, Job::Separate).unwrap();
+    let e = load_entry(&f.entry).unwrap();
+    assert!(
+        !e.manifest
+            .grid
+            .as_ref()
+            .unwrap()
+            .extra
+            .contains_key(crate::analysis::GRID_OFFSET_KEY)
+    );
+    assert_eq!(crate::analysis::grid_offset_s(&e), 0.0);
+    let g = crate::analysis::grid_of_entry(&e).unwrap().unwrap();
+    assert!(g.beats.iter().zip(&beats).all(|(g, b)| (g - b).abs() < 1e-6));
+}
+
 #[test]
 fn stems_whose_alignment_was_rejected_do_not_refine_the_grid() {
     let f = refine_fixture(&[1, 5, 9, 13]);
@@ -792,4 +905,45 @@ fn the_queue_keeps_the_cache_under_its_cap() {
         a.entry.join(CANONICAL_FILE).is_file(),
         "the song's own entry stays"
     );
+}
+
+/// 0.4.2 A: the beats worker's `beat_curve` is stored next to `beats.json` (manifest `grid.curve`); a worker
+/// without it (an older one) leaves an entry without a curve, as entries made before.
+#[test]
+fn the_beat_curve_is_stored_when_the_worker_sends_it() {
+    let f = fixture(10.0);
+    let with_curve = BEATS_OK.replace(
+        r#""provider_version":"nep 1""#,
+        r#""beat_curve":{"fps":50,"beat":[0,12,255,40]},"provider_version":"nep 1""#,
+    );
+    let cfg = config(&f, &with_curve, &separator_body(&f.fixtures), GOOD_FILES);
+    let (out, _) = run(&f, &[Job::Beats], &cfg, &AtomicBool::new(false));
+    assert!(matches!(out[0].1, JobOutcome::Done(_)), "{out:?}");
+    let e = load_entry(&f.entry).unwrap();
+    let g = e.manifest.grid.as_ref().unwrap();
+    assert_eq!(
+        g.extra.get("curve").and_then(Value::as_str),
+        Some("beat_curve.json")
+    );
+    assert!(g.extra.contains_key("tempo"));
+    let c = BeatCurve::load(&e).expect("curve");
+    assert_eq!((c.fps, c.beat), (50.0, vec![0, 12, 255, 40]));
+    // Again with a worker that sends none: no pointer, so no stale curve.
+    let cfg = config(&f, BEATS_OK, &separator_body(&f.fixtures), GOOD_FILES);
+    let (out, _) = run(&f, &[Job::Beats], &cfg, &AtomicBool::new(false));
+    assert!(matches!(out[0].1, JobOutcome::Done(_)), "{out:?}");
+    let e = load_entry(&f.entry).unwrap();
+    assert_eq!(BeatCurve::load(&e), None);
+    assert!(!e.manifest.grid.as_ref().unwrap().extra.contains_key("curve"));
+    // A curve that cannot be written (a folder in its place): logged, the beats job still gives its grid.
+    std::fs::remove_file(f.entry.join(beat_curve::CURVE_FILE)).unwrap();
+    std::fs::create_dir(f.entry.join(beat_curve::CURVE_FILE)).unwrap();
+    let cfg = config(&f, &with_curve, &separator_body(&f.fixtures), GOOD_FILES);
+    let (out, _) = run(&f, &[Job::Beats], &cfg, &AtomicBool::new(false));
+    assert!(matches!(out[0].1, JobOutcome::Done(_)), "{out:?}");
+    let e = load_entry(&f.entry).unwrap();
+    assert!(e.manifest.grid.as_ref().unwrap().extra.contains_key("tempo"));
+    assert!(!e.manifest.grid.as_ref().unwrap().extra.contains_key("curve"));
+    let log = std::fs::read_to_string(log_path(&f.entry, Job::Beats)).unwrap();
+    assert!(log.contains("zekerheid van de tellen niet bewaard"), "{log}");
 }

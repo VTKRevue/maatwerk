@@ -8,7 +8,7 @@
 //! |---|---|
 //! | click | seek (snapped with the snap setting; Alt = free) |
 //! | drag in the ruler (or the empty LOOPS lane) | create/replace the loop (snapped; Alt = free) |
-//! | grid edit bar open: drag in the ruler | move the detected beat under the pointer (else pan; never a loop, R3) |
+//! | grid edit bar open: drag in the ruler | move the beat (orange tick) under the pointer (Ctrl: and every later beat; else pan; never a loop, R3) |
 //! | drag in the lower zone or the markers lane, middle-button drag anywhere | pan (like a map) |
 //! | Shift + drag anywhere | scrub (A6): hear the audio under the pointer; the transport resumes on release |
 //! | drag a loop edge | resize |
@@ -223,10 +223,10 @@ pub enum DragOp {
     Pan { origin_x: f32, start_s: f64 },
     /// Scrub (A6, Shift + drag): the audio under the pointer.
     Scrub,
-    /// Move a detected beat (grid edit bar open, T4), pressed at `origin`; `moved`: the pointer went farther from
-    /// it than a click may (egui's `max_click_dist`). Until then the beat stays where it is (R3: a click, or a
-    /// press held without moving, changes nothing).
-    Beat { index: usize, origin: Pos2, moved: bool },
+    /// Move the beat at `at` (grid edit bar open, T4; one of the handles, 0.4.2 F1), pressed at `origin`; `moved`:
+    /// the pointer went farther from it than a click may (egui's `max_click_dist`). Until then the beat stays where
+    /// it is (R3: a click, or a press held without moving, changes nothing).
+    Beat { at: f64, origin: Pos2, moved: bool },
 }
 
 /// Moves a loop to `new_start`, keeping its length in beats (seconds when gridless).
@@ -292,15 +292,30 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     ui.allocate_rect(avail, Sense::hover());
     let song_end = app.ctrl.song_end().0.max(1.0);
     init_view(app, rect.width(), song_end);
-    // The grid edit bar shows every detected beat (T4).
+    // The grid edit bar shows every detected beat (T4) and which beats a drag can move (0.4.2 F1).
     app.grid_edit.detected = (app.ctrl.state.view.grid_edit_open)
         .then(|| app.ctrl.detected_beats())
         .flatten();
+    app.grid_edit.handles = (app.ctrl.state.view.grid_edit_open)
+        .then(|| app.ctrl.grid_handles())
+        .flatten()
+        .unwrap_or_default();
     app.grid_edit.disagreements = if app.ctrl.state.view.grid_edit_open {
         app.ctrl.tempo_disagreements()
     } else {
         Vec::new()
     };
+    // And the drum stem's hits (0.4.2 B), computed on their own thread: redraw until they are there.
+    app.grid_edit.drums = (app.ctrl.state.view.grid_edit_open)
+        .then(|| app.ctrl.drum_hits.get())
+        .flatten();
+    app.grid_edit.curve = (app.ctrl.state.view.grid_edit_open)
+        .then(|| app.ctrl.beat_curve())
+        .flatten();
+    if app.ctrl.state.view.grid_edit_open && app.ctrl.drum_hits.pending() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
 
     let mut y = rect.top();
     let mut lane = |h: f32| {
@@ -345,11 +360,11 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
 /// While a detected beat is dragged: where it lands with the pointer here and the grid that gives (R3), drawn
 /// instead of the grid; the release drops it there ([`release_beat`]).
 fn beat_drop_preview(app: &mut MaatwerkApp, ui: &Ui, g: &Geom) {
-    let Some(DragOp::Beat { index, origin, moved }) = &mut app.drag else {
+    let Some(DragOp::Beat { at, origin, moved }) = &mut app.drag else {
         app.grid_edit.drop = None;
         return;
     };
-    let index = *index;
+    let at = *at;
     let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
         return;
     };
@@ -357,25 +372,31 @@ fn beat_drop_preview(app: &mut MaatwerkApp, ui: &Ui, g: &Geom) {
     if !*moved {
         return;
     }
-    let free = ui.input(|i| i.modifiers.alt);
-    let drop = app.ctrl.beat_drop(index, g.t(p.x), g.px_per_s, free);
-    if app.grid_edit.drop.as_ref().is_none_or(|(d, _)| *d != drop) {
-        let grid = app.ctrl.grid_with_beat_at(index, drop.t);
+    let (free, rest) = ui.input(|i| (i.modifiers.alt, i.modifiers.command));
+    let drop = app.ctrl.beat_drop(at, g.t(p.x), g.px_per_s, free, rest);
+    let ge = &app.grid_edit;
+    if ge.drop.as_ref().is_none_or(|(d, _)| *d != drop) || ge.drop_rest != rest {
+        let grid = app.ctrl.grid_with_beat_at(at, drop.t, rest);
+        app.grid_edit.drop_handles = (grid.as_ref())
+            .and_then(|g| g.derive.as_ref())
+            .map(|d| d.handles())
+            .unwrap_or_default();
         app.grid_edit.drop = Some((drop, grid));
+        app.grid_edit.drop_rest = rest;
     }
 }
 
-/// The drag of detected beat `index` ended at `x`: it lands where [`beat_drop_preview`] drew it. The view stays
-/// put a moment (no follow jump that would look like the beat moved).
-fn release_beat(app: &mut MaatwerkApp, ui: &Ui, g: &Geom, index: usize, x: f32) {
+/// The drag of the beat at `at` ended at `x`: it lands where [`beat_drop_preview`] drew it (Ctrl: the rest moves
+/// along, 0.4.2 F2). The view stays put a moment (no follow jump that would look like the beat moved).
+fn release_beat(app: &mut MaatwerkApp, ui: &Ui, g: &Geom, at: f64, x: f32) {
     let g = Geom {
         start_s: app.view.start_s,
         px_per_s: app.view.px_per_s,
         ..*g
     };
-    let free = ui.input(|i| i.modifiers.alt);
-    let drop = app.ctrl.beat_drop(index, g.t(x), g.px_per_s, free);
-    app.ctrl.move_detected_beat(index, drop.t);
+    let (free, rest) = ui.input(|i| (i.modifiers.alt, i.modifiers.command));
+    let drop = app.ctrl.beat_drop(at, g.t(x), g.px_per_s, free, rest);
+    app.ctrl.drag_beat(at, drop.t, rest);
     app.grid_edit.drop = None;
     app.view.last_user_scroll = app.ctrl.now();
 }
@@ -896,14 +917,14 @@ fn interact(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
             .show(|ui| super::grid_edit::ruler_menu(app, ui, target));
     }
     if resp.drag_stopped()
-        && let Some(DragOp::Beat { index, origin, moved }) = app.drag
+        && let Some(DragOp::Beat { at, origin, moved }) = app.drag
     {
         app.drag = None;
         app.grid_edit.drop = None;
         if let Some(p) = pointer_pos
             && (moved || moved_past_click(ui, origin, p))
         {
-            release_beat(app, ui, g, index, p.x);
+            release_beat(app, ui, g, at, p.x);
         }
         return;
     }
@@ -957,12 +978,10 @@ fn on_active_pill(app: &MaatwerkApp, g: &Geom, p: Pos2) -> bool {
     })
 }
 
-/// `true` if the detected beats around `x` are far enough apart to grab one: at least two grab widths
-/// ([`HANDLE_PX`]) apart, so that zoomed out (ticks drawn from 3 px) a drag pans instead (R3).
+/// `true` if the handles around `x` are far enough apart to grab one: at least two grab widths ([`HANDLE_PX`])
+/// apart, so that zoomed out (ticks drawn from 3 px) a drag pans instead (R3).
 fn ticks_grabbable(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
-    let Some(d) = app.grid_edit.detected.as_ref() else {
-        return false;
-    };
+    let d = &app.grid_edit.handles;
     let i = d
         .partition_point(|&b| b < g.t(x))
         .clamp(1, d.len().saturating_sub(1).max(1));
@@ -976,19 +995,24 @@ fn editing_beats(app: &MaatwerkApp) -> bool {
     app.grid_edit.detected.is_some()
 }
 
-/// The detected beat a drag from `p` moves: anywhere in the ruler where the ticks can be grabbed
-/// ([`ticks_grabbable`]), the one within reach of the pointer, also on a bar line (R3; before, a downbeat's tick
-/// made a loop there).
-fn beat_drag_at(app: &MaatwerkApp, g: &Geom, p: Pos2) -> Option<usize> {
+/// The beat a drag from `p` moves: anywhere in the ruler where the ticks can be grabbed ([`ticks_grabbable`]), the
+/// handle within reach of the pointer, also on a bar line (R3; before, a downbeat's tick made a loop there). Only
+/// handles: a beat whose drag would change nothing is not offered (0.4.2 F1).
+fn beat_drag_at(app: &MaatwerkApp, g: &Geom, p: Pos2) -> Option<f64> {
     if lane_at(g, p) != Lane::Ruler || !ticks_grabbable(app, g, p.x) {
         return None;
     }
-    detected_near(app, g, p.x)
+    let h = &app.grid_edit.handles;
+    nearest_within(h, g, p.x).map(|k| h[k])
 }
 
 /// The detected beat (shown while the grid edit bar is open) within reach of `x`.
 fn detected_near(app: &MaatwerkApp, g: &Geom, x: f32) -> Option<usize> {
-    let d = app.grid_edit.detected.as_ref()?;
+    nearest_within(app.grid_edit.detected.as_ref()?, g, x)
+}
+
+/// The index of the time in sorted `d` within reach ([`HANDLE_PX`]) of `x`, the nearest one.
+fn nearest_within(d: &[f64], g: &Geom, x: f32) -> Option<usize> {
     let t = g.t(x);
     let i = d.partition_point(|&b| b < t);
     [i.checked_sub(1), Some(i)]
@@ -1021,9 +1045,9 @@ fn near_loop_edge(app: &MaatwerkApp, g: &Geom, x: f32) -> bool {
 fn start_drag(app: &MaatwerkApp, g: &Geom, origin: Pos2) -> Option<DragOp> {
     let lane = lane_at(g, origin);
     let t = g.t(origin.x);
-    if let Some(index) = beat_drag_at(app, g, origin) {
+    if let Some(at) = beat_drag_at(app, g, origin) {
         return Some(DragOp::Beat {
-            index,
+            at,
             origin,
             moved: false,
         });
@@ -1196,12 +1220,31 @@ fn paint(app: &MaatwerkApp, ui: &Ui, g: &Geom) {
     // A detected beat being dragged: where it will land (a dot on top when it snapped to an onset).
     if let Some((drop, _)) = &app.grid_edit.drop {
         let x = g.x(drop.t);
+        // Thin inside the tick strip: the drum hit it lands on stays visible.
+        let strip = g.ruler.bottom() - super::grid_edit::TICK_STRIP_H;
         p.line_segment(
-            [pos2(x, g.ruler.top() + 4.0), pos2(x, g.ruler.bottom())],
+            [pos2(x, g.ruler.top() + 4.0), pos2(x, strip)],
             Stroke::new(2.0, theme::ACCENT),
+        );
+        p.line_segment(
+            [pos2(x, strip), pos2(x, g.ruler.bottom())],
+            Stroke::new(1.0, theme::ACCENT),
         );
         if drop.snapped {
             p.circle_filled(pos2(x, g.ruler.top() + 6.0), 3.5, theme::ACCENT);
+        }
+        if app.grid_edit.drop_rest
+            && let Some(DragOp::Beat { at, .. }) = app.drag
+        {
+            // Left of the line, in the gap it makes (the bar number goes right of it), on the ruler's colour.
+            let label = p.layout_no_wrap(
+                super::grid_edit::shift_label(drop.t - at),
+                theme::mono(11.0),
+                theme::ACCENT,
+            );
+            let r = Align2::RIGHT_BOTTOM.anchor_size(pos2(x - 6.0, strip - 3.0), label.size());
+            p.rect_filled(r.expand(2.0), 3, theme::RULER_BG);
+            p.galley(r.min, label, theme::ACCENT);
         }
     }
 
@@ -1402,8 +1445,7 @@ fn paint(app: &MaatwerkApp, ui: &Ui, g: &Geom) {
 
     // Hint.
     let hint = if st.grid().is_some() && st.view.grid_edit_open {
-        "sleep een streepje in de liniaal = gevonden tel verplaatsen (Alt = vrij) · loop: sleep in de LOOPS-baan \
-         · rechtsklik op de liniaal = menu · Shift + slepen = scrubben"
+        "loop: sleep in de LOOPS-baan · rechtsklik op de liniaal = menu · Shift + slepen = scrubben"
             .to_owned()
     } else if st.grid().is_some() {
         format!(
@@ -1490,55 +1532,32 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
             0.0,
             theme::ACCENT_BORDER,
         );
-        p.text(
-            pos2(x0 + 4.0, g.ruler.bottom() - 36.0),
-            Align2::LEFT_TOP,
-            super::grid_edit::DISAGREE_LABEL,
-            theme::prop(10.0),
-            theme::TEXT_DIM,
-        );
+        // Its label goes on after the bar numbers, where it does not run into one.
     }
-    // While editing the grid: every detected beat as a faint tick, region boundaries (T4).
+    // While editing the grid: every detected beat as a faint tick, the beats a drag can move brighter (0.4.2 F1),
+    // region boundaries (T4). During a drag, those of the grid it gives.
     if let Some(d) = &app.grid_edit.detected {
-        let from = d.partition_point(|&t| t < va - 1.0);
-        let dragged = match app.drag {
-            Some(DragOp::Beat { index, .. }) => Some(index),
-            _ => None,
+        let ge = &app.grid_edit;
+        let dragging = ge.drop.as_ref().is_some_and(|(_, g)| g.is_some());
+        let d = match &grid.derive {
+            Some(dv) if dragging => &dv.detected,
+            _ => d,
         };
-        let spacing = d
-            .windows(2)
-            .nth(from)
-            .map_or(f64::INFINITY, |w| (w[1] - w[0]) * g.px_per_s);
-        for (k, &t) in d
-            .iter()
-            .enumerate()
-            .skip(from)
-            .take_while(|(_, t)| **t <= vb + 1.0)
+        let spacing = found_spacing(d, g, va);
+        // Under the ticks: the beat tracker's confidence (0.4.2 A), where the ticks are drawn.
+        if let Some(c) = &app.grid_edit.curve
+            && spacing >= 3.0
         {
-            if spacing < 3.0 && dragged != Some(k) {
-                break;
-            }
-            let x = g.x(t);
-            let (top, color) = if dragged == Some(k) {
-                (g.ruler.top() + 4.0, Color32::from_white_alpha(40))
-            } else {
-                (
-                    g.ruler.bottom() - super::grid_edit::TICK_STRIP_H,
-                    super::grid_edit::DETECTED_TICK,
-                )
-            };
-            p.line_segment([pos2(x, top), pos2(x, g.ruler.bottom())], Stroke::new(1.5, color));
+            let pts = super::grid_edit::curve_points(c, g, (va - 0.1, vb + 0.1));
+            p.add(super::grid_edit::curve_mesh(&pts, g.ruler.bottom()));
         }
-        // The grid's own beats (what the click plays) on top of the detected ones: taller and brighter.
-        if spacing >= 3.0 {
-            for b in grid.beats_in(SourceTime(va - 1.0), SourceTime(vb + 1.0)) {
-                let x = g.x(b.time.0);
-                let top = g.ruler.bottom() - if b.is_downbeat() { 30.0 } else { 16.0 };
-                p.line_segment(
-                    [pos2(x, top), pos2(x, g.ruler.bottom())],
-                    Stroke::new(1.0, super::grid_edit::GRID_TICK),
-                );
-            }
+        // Where the dragged beat was.
+        if let Some(DragOp::Beat { at, .. }) = app.drag {
+            let x = g.x(at);
+            p.line_segment(
+                [pos2(x, g.ruler.top() + 4.0), pos2(x, g.ruler.bottom())],
+                Stroke::new(1.5, Color32::from_white_alpha(40)),
+            );
         }
         if let Some(dv) = &grid.derive {
             for (k, s) in dv.stukken().iter().enumerate().skip(1) {
@@ -1566,6 +1585,7 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
     let j1 = (grid.bar_index_at_coord(grid.beat_coord(SourceTime(vb))) + 1).min(grid.bar_count() as i64);
     let lp = st.engaged_loop();
     let map = grid.bar_map();
+    let mut numbers: Vec<Rect> = Vec::new();
     for j in j0..j1 {
         let bar = RecBar(j as u32);
         let t = grid.bar_start(bar).0;
@@ -1604,13 +1624,14 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
             let width =
                 |s: &str, size: f32| p.layout_no_wrap(s.to_owned(), theme::mono(size), color).size().x;
             let text = fit_label(&label, |s| width(s, size) <= room);
-            p.text(
-                pos2(x + 6.0, g.ruler.top() + 6.0),
-                Align2::LEFT_TOP,
-                text,
-                theme::mono(size),
-                color,
-            );
+            let galley = p.layout_no_wrap(text, theme::mono(size), color);
+            let at = pos2(x + 6.0, g.ruler.top() + 6.0);
+            // A squeezed bar (dragged beats, a short bar): a number that would run into the one before is left out.
+            if numbers.last().is_some_and(|r| r.right() + 4.0 > at.x) {
+                continue;
+            }
+            numbers.push(Rect::from_min_size(at, galley.size()));
+            p.galley(at, galley, color);
             // With a score map, the recording's own number small under the score number (SPEC §6).
             if label.mapped
                 && label.pass.is_some()
@@ -1629,6 +1650,26 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
             }
         }
     }
+    if app.grid_edit.detected.is_some() {
+        edit_ticks(app, p, g, grid, va, vb);
+    }
+    // The bands' label where it does not run into a bar number.
+    for &(a, b) in &app.grid_edit.disagreements {
+        if b < va - 1.0 || a > vb + 1.0 {
+            continue;
+        }
+        let x0 = g.x(a - super::controller::DISAGREE_MARGIN_S);
+        let label = p.layout_no_wrap(
+            super::grid_edit::DISAGREE_LABEL.to_owned(),
+            theme::prop(10.0),
+            theme::TEXT_DIM,
+        );
+        let at = pos2(x0 + 4.0, g.ruler.bottom() - 36.0);
+        let rect = Rect::from_min_size(at, label.size());
+        if !numbers.iter().any(|n| n.expand(2.0).intersects(rect)) {
+            p.galley(at, label, theme::TEXT_DIM);
+        }
+    }
     // Grid end.
     let end = grid.end_time().0;
     if end >= va && end <= vb {
@@ -1636,6 +1677,62 @@ fn paint_grid(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f
         p.line_segment(
             [pos2(x, g.ruler.top()), pos2(x, bottom)],
             Stroke::new(1.0, Color32::from_white_alpha(20)),
+        );
+    }
+}
+
+/// Pixels between the found beats `d` at the left of the view (from `va`), ∞ for fewer than two.
+fn found_spacing(d: &[f64], g: &Geom, va: f64) -> f64 {
+    let from = d.partition_point(|&t| t < va - 1.0);
+    d.windows(2)
+        .nth(from)
+        .map_or(f64::INFINITY, |w| (w[1] - w[0]) * g.px_per_s)
+}
+
+/// While editing the grid, over the bar lines (review 0.4.2b: the handles and tel 1 were hard to see): the grid's
+/// own beats (what the click plays) as white ticks, tel 1 taller; the drum stem's hits (0.4.2 B, draw-only: the
+/// ticks stay grabbable over them); on top, under each beat a drag can move (0.4.2 F1), an orange foot. During a
+/// drag, those of the grid it gives.
+fn edit_ticks(app: &MaatwerkApp, p: &egui::Painter, g: &Geom, grid: &Grid, va: f64, vb: f64) {
+    let ge = &app.grid_edit;
+    let Some(d) = &ge.detected else { return };
+    let dragging = ge.drop.as_ref().is_some_and(|(_, g)| g.is_some());
+    let (d, handles) = match &grid.derive {
+        Some(dv) if dragging => (&dv.detected, &ge.drop_handles),
+        _ => (d, &ge.handles),
+    };
+    let spacing = found_spacing(d, g, va);
+    let bottom = g.ruler.bottom();
+    if spacing < 3.0 {
+        return;
+    }
+    for b in grid.beats_in(SourceTime(va - 1.0), SourceTime(vb + 1.0)) {
+        let x = g.x(b.time.0);
+        let top = bottom - if b.is_downbeat() { 30.0 } else { 16.0 };
+        p.line_segment(
+            [pos2(x, top), pos2(x, bottom)],
+            Stroke::new(1.0, super::grid_edit::GRID_TICK),
+        );
+    }
+    if let Some(h) = &ge.drums {
+        let min = 2.0 * f64::from(HANDLE_PX);
+        for (at, kick) in super::grid_edit::drum_dots(h, (va, vb), |t| g.x(t), bottom, spacing, min) {
+            if kick {
+                p.circle_filled(at, super::grid_edit::DOT_R, theme::DRUMS);
+            } else {
+                p.circle_stroke(at, super::grid_edit::DOT_R, Stroke::new(1.0, theme::DRUMS));
+            }
+        }
+    }
+    let (a, b) = (
+        handles.partition_point(|&t| t < va - 1.0),
+        handles.partition_point(|&t| t <= vb + 1.0),
+    );
+    for &t in &handles[a..b.max(a)] {
+        let x = g.x(t);
+        p.line_segment(
+            [pos2(x, bottom - super::grid_edit::HANDLE_FOOT_H), pos2(x, bottom)],
+            Stroke::new(2.0, theme::ACCENT),
         );
     }
 }

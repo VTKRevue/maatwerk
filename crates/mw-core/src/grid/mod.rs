@@ -211,6 +211,8 @@ pub enum GridError {
     CannotRamp,
     #[error("Binnen een vertraging/versnelling kan dat niet (eerst \"Gevonden tellen gebruiken\").")]
     InRamp,
+    #[error("Deze tel kan niet los verschuiven zonder het rooster ernaast te veranderen.")]
+    CannotDragHere,
 }
 
 /// One grid beat as seen by the click and the ruler.

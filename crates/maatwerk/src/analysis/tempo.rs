@@ -80,11 +80,20 @@ pub fn grid_extra() -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([("tempo".to_owned(), TEMPO_FILE.into())])
 }
 
-/// The tempo fit of `entry`'s grid, if the analysis made one.
+/// The tempo fit of `entry`'s grid, if the analysis made one; its times moved by the grid's offset
+/// ([`super::grid_offset_s`]: the file keeps the tracker's times, the grid follows the drums).
 pub fn load(entry: &CacheEntry) -> Option<TempoFit> {
     let rel = entry.manifest.grid.as_ref()?.extra.get("tempo")?.as_str()?;
     let bytes = std::fs::read(entry.file(rel).ok()?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let mut fit: TempoFit = serde_json::from_slice(&bytes).ok()?;
+    let off = super::grid_offset_s(entry);
+    for p in &mut fit.pieces {
+        p.first_beat_time += off;
+    }
+    for (a, b) in &mut fit.disagreements {
+        (*a, *b) = (*a + off, *b + off);
+    }
+    Some(fit)
 }
 
 #[derive(Debug, Clone, Copy)]

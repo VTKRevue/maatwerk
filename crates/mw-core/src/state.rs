@@ -92,6 +92,8 @@ pub struct StructuralSnapshot {
     pub loops: Vec<Loop>,
     /// Score map.
     pub score_map: ScoreMap,
+    /// The grid edit bar's anchors then (a Ctrl drag rebases them; undo puts them back).
+    pub edit_anchors: Option<Box<GridEditBase>>,
 }
 
 /// The undo information of one applied command: the previous value of what it changed.
@@ -258,6 +260,8 @@ pub struct GridEditBase {
     pub loops: Vec<Loop>,
     /// The active loop.
     pub active_loop: Option<Loop>,
+    /// A Ctrl drag moved anchors along since the bar opened (the anchors above are rebased then).
+    pub shifted: bool,
 }
 
 /// What closing the grid edit bar found ([`ProjectState::close_grid_edit`]).
@@ -528,6 +532,7 @@ impl ProjectState {
             markers: self.project.markers.clone(),
             loops: self.project.loops.clone(),
             score_map: self.project.score_map.clone(),
+            edit_anchors: self.grid_edit.clone(),
         }
     }
 
@@ -572,6 +577,7 @@ impl ProjectState {
                 markers: p.markers.clone(),
                 loops: p.loops.clone(),
                 active_loop: self.active_loop.clone(),
+                shifted: false,
             }));
         }
     }
@@ -597,7 +603,8 @@ impl ProjectState {
     pub fn close_grid_edit(&mut self) -> Option<GridEditClose> {
         let b = *self.grid_edit.take()?;
         let p = &self.project;
-        let anchors_moved = p.sections != b.sections || p.markers != b.markers || p.loops != b.loops;
+        let anchors_moved =
+            b.shifted || p.sections != b.sections || p.markers != b.markers || p.loops != b.loops;
         let changed = match (&b.grid, &p.grid) {
             (Some(a), Some(c)) => a.structure_differs(c),
             (None, None) => false,
@@ -627,6 +634,13 @@ impl ProjectState {
             Inverse::Structural(s) => {
                 let current = self.structural_snapshot();
                 let s = *s;
+                // The bar's anchors as they were (a Ctrl drag rebased them; the opening grid and score map stay).
+                if let (Some(b), Some(old)) = (self.grid_edit.as_deref_mut(), s.edit_anchors) {
+                    b.anchors_grid = old.anchors_grid;
+                    (b.sections, b.markers, b.loops) = (old.sections, old.markers, old.loops);
+                    b.active_loop = old.active_loop;
+                    b.shifted = old.shifted;
+                }
                 // The active loop is not undoable (DESIGN §3.5): keep the current one and re-snap it from
                 // the current grid to the restored grid, like any grid change.
                 match self.grid_edit.as_deref() {
@@ -1132,7 +1146,7 @@ impl ProjectState {
                 d.number_bar(g, *bar, *number);
                 Ok(())
             })?),
-            GridCmd::Derive(d) => {
+            GridCmd::Derive(d) | GridCmd::Shift { derive: d, .. } => {
                 let mut g = d.grid()?;
                 if let Some(cur) = self.project.grid.as_ref() {
                     g.extra = cur.extra.clone();
@@ -1150,18 +1164,46 @@ impl ProjectState {
         if unchanged {
             return Ok(None);
         }
-        Ok(Some(self.install_grid(new)))
+        let shift = match c {
+            GridCmd::Shift { from, by, .. } => Some((*from, *by)),
+            _ => None,
+        };
+        Ok(Some(self.install_grid(new, shift)))
     }
 
     /// Installs a new grid with the cascade (re-snap; score map review flag) and returns the composite
     /// inverse.
-    fn install_grid(&mut self, new: Option<Grid>) -> Inverse {
+    fn install_grid(&mut self, new: Option<Grid>, shift: Option<(SourceTime, f64)>) -> Inverse {
         let snapshot = Box::new(self.structural_snapshot());
         let old = self.project.grid.take();
         let p = &mut self.project;
-        let summary = match self.grid_edit.as_deref() {
+        // A Ctrl drag: the anchors as they are, those at or after `from` moved along, re-snapped on the new grid
+        // (they lie on its lines now); they become the bar's base (undo puts the old one back).
+        let shifted = shift.map(|(from, by)| {
+            let mv = |t: &mut SourceTime| {
+                if t.0 >= from.0 - crate::grid::LINE_TOL_S {
+                    *t = SourceTime(t.0 + by);
+                }
+            };
+            p.sections.iter_mut().for_each(|s| mv(&mut s.at));
+            p.markers.iter_mut().for_each(|m| mv(&mut m.at));
+            for l in p.loops.iter_mut().chain(self.active_loop.as_mut()) {
+                mv(&mut l.start);
+                mv(&mut l.end);
+            }
+            resnap_all(
+                new.as_ref(),
+                new.as_ref(),
+                &mut p.sections,
+                &mut p.markers,
+                &mut p.loops,
+                self.active_loop.as_mut(),
+            )
+        });
+        let summary = match (shifted, self.grid_edit.as_deref()) {
+            (Some(s), _) => s,
             // The grid edit bar is open: from the anchors as they were when it opened.
-            Some(b) => {
+            (None, Some(b)) => {
                 (p.sections, p.markers, p.loops) = (b.sections.clone(), b.markers.clone(), b.loops.clone());
                 let mut active = b.active_loop.clone();
                 let sum = resnap_all(
@@ -1175,7 +1217,7 @@ impl ProjectState {
                 self.active_loop = active;
                 sum
             }
-            None => resnap_all(
+            (None, None) => resnap_all(
                 old.as_ref(),
                 new.as_ref(),
                 &mut p.sections,
@@ -1201,6 +1243,12 @@ impl ProjectState {
         }
         p.grid = new;
         self.last_resnap = Some(summary);
+        if shift.is_some() {
+            self.rebase_grid_edit(false);
+            if let Some(b) = self.grid_edit.as_mut() {
+                b.shifted = true;
+            }
+        }
         Inverse::Structural(snapshot)
     }
 

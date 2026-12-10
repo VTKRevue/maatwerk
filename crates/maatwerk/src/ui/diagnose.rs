@@ -164,6 +164,12 @@ pub fn app_info(app: &MaatwerkApp) -> AppInfo {
             if let Some(fit) = ctrl.tempo_fit() {
                 s.push(crate::analysis::tempo_line(&fit, p.grid.as_ref()));
             }
+            if let Some(off) = ctrl.grid_offset_s() {
+                s.push(format!(
+                    "analyserooster: tellen {:+.0} ms naar de drumslagen geschoven",
+                    off * 1000.0
+                ));
+            }
             if let Some(score) = &p.score {
                 s.push(format!("partituur: {}", score.path));
             }

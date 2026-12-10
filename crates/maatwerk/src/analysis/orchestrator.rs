@@ -26,6 +26,7 @@ use anyhow::{Context, bail};
 use mw_audio::decode::decode_file;
 use serde_json::{Map, Value, json};
 
+use super::beat_curve::{self, BeatCurve};
 pub use super::cache::CANONICAL_FILE;
 use super::cache::{
     CacheEntry, GridEntry, JobEntry, Manifest, StemEntry, evict_lru, gb_to_bytes, job_key, sha256_file,
@@ -427,6 +428,21 @@ fn run_beats(
     let grid = legacy::grid_from_bars_json(&bars_json, &key).context("maatindeling ongeldig")?;
     let beats_json = json!({ "beats": beats, "downbeats": downbeats }).to_string();
     write_atomic(&entry_dir.join("beats.json"), beats_json.as_bytes())?;
+    // The tracker's confidence per frame (0.4.2 A), when the worker sends it (older workers do not). Optional: a
+    // failure to write it is logged and the grid comes without it.
+    let curve = BeatCurve::from_result(&result).filter(|c| match c.write(entry_dir) {
+        Ok(()) => true,
+        Err(e) => {
+            append_log(
+                entry_dir,
+                Job::Beats,
+                &format!("== zekerheid van de tellen niet bewaard: {e:#}"),
+            );
+            false
+        }
+    });
+    let mut extra = tempo::grid_extra();
+    extra.extend(curve.map(|_| beat_curve::grid_extra()));
     write_atomic(&entry_dir.join(tempo::TEMPO_FILE), fit.to_json().as_bytes())?;
     write_atomic(&entry_dir.join("bars.json"), bars_json.as_bytes())?;
     let mut entry = load_entry(entry_dir)?;
@@ -436,7 +452,7 @@ fn run_beats(
         version: key.clone(),
         beats: Some("beats.json".into()),
         bars: Some("bars.json".into()),
-        extra: tempo::grid_extra(),
+        extra,
     });
     entry.manifest.jobs.insert(
         key,
@@ -664,7 +680,8 @@ fn drum_stem(entry: &CacheEntry) -> anyhow::Result<Option<(PathBuf, String)>> {
 
 /// Refined grid from the drum stem (DESIGN §3.2, §6.6): `onsets::drum_cues` on the drum stem ([`drum_stem`],
 /// moved onto the original's time axis by the recorded alignment shift) and `bars::segment(beats, downbeats,
-/// Some(&cues))` on the tempo model's beats ([`tempo::regularize`] of `beats.json`). Quality gate
+/// Some(&cues))` on the tempo model's beats ([`tempo::regularize`] of `beats.json`), moved onto the drum attacks
+/// by the song's offset ([`onsets::beat_offset`], recorded as the grid's [`super::GRID_OFFSET_KEY`]). Quality gate
 /// ([`bars::gate`]): used only if it puts about as many tracker downbeats on bar lines as the provisional grid;
 /// then written as `bars.json` (and `tempo.json`) with a new grid version, else logged and the provisional
 /// grid stays. The provisional grid is (re)written as [`PROVISIONAL_BARS`]
@@ -702,14 +719,22 @@ fn refine_grid(entry_dir: &Path, job: Job) -> anyhow::Result<Option<String>> {
                 a.sample_rate
             })
     });
-    if shift_s != 0.0 {
+    // The grid follows the drums (0.4.2): the tracker's beats lie a few ms after the drum attacks; the median lag
+    // of the kick and snare attacks (on the original's axis) moves the refined grid's beats.
+    let attacks: Vec<f64> = (cues.kick.iter().chain(&cues.snare))
+        .map(|&t| onsets::attack(&d.pcm, d.sample_rate, t) - shift_s)
+        .collect();
+    let offset = onsets::beat_offset(&attacks, &beats).unwrap_or(0.0);
+    // The segmentation runs on the tracker's time axis: the cues are moved by the offset the other way (the same
+    // as moving the beats onto the cues), the refined beats are moved below.
+    if shift_s + offset != 0.0 {
         for t in cues
             .kick
             .iter_mut()
             .chain(&mut cues.snare)
             .chain(&mut cues.cymbal)
         {
-            *t -= shift_s;
+            *t -= shift_s + offset;
         }
     }
     let fit = tempo::regularize(&beats);
@@ -718,7 +743,7 @@ fn refine_grid(entry_dir: &Path, job: Job) -> anyhow::Result<Option<String>> {
         &entry_dir.join(PROVISIONAL_BARS),
         provisional.to_bars_json().as_bytes(),
     )?;
-    let refined = bars::segment(&fit.beats, &downbeats, Some(&cues));
+    let mut refined = bars::segment(&fit.beats, &downbeats, Some(&cues));
     let (hits_p, hits_r, pass) = bars::gate(&provisional, &refined, &downbeats);
     let gate = format!(
         "{hits_r}/{n} downbeats van de beattracker op een maatstreep, voorlopig rooster {hits_p}/{n}",
@@ -730,17 +755,34 @@ fn refine_grid(entry_dir: &Path, job: Job) -> anyhow::Result<Option<String>> {
             job,
             &format!("== verfijnd rooster niet gebruikt ({gate}): het voorlopige blijft"),
         );
-        return Ok(None);
+        if offset == 0.0 {
+            return Ok(None);
+        }
+        // The beat offset does not depend on the bar lines: the provisional grid gets it too.
+        refined = provisional.clone();
     }
-    if refined.bars == provisional.bars {
+    if offset == 0.0 && refined.bars == provisional.bars {
         append_log(entry_dir, job, "== verfijnd rooster: gelijk aan het voorlopige");
         return Ok(None);
     }
-    append_log(entry_dir, job, &format!("== verfijnd rooster: {gate}"));
+    let offset_ms = (offset * 1000.0).round();
+    let moved = if offset_ms == 0.0 {
+        String::new()
+    } else {
+        format!("; tellen {offset_ms:+.0} ms naar de drumslagen")
+    };
+    if pass {
+        append_log(entry_dir, job, &format!("== verfijnd rooster: {gate}{moved}"));
+    } else {
+        append_log(entry_dir, job, &format!("== voorlopig rooster{moved}"));
+    }
+    for t in refined.beats.iter_mut().chain(&mut refined.removed) {
+        *t += offset;
+    }
     let bars_json = refined.to_bars_json();
     let version = job_key(&[
         "bars+drums",
-        "3",
+        "4",
         &super::cache::hex(&<sha2::Sha256 as sha2::Digest>::digest(&beats_bytes)),
         &drums_sha,
     ]);
@@ -752,15 +794,21 @@ fn refine_grid(entry_dir: &Path, job: Job) -> anyhow::Result<Option<String>> {
         g.version = version.clone();
         g.bars = Some("bars.json".into());
         g.extra.extend(tempo::grid_extra());
+        if offset_ms == 0.0 {
+            g.extra.remove(super::GRID_OFFSET_KEY);
+        } else {
+            g.extra.insert(super::GRID_OFFSET_KEY.into(), offset_ms.into());
+        }
     }
     entry.manifest.jobs.insert(
         version,
         JobEntry {
             provider: "onsets-3band".into(),
-            version: "3".into(),
+            version: "4".into(),
             params: json!({
                 "drums": drums_path.strip_prefix(entry_dir).unwrap_or(&drums_path).display().to_string(),
                 "shift_s": shift_s,
+                "offset_ms": offset_ms,
             }),
             extra: Map::new(),
         },

@@ -332,6 +332,16 @@ pub enum GridCmd {
     },
     /// T4 "Rooster bewerken": the grid derived from the detected beats ([`GridDerive::grid`]).
     Derive(Box<GridDerive>),
+    /// 0.4.2 F2, Ctrl + drag: [`GridCmd::Derive`] with time inserted (`by` > 0) or removed at `from`: sections,
+    /// markers and loop ends at or after `from` move `by` along before the re-snap (so they stay on their lines).
+    Shift {
+        /// The derivation after the drag.
+        derive: Box<GridDerive>,
+        /// Where the time goes in (the dragged beat's time before the drag).
+        from: SourceTime,
+        /// Seconds inserted (negative: removed).
+        by: f64,
+    },
     /// T4a: the whole grid in double or half tempo ([`Grid::with_scaled_tempo`]).
     ScaleTempo {
         /// ×2 or ÷2.
@@ -545,7 +555,7 @@ impl Command {
                 GridCmd::RemoveBarLine { .. } => "Maatstreep weghalen",
                 GridCmd::AddBarLine { .. } => "Maatstreep zetten",
                 GridCmd::NumberBar { .. } => "Maatnummer",
-                GridCmd::Derive(_) => "Rooster bewerken",
+                GridCmd::Derive(_) | GridCmd::Shift { .. } => "Rooster bewerken",
                 GridCmd::ScaleTempo {
                     factor: TempoFactor::Double,
                 } => "Tempo ×2",

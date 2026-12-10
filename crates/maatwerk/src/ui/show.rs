@@ -750,8 +750,15 @@ fn project_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                                     };
                                     let dup = e.number.is_some_and(|n| count(n) > 1);
                                     let row = song_fields(ui, e, &mut f, dup);
-                                    if row.focused {
-                                        draft = Some(f.clone());
+                                    // A click straight from a field of a row higher up into this row: egui reports
+                                    // that row's `lost_focus` only next frame, when the draft is already this row's
+                                    // (what was typed there would be lost). Commit it now.
+                                    if row.focused
+                                        && let Some(before) = draft.replace(f.clone())
+                                        && before.0 != e.id
+                                        && !esc
+                                    {
+                                        commit.push(before);
                                     }
                                     if row.left && !esc {
                                         commit.push(f);

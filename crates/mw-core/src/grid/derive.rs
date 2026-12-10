@@ -37,6 +37,9 @@ use crate::time::{RecBar, SourceTime, TimeSig};
 
 /// Format version of `grid.derive` (2: positions as detected beat + fraction; 1 kept times).
 pub const DERIVE_VERSION: u32 = 2;
+/// Per region: the range of its beats in the base grid and its lead-in ([`GridDerive::base_spans`]).
+type Spans = Vec<(Range<usize>, usize)>;
+
 /// Two times closer than this are the same line or beat.
 pub const LINE_TOL_S: f64 = 1e-3;
 
@@ -769,12 +772,22 @@ impl GridDerive {
 
     /// The grid of the regions alone (no local edits, no anchor).
     fn base(&self) -> Result<Grid, GridError> {
+        self.base_spans().map(|(g, _)| g)
+    }
+
+    /// [`GridDerive::base`] and, per region, the range of its beats in it and its lead-in (the beats before its
+    /// first downbeat, `< beats_per_bar`).
+    fn base_spans(&self) -> Result<(Grid, Spans), GridError> {
         self.check()?;
         let mut beats: Vec<f64> = Vec::new();
         let mut bars: Vec<Bar> = Vec::new();
+        let mut spans = Vec::with_capacity(self.regions.len());
         let nreg = self.regions.len();
         for (r, reg) in self.regions.iter().enumerate() {
             let (rb, down) = self.region_beats(r, beats.last().copied())?;
+            let (base, len, bpb) = (beats.len(), rb.len(), usize::from(reg.beats_per_bar));
+            let lead = down.rem_euclid(bpb as i64) as usize;
+            spans.push((base..base + len, lead));
             if rb.is_empty() {
                 // A doorgetrokken start shorter than one beat: nothing before the next region.
                 if r == 0 && reg.extrapolated.is_some() {
@@ -782,8 +795,6 @@ impl GridDerive {
                 }
                 return Err(GridError::InvalidDerive);
             }
-            let (base, len, bpb) = (beats.len(), rb.len(), usize::from(reg.beats_per_bar));
-            let lead = down.rem_euclid(bpb as i64) as usize;
             let mut start = 0;
             while start < len {
                 let count = if start == 0 && lead > 0 {
@@ -817,7 +828,7 @@ impl GridDerive {
             derive: None,
         };
         g.validate()?;
-        Ok(g)
+        Ok((g, spans))
     }
 
     /// The grid (with `derive` set to `self`) and the number of local bar-line edits that apply.
@@ -844,8 +855,9 @@ impl GridDerive {
                 active += 1;
             }
         }
+        // (an anchor that came to lie on a bar line belongs to the bar after it, also a rounding error before it)
         if let Some(a) = &self.anchor
-            && let Some(j) = g.bar_at(SourceTime(self.pos_time(a.at)))
+            && let Some(j) = g.bar_at(SourceTime(self.pos_time(a.at) + 1e-9))
         {
             g = g.with_bar_number(j, a.number)?;
         }
@@ -1660,6 +1672,7 @@ impl Grid {
     }
 }
 
+mod drag;
 mod ramp;
 
 #[cfg(test)]

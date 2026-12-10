@@ -476,7 +476,7 @@ fn a_dragged_beat_snaps_to_an_onset_only_within_a_few_pixels() {
     t.frames(2);
     assert_eq!(grid(&t).derive.unwrap().detected[i], heard);
     // Alt = free.
-    let free = t.app_mut().ctrl.beat_drop(i, heard + 2.0 / 600.0, 600.0, true);
+    let free = (t.app_mut().ctrl).beat_drop(heard, heard + 2.0 / 600.0, 600.0, true, false);
     assert!(!free.snapped && (free.t - heard - 2.0 / 600.0).abs() < 1e-9);
 }
 
@@ -841,6 +841,19 @@ fn the_bar_keeps_the_lanes_visible_in_small_windows() {
             );
             let main = t.h.get_by_label(THIS_BAR).rect();
             assert!(main.right() <= w && panel.contains(main.center()), "{w}×{h}");
+            // Review 0.4.2b: the drag hint (with Ctrl) is in the irregular row, at its right, left of the legend.
+            let hint = (DRAG_HINT.iter())
+                .find_map(|s| t.h.query_by_label(s))
+                .unwrap_or_else(|| panic!("{w}×{h}: the drag hint"))
+                .rect();
+            assert!(
+                panel.contains(hint.center()) && hint.right() <= w,
+                "{w}×{h}: {hint:?}"
+            );
+            assert!(
+                (hint.center().y - row.center().y).abs() < 4.0,
+                "{w}×{h}: in the irregular row"
+            );
         }
     }
 }
@@ -1026,4 +1039,322 @@ fn ramp_dialog_from_the_bar_to_the_last_chord_and_from_the_ruler_menu() {
     assert_eq!(&s[k..], &a[j160.index()..]);
     assert_eq!(mid.bar_map().number(RecBar(k as u32)), Some(160));
     assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+}
+
+/// The drum stem's hits (0.4.2 B) on the demo: a "drums" track with kicks at `at` (a low rate keeps it quick),
+/// waited for.
+fn with_kicks(t: &mut T, at: &[f64]) -> std::sync::Arc<crate::analysis::onsets::DrumCues> {
+    use super::super::drum_hits::tests::{kicks, track};
+    let rate = 8_000;
+    let end = at.last().copied().unwrap_or(0.0) + 1.0;
+    t.app_mut()
+        .ctrl
+        .drum_hits
+        .set_tracks(&[track("drums", Some("drums"), rate, kicks(rate, end, at))]);
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(h) = t.app_mut().ctrl.drum_hits.get() {
+            return h;
+        }
+        assert!(t0.elapsed().as_secs() < 60, "the drum hits are never ready");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Nothing is computed for a band member who only plays: the hits start when the edit bar opens.
+#[test]
+fn drum_hits_are_computed_only_once_the_edit_bar_opens() {
+    use super::super::drum_hits::tests::{kicks, track};
+    let mut t = triplets();
+    let rate = 8_000;
+    t.app_mut().ctrl.drum_hits.set_tracks(&[track(
+        "drums",
+        Some("drums"),
+        rate,
+        kicks(rate, 4.0, &[1.0, 2.0, 3.0]),
+    )]);
+    t.frames(3);
+    assert!(
+        !t.app().ctrl.drum_hits.pending(),
+        "not started without the edit bar"
+    );
+    assert!(t.app().grid_edit.drums.is_none());
+    t.key(egui::Key::G, Modifiers::NONE);
+    let t0 = std::time::Instant::now();
+    while t.app().grid_edit.drums.is_none() {
+        assert!(t0.elapsed().as_secs() < 60, "the drum hits are never ready");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t.frames(1);
+    }
+    assert_eq!(t.app().grid_edit.drums.as_ref().unwrap().kick.len(), 3);
+}
+
+#[test]
+fn drum_hits_show_as_dots_only_in_the_edit_mode_and_only_zoomed_in() {
+    let mut t = triplets();
+    let i = grid(&t).bars[40].first_beat;
+    let beats = grid(&t).beats;
+    let at: Vec<f64> = (0..8).map(|k| beats[i + 3 * k] + 0.01).collect();
+    let hits = with_kicks(&mut t, &at);
+    assert_eq!(hits.kick.len(), at.len(), "{:?}", hits.kick);
+    t.frames(2);
+    assert!(t.app().grid_edit.drums.is_none(), "not without the edit bar");
+    t.key(egui::Key::G, Modifiers::NONE);
+    t.frames(2);
+    assert_eq!(t.app().grid_edit.drums.as_deref(), Some(&*hits));
+    // Where they go: kick dots low in the tick strip, one per hit in view.
+    let x = |s: f64| (s * 600.0) as f32;
+    let span = (at[0] - 0.5, at[7] + 0.5);
+    let dots = drum_dots(&hits, span, x, 100.0, 300.0, 14.0);
+    assert_eq!(dots.len(), at.len());
+    assert!(dots.iter().all(|(p, kick)| p.y == 100.0 - KICK_DOT_Y && *kick));
+    assert_eq!(dots[0].0.x, x(hits.kick[0]));
+    // Zoomed out (beats closer than two grab widths): none.
+    assert!(drum_dots(&hits, span, x, 100.0, 13.0, 14.0).is_empty());
+    // The legend at the right of the bar's second row names them (and the curve only where it is drawn).
+    t.frames(2);
+    t.h.get_by_label(&legend_text(true, false, false));
+    assert_eq!(
+        legend_text(true, true, false),
+        "stipjes = kick (laag) / snare of tom (hoog) uit het drumspoor · groen = hoe zeker de tellen zijn"
+    );
+    assert_eq!(legend_text(false, true, true), "groen = zekerheid");
+    assert_eq!(legend_text(false, false, false), "");
+    t.press(DONE);
+    t.frames(2);
+    assert!(t.app().grid_edit.drums.is_none(), "gone with the bar");
+}
+
+#[test]
+fn a_dragged_beat_snaps_to_a_drum_hit_and_a_dot_never_takes_the_grab() {
+    let (mut t, detected) = zoomed_edit();
+    let i = grid(&t).bars[40].first_beat + 1;
+    // A kick 40 ms after beat i, one just after beat i + 3 (within its tick's grab reach).
+    let hits = with_kicks(&mut t, &[detected[i] + 0.040, detected[i + 3] + 0.008]);
+    let (kick, kick3) = (hits.kick[0], hits.kick[1]);
+    t.frames(2);
+    let g = t.geom();
+    let low = g.ruler.bottom() - KICK_DOT_Y;
+    // 2 px from the kick: drawn and dropped on it.
+    let to = pos2(g.x(kick) + 2.0, low);
+    drag_to(&mut t, pos2(g.x(detected[i]), low), to);
+    let (drop, _) = t.app().grid_edit.drop.clone().expect("dragging");
+    assert!(drop.snapped);
+    assert_eq!(drop.t, kick);
+    t.h.drop_at(to);
+    t.frames(2);
+    assert_eq!(grid(&t).derive.unwrap().detected[i], kick);
+    // 12 px from it: where it is released.
+    let to = pos2(g.x(kick) + 12.0, low);
+    t.drag(pos2(g.x(kick), low), to);
+    let d = grid(&t).derive.unwrap();
+    assert!((g.x(d.detected[i]) - to.x).abs() <= 1.0);
+    // A press on the dot of the kick next to beat i + 3 (within its grab reach) takes that beat, not the dot.
+    let from = pos2(g.x(kick3), low);
+    assert!(
+        (from.x - g.x(detected[i + 3])).abs() <= HANDLE_PX,
+        "{:?} vs {}",
+        hits.kick,
+        detected[i + 3]
+    );
+    t.drag(from, pos2(from.x + 20.0, low));
+    let d = grid(&t).derive.unwrap();
+    assert!(d.detected[i + 3] > kick3 + 0.02, "beat i + 3 moved along");
+}
+
+/// The user's Piano Man (÷3 in 6/8: three found beats per beat) in the edit mode, 600 px per second from bar 20.
+fn piano_man_zoomed() -> T {
+    let mut t = with_grid(user_piano_man(), 20);
+    t.key(egui::Key::G, Modifiers::NONE);
+    let start = t.bar(20).0 - 0.5;
+    show_from(&mut t, start);
+    t
+}
+
+/// The view at 600 px per second from `start` (s).
+fn show_from(t: &mut T, start: f64) {
+    t.app_mut().view.px_per_s = 600.0;
+    t.app_mut().view.start_s = start;
+    t.app_mut().view.last_user_scroll = t.app().ctrl.now();
+    t.frames(2);
+}
+
+/// The beats the click plays (no subdivisions), as last sent to the engine.
+fn click_times(t: &T) -> Vec<f64> {
+    let c = t.probe.click().expect("a click");
+    (c.beats.iter())
+        .filter(|b| b.level != mw_audio::facade::ClickLevel::Sub)
+        .map(|b| b.time.0)
+        .collect()
+}
+
+#[test]
+fn every_orange_tick_moves_the_white_grid_and_the_click() {
+    // 0.4.2 F1, the user on Piano Man (÷3): two of every three orange ticks changed nothing when dragged.
+    let mut t = piano_man_zoomed();
+    let before = grid(&t);
+    let d = before.derive.clone().unwrap();
+    let handles = t.app().grid_edit.handles.clone();
+    let j = before.bar_at(t.bar(20)).unwrap();
+    let k = before.bars[j.index()].first_beat + 1;
+    let beat = before.beats[k];
+    // The found beats between two beats are no handles: a press on one pans, nothing moves.
+    let i = d.detected.iter().position(|&x| x > beat).unwrap();
+    assert!(!handles.contains(&d.detected[i]) && handles.contains(&beat));
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let start = t.app().view.start_s;
+    t.drag(
+        pos2(g.x(d.detected[i]), low),
+        pos2(g.x(d.detected[i]) + 40.0, low),
+    );
+    assert_eq!(grid(&t), before, "nothing moved");
+    assert!(t.app().view.start_s < start, "panned");
+    show_from(&mut t, start);
+    // A beat's tick: drawn during the drag with the grid it gives, which is the result; the click follows.
+    let g = t.geom();
+    let to = pos2(g.x(beat) + 50.0, low);
+    drag_to(&mut t, pos2(g.x(beat), low), to);
+    let (drop, preview) = t.app().grid_edit.drop.clone().expect("dragging");
+    let preview = preview.expect("the grid it gives");
+    assert_eq!(preview.beats[k], drop.t);
+    t.h.drop_at(to);
+    t.frames(2);
+    let after = grid(&t);
+    assert_eq!(after.beats, preview.beats, "the result is what was drawn");
+    assert!((g.x(after.beats[k]) - to.x).abs() <= 1.0);
+    let moved: Vec<usize> = (0..before.beats.len())
+        .filter(|&x| before.beats[x] != after.beats[x])
+        .collect();
+    assert_eq!(moved, vec![k], "only that beat");
+    assert_eq!(click_times(&t), after.beats, "the click plays the new grid");
+    // The found beats between it and its neighbours moved along (they stay in between).
+    let e = &after.derive.as_ref().unwrap().detected;
+    assert!(e[i] > after.beats[k] && e[i] < after.beats[k + 1]);
+}
+
+#[test]
+fn a_whole_bar_dragged_to_its_end_stops_at_each_neighbour() {
+    // The user's test: every tick of a bar dragged to the end of the bar, the last one first. Each beat stops just
+    // before the beat after it (they never cross) and the click follows.
+    let mut t = piano_man_zoomed();
+    let before = grid(&t);
+    let j = before.bar_at(t.bar(20)).unwrap().index();
+    let (b0, n) = (before.bars[j].first_beat, usize::from(before.bars[j].beat_count));
+    let end = before.bar_start(RecBar(j as u32 + 1)).0;
+    let low = t.geom().ruler.bottom() - 6.0;
+    for k in (b0..b0 + n).rev() {
+        let g = t.geom();
+        let from = grid(&t).beats[k];
+        t.drag(pos2(g.x(from), low), pos2(g.x(end) + 30.0, low));
+    }
+    let after = grid(&t);
+    for k in b0..b0 + n {
+        let gap = after.beats[k + 1] - after.beats[k];
+        assert!((gap - 0.03).abs() < 2e-3, "beat {k}: {gap}");
+    }
+    assert_eq!(after.bar_start(RecBar(j as u32 + 1)).0, end, "the next bar stays");
+    assert!(after.beats.windows(2).all(|w| w[1] > w[0]));
+    assert_eq!(click_times(&t), after.beats);
+}
+
+#[test]
+fn ctrl_drag_moves_the_rest_of_the_song_along() {
+    // 0.4.2 F2: one gap longer, every other gap as it was; drawn during the drag; one undo step; the click follows.
+    let mut t = piano_man_zoomed();
+    let before = grid(&t);
+    let j = before.bar_at(t.bar(20)).unwrap();
+    let k = before.bars[j.index()].first_beat;
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let from = pos2(g.x(before.beats[k]), low);
+    let to = pos2(from.x + 180.0, low);
+    let undo = t.app().ctrl.history.undo_len();
+    // Sections after it move along (review 0.4.2b: they turned "naast het rooster").
+    let sections = |t: &T| -> Vec<(f64, bool)> {
+        (t.app().ctrl.state.project.sections.iter())
+            .map(|s| (s.at.0, s.off_grid))
+            .collect()
+    };
+    let secs = sections(&t);
+    assert!(secs.iter().any(|&(at, _)| at > before.beats[k] + 10.0));
+    t.h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    drag_to(&mut t, from, to);
+    let (drop, preview) = t.app().grid_edit.drop.clone().expect("dragging");
+    let preview = preview.expect("the grid it gives");
+    let delta = drop.t - before.beats[k];
+    assert!((delta - 0.3).abs() < 0.01, "past the next beat: {delta}");
+    t.h.drop_at(to);
+    t.h.event(Event::ModifiersChanged(Modifiers::NONE));
+    t.frames(2);
+    let after = grid(&t);
+    assert_eq!(after.beats, preview.beats, "the result is what was drawn");
+    assert_eq!(after.beats[..k], before.beats[..k]);
+    for x in k..before.beats.len() {
+        assert!(
+            (after.beats[x] - before.beats[x] - delta).abs() < 1e-9,
+            "beat {x}"
+        );
+    }
+    assert_eq!(after.bar_map().number(j), before.bar_map().number(j));
+    assert_eq!(click_times(&t), after.beats);
+    assert_eq!(t.app().ctrl.history.undo_len(), undo + 1);
+    for ((a, was), (b, off)) in secs.iter().zip(sections(&t)) {
+        let want = if *a >= before.beats[k] - 1e-6 {
+            a + delta
+        } else {
+            *a
+        };
+        assert!((b - want).abs() < 1e-9 && off == *was, "{a} → {b} {off}");
+    }
+    t.key(egui::Key::Z, Modifiers::CTRL);
+    assert_eq!(grid(&t).beats, before.beats);
+    assert_eq!(sections(&t), secs, "one undo step with the grid");
+}
+
+#[test]
+fn the_third_row_shortens_the_legend_before_the_drag_hint() {
+    // Review 0.4.2b: the hint first (shorter where needed, Ctrl always in it), the legend gives way first.
+    let width = |s: &str| 6.0 * s.chars().count() as f32;
+    let legends = [legend_text(true, true, false), legend_text(true, true, true)];
+    let pick = |w: f32| row_note_pick(w, &legends, width).unwrap();
+    let all = width(DRAG_HINT[0]) + 16.0 + width(&legends[0]);
+    assert_eq!(pick(all), (DRAG_HINT[0], legends[0].clone()));
+    assert_eq!(pick(all - 1.0), (DRAG_HINT[0], legends[1].clone()));
+    assert_eq!(
+        pick(width(DRAG_HINT[1]) + 16.0 + width(&legends[1])).0,
+        DRAG_HINT[1]
+    );
+    assert_eq!(pick(width(DRAG_HINT[2])), (DRAG_HINT[2], String::new()));
+    assert!(DRAG_HINT.iter().all(|h| h.contains("Ctrl")));
+    assert_eq!(shift_label(0.5), "+0,50 s");
+    assert_eq!(shift_label(-0.123), "−0,12 s");
+}
+
+#[test]
+fn a_beat_in_a_doorgetrokken_stuk_moves_alone() {
+    // 0.4.2 F1: in a doorgetrokken stuk the found beats change nothing; its own beats are the handles, a drag
+    // turns the stuk into found beats (same grid) and moves that one beat.
+    let mut t = piano_man_zoomed();
+    t.seek(t.bar(15));
+    t.press("einde ⇥");
+    let before = grid(&t);
+    let last = before.derive.as_ref().unwrap().regions.last().cloned().unwrap();
+    assert!(last.extrapolated.is_some());
+    let j = before.bar_at(t.bar(20)).unwrap();
+    let k = before.bars[j.index()].first_beat + 1;
+    assert!(t.app().grid_edit.handles.contains(&before.beats[k]));
+    show_from(&mut t, before.beats[k] - 0.5);
+    let g = t.geom();
+    let low = g.ruler.bottom() - 6.0;
+    let to = pos2(g.x(before.beats[k]) - 40.0, low);
+    t.drag(pos2(g.x(before.beats[k]), low), to);
+    let after = grid(&t);
+    assert!((g.x(after.beats[k]) - to.x).abs() <= 1.0);
+    let moved: Vec<usize> = (0..before.beats.len())
+        .filter(|&x| (before.beats[x] - after.beats[x]).abs() > 1e-9)
+        .collect();
+    assert_eq!(moved, vec![k]);
+    assert_eq!(after.bars, before.bars);
+    assert_eq!(click_times(&t), after.beats);
 }

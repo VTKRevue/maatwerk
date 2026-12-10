@@ -152,9 +152,27 @@ nagekeken. Zie je toch iets vreemds, bijvoorbeeld een maatnummer dat niet klopt 
   schuift mee.
 - **Valt tel 1 verkeerd**: druk **G** (de balk "Rooster bewerken" gaat open onder de tijdlijn) en schuif tel 1
   met de toetsen **,** en **.** een tel vroeger of later. **Esc** of "Klaar" sluit de balk.
-- **Staat een tel net naast de muziek**: met die balk open zie je de gevonden tellen als dunne streepjes onderaan
-  de liniaal. Sleep er een: hij komt precies waar je loslaat, en klikt enkel vast op een aanslag die vlak in de
-  buurt ligt. Hou **Alt** ingedrukt om hem vrij te zetten. Zoom in als de streepjes te dicht op elkaar staan.
+- **Wat de streepjes in de liniaal zijn** (met die balk open): de **witte** streepjes zijn het rooster zelf, wat
+  de klik speelt (een langer wit streepje is tel 1, ook op de maatstreep). Een wit streepje met een **oranje
+  voetje** onderaan is een tel die je kan verslepen. Een wit streepje zonder voetje (bijvoorbeeld de halve tellen
+  bij ×2) schuift mee als de tellen ernaast verschuiven. De regel onder de knoppen van de balk zegt het ook.
+- **Staat een tel net naast de muziek**: sleep zijn oranje voetje. De witte tel en de klik gaan mee; hij komt
+  precies waar je loslaat, en klikt enkel vast op een aanslag die vlak in de buurt ligt. Hou **Alt** ingedrukt om
+  hem vrij te zetten. Een tel blijft tussen de tel ervoor en de tel erna: sleep je verder, dan stopt hij er net
+  voor. Zoom in als de streepjes te dicht op elkaar staan. In een doorgetrokken stuk (of een vertraging) worden
+  de tellen van dat stuk gewone tellen zodra je er een versleept; de andere tellen blijven staan.
+- **Meer tijd tussen twee tellen** (een fermate, een adempauze): hou **Ctrl** ingedrukt terwijl je de tel na die
+  ruimte sleept. Die tel en alle tellen erna schuiven evenveel op; enkel de ruimte ervoor wordt groter (of
+  kleiner, naar links), alle andere afstanden blijven zoals ze waren. Naast de lijn zie je hoeveel tijd erbij
+  komt ("+0,50 s") of eraf gaat ("−0,12 s"). Secties, markers en loops na die tel schuiven mee.
+- **Een geleidelijke vertraging of versnelling** (ritardando): zet de afspeelpositie op de tel 1 waar het nieuwe
+  tempo landt en kies in de balk **Meer…** → **Vertraging/versnelling tot hier…** (of rechtsklik op die plek in
+  de liniaal). Je kiest vanaf welke maat het tempo verandert; de tellen worden geleidelijk langer of korter tot de
+  laatste maatstreep precies op dat punt valt.
+- **Wat er onder de streepjes staat**: de blauwe stipjes zijn de slagen uit het drumspoor (een volle stip laag =
+  kick, een ringetje hoger = snare of tom), de groene vorm is hoe zeker Maatwerk van elke tel is (hoog en smal =
+  zeker). Versleep enkel tellen die duidelijk naast een slag liggen; een tel klikt vast op een stipje dat vlak in
+  de buurt ligt.
 - Alles is ongedaan te maken met **Ctrl + Z**.
 
 Twijfel je? Laat het rooster zoals het is en zet een marker ("maat 52 klopt niet?"), en vraag het aan wie het

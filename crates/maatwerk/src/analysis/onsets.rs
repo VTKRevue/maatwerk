@@ -258,9 +258,132 @@ pub fn drum_cues(pcm: &[f32], sample_rate: u32) -> DrumCues {
     }
 }
 
+/// The attack of the hit found at `t` in interleaved stereo `pcm` (0.4.2 B). [`drum_cues`] works on 46 ms frames
+/// 10 ms apart: its hits come 7–15 ms before the attack. This is the middle of the steepest rise of the level
+/// (log energy of 2 ms windows, 1 ms steps: a window over the one 4 ms earlier), searched from 30 ms before `t` to
+/// 40 ms after (on the drum stems of three real songs within ±5 ms of an independent onset detector for 84–99 %
+/// of the hits; DESIGN "Changes in 0.4.2").
+/// The energy is that of the first difference of each channel (`pcm[i] − pcm[i − 2]`, a high-pass): a low kick
+/// body's zero crossings would otherwise dip the 2 ms windows and put its attack on a later half wave. No rise
+/// (silence): `t`.
+pub fn attack(pcm: &[f32], rate: u32, t: f64) -> f64 {
+    let ms = (f64::from(rate) / 1000.0).max(1.0);
+    let frames = pcm.len() / 2;
+    if frames < 2 {
+        return t;
+    }
+    let energy = |k: i64| -> f64 {
+        let at = |k: i64| ((k as f64 * ms) as i64).clamp(1, frames as i64) as usize;
+        let e: f64 = (2 * at(k)..2 * at(k + 2))
+            .map(|i| f64::from(pcm[i] - pcm[i - 2]).powi(2))
+            .sum();
+        (e + 1e-9).ln()
+    };
+    let centre = (t * 1000.0).round() as i64;
+    let rise = |k: i64| energy(k + 2) - energy(k - 2);
+    (centre - 30..=centre + 40)
+        .map(|k| (k, rise(k)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|&(_, r)| r > 0.0)
+        .map_or(t, |(k, _)| ((k as f64 + 1.0) / 1000.0).max(0.0))
+}
+
+/// The analysis grid follows the drums (0.4.2, DESIGN §6.6): beat_this's beats lie 8–25 ms after the drum
+/// attacks, the same sign in every song measured, the size per song. The median of (attack − nearest beat) over
+/// the `attacks` within [`OFFSET_NEAR_S`] of one of the sorted `beats`, clamped to ±[`OFFSET_MAX_S`], rounded to
+/// whole milliseconds; `None` with fewer than [`OFFSET_MIN_HITS`] such hits or below [`OFFSET_MIN_S`].
+pub fn beat_offset(attacks: &[f64], beats: &[f64]) -> Option<f64> {
+    let mut d: Vec<f64> = attacks
+        .iter()
+        .filter_map(|&t| {
+            let i = beats.partition_point(|&b| b < t);
+            [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|k| beats.get(k))
+                .map(|b| t - b)
+                .min_by(|x, y| x.abs().total_cmp(&y.abs()))
+        })
+        .filter(|x| x.abs() <= OFFSET_NEAR_S)
+        .collect();
+    if d.len() < OFFSET_MIN_HITS {
+        return None;
+    }
+    d.sort_by(f64::total_cmp);
+    let m = d.len() / 2;
+    let median = if d.len() % 2 == 1 {
+        d[m]
+    } else {
+        0.5 * (d[m - 1] + d[m])
+    };
+    let off = (median.clamp(-OFFSET_MAX_S, OFFSET_MAX_S) * 1000.0).round() / 1000.0;
+    (off.abs() >= OFFSET_MIN_S).then_some(off)
+}
+
+/// [`beat_offset`]: a hit this close to a beat counts.
+pub const OFFSET_NEAR_S: f64 = 0.06;
+/// [`beat_offset`]: at least this many hits near a beat.
+pub const OFFSET_MIN_HITS: usize = 50;
+/// [`beat_offset`]: at most this far.
+pub const OFFSET_MAX_S: f64 = 0.04;
+/// [`beat_offset`]: less than this is none.
+pub const OFFSET_MIN_S: f64 = 0.003;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A low (50 Hz) kick that starts on its peak (off a zero crossing) over a noise floor, at 44.1 kHz: the
+    /// attack lands within 5 ms of its start from where `drum_cues` puts it (before) and from after it. Silence
+    /// leaves the time as it is.
+    #[test]
+    fn a_low_kick_attack_lands_on_its_start() {
+        let rate = SR;
+        let start = 0.5;
+        let floor = noise(2 * rate as usize, 7);
+        let pcm: Vec<f32> = (0..rate as usize)
+            .flat_map(|n| {
+                let t = n as f64 / f64::from(rate);
+                let s = t - start;
+                let kick = if s >= 0.0 {
+                    (-s / 0.15).exp() * (2.0 * std::f64::consts::PI * 50.0 * s).cos() * 0.8
+                } else {
+                    0.0
+                };
+                let v = kick as f32 + 0.002 * floor[2 * n];
+                [v, v]
+            })
+            .collect();
+        for guess in [start - 0.015, start - 0.005, start + 0.010, start + 0.025] {
+            let a = attack(&pcm, rate, guess);
+            assert!((a - start).abs() <= 0.005, "from {guess}: {a}");
+        }
+        let silence = vec![0.0f32; 2 * rate as usize];
+        assert_eq!(attack(&silence, rate, 0.5), 0.5);
+        assert_eq!(attack(&[], rate, 0.5), 0.5);
+    }
+
+    #[test]
+    fn the_beat_offset_is_the_median_lag_of_the_hits() {
+        let beats: Vec<f64> = (0..200).map(|k| 1.0 + 0.5 * f64::from(k)).collect();
+        // Hits 20 ms before every beat (a few further off), and some far from any beat.
+        let mut hits: Vec<f64> = beats
+            .iter()
+            .enumerate()
+            .map(|(k, b)| b - 0.020 + if k % 10 == 0 { 0.008 } else { 0.0 })
+            .collect();
+        hits.extend(beats.iter().map(|b| b + 0.25));
+        hits.sort_by(f64::total_cmp);
+        assert_eq!(beat_offset(&hits, &beats), Some(-0.020));
+        // Too few hits near a beat: none.
+        assert_eq!(beat_offset(&hits[..2 * 49], &beats[..49]), None);
+        // Clamped to ±40 ms.
+        let late: Vec<f64> = beats.iter().map(|b| b + 0.055).collect();
+        assert_eq!(beat_offset(&late, &beats), Some(0.040));
+        // Under 3 ms: none.
+        let close: Vec<f64> = beats.iter().map(|b| b - 0.002).collect();
+        assert_eq!(beat_offset(&close, &beats), None);
+    }
 
     #[test]
     fn adtof_txt_classes() {
