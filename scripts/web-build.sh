@@ -85,7 +85,7 @@ fi
 echo "== staged in $MW_WEB_OUT"
 ls -l "$MW_WEB_OUT/mw_web_bg.wasm" "$MW_WEB_OUT/mw_web.js" "$MW_WEB_OUT/mw_web_engine.wasm"
 if [[ -n "${MW_WEB_BUNDLE:-}" ]]; then
-  files=(index.html main.js engine-worker.js output-worklet.js mw_web.js mw_web_bg.wasm mw_web_engine.wasm)
+  files=(index.html main.js engine-worker.js output-worklet.js k2-worker.js mw_web.js mw_web_bg.wasm mw_web_engine.wasm)
   tar -czf "$MW_WEB_BUNDLE" --owner=0 --group=0 --mode=a+rX,u+w -C "$MW_WEB_OUT" "${files[@]}"
   echo "== bundle $MW_WEB_BUNDLE ($(du -h "$MW_WEB_BUNDLE" | cut -f1))"
 fi

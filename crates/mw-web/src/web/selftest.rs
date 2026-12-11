@@ -467,6 +467,34 @@ async fn steps(report: &mut Value) -> Result<(), String> {
     screenshot("7-eq").await;
     app(|a| a.app.ctrl.close_eq()).await?;
 
+    // The spectrum above the piano (W3b): the drawer open while playing, live frames from the analysis worker.
+    app(|a| {
+        // A track with sound all through (the first stem, the vocals, may rest just here).
+        a.app.piano.spectrum_track = Some(mw_core::mixer::TrackId::new("other"));
+        a.app.ctrl.run_action(Action::PanelPiano)
+    })
+    .await?;
+    let t_piano = now_ms();
+    let k2_ready = wait(15_000.0, || {
+        try_app(|a| a.app.ctrl.selection_spectrum.latest().is_some()).unwrap_or(false)
+    })
+    .await;
+    let k2_first_ms = now_ms() - t_piano;
+    let mut k2 = sample(3000.0).await?;
+    let done = try_app(|a| a.app.ctrl.selection_spectrum.latest()).flatten();
+    k2["k2"] = json!({
+        "first_result_ms": k2_ready.then_some(k2_first_ms),
+        "live": done.as_ref().map(|d| d.key.live.is_some()),
+        "silent": done.as_ref().map(|d| d.spectrum.silent),
+        "peaks": done.as_ref().map(|d| d.clean.peaks.clone()),
+        "top_dbfs": done.as_ref().map(|d| d.spectrum.top_dbfs),
+        "compute_ms": done.as_ref().map(|d| d.ms),
+        "track": done.as_ref().map(|d| d.key.track.as_str().to_owned()),
+    });
+    phases.insert("piano_k2".into(), k2);
+    screenshot("7b-klavier").await;
+    app(|a| a.app.ctrl.run_action(Action::PanelPiano)).await?;
+
     // Another song while this one plays (stretched: the worker's hardest case): it plays on while the next one
     // loads.
     exec(TransportCmd::SetSpeed { speed: 0.7 }).await?;

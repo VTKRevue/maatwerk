@@ -130,7 +130,7 @@ impl K2Source {
 }
 
 /// `k2_speed`: the live spectrum's longest window (K2): shorter reacts faster, longer resolves low notes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum K2Speed {
     /// At most 0,25 s: semitones apart down to about C3.
     Fast,

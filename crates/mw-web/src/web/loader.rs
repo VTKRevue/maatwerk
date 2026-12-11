@@ -84,6 +84,10 @@ pub(crate) struct TrackReport {
 pub struct Host;
 
 impl api::WebHost for Host {
+    fn k2(&self) -> Option<Box<dyn maatwerk::ui::selection_spectrum::K2Remote>> {
+        Some(Box::new(super::k2::WebK2))
+    }
+
     fn request_song(&self, show_id: &str, key: &str) {
         let rt = rt();
         let seq = {

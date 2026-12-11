@@ -397,6 +397,7 @@ fn on_message(data: &JsValue) {
             }
         }
         "env" => loader::on_env(data),
+        "mono" => super::k2::forward_mono(data),
         "loaded" => engine::on_loaded(&field(data, "song").as_string().unwrap_or_default()),
         "spectrum" => {
             if let Some(f) = json_field(data, "f") {

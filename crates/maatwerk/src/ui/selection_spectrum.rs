@@ -23,6 +23,10 @@
 //!   drops jobs that a newer one replaced and publishes the latest result. Results carry the track-set
 //!   generation, so a result for the previous song never shows. Nothing is computed while the drawer is closed
 //!   (only the drawer asks).
+//! - **The browser version** (W3b) has no threads and its UI does not hold the PCM: [`K2Core`] (the analysis
+//!   without a thread) runs in its own Web Worker there (crates/mw-web, `web/site/k2-worker.js`), fed with the
+//!   mono sums the audio worker makes while it converts a track; [`SelectionSpectrum::set_remote`] connects the
+//!   UI's side to it ([`K2Remote`]).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -44,7 +48,7 @@ pub const LIVE_HZ: f64 = 15.0;
 const GRIDLESS_HALF_S: f64 = 1.0;
 
 /// What to analyse.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     /// Track-set generation ([`SelectionSpectrum::set_tracks`] counts).
     pub generation: u64,
@@ -67,7 +71,7 @@ impl Key {
 }
 
 /// A finished analysis.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Done {
     pub key: Key,
     /// The raw spectrum ("ruw"; its `silent` and `top_dbfs` hold for both).
@@ -94,10 +98,91 @@ struct Shared {
     computed: u64,
 }
 
+/// The browser version's analysis worker, as the UI's side sees it (crates/mw-web implements it).
+pub trait K2Remote {
+    /// New tracks (track-set `generation`): the worker gets their analysis copies from the audio worker.
+    fn tracks(&self, generation: u64, ids: &[TrackId]);
+    /// Compute `key` (asked at controller time `now`, `playing` or not).
+    fn compute(&self, key: &Key, now: f64, playing: bool);
+    /// The latest result the worker sent.
+    fn latest(&self) -> Option<Done>;
+}
+
+/// The analysis without a thread: the tracks' analysis copies, the analysers and the live smoothing. The
+/// desktop's `mw-k2` thread runs it, and the browser version's analysis worker.
+#[derive(Default)]
+pub struct K2Core {
+    mono: HashMap<TrackId, Arc<MonoTrack>>,
+    analyzers: HashMap<(u64, Option<K2Speed>), SemitoneAnalyzer>,
+    smoother: Smoother,
+    /// Live smoothing: the frame it continues, and when (controller time).
+    live_prev: Option<(Key, f64)>,
+}
+
+impl K2Core {
+    /// Forgets the tracks (a new track set).
+    pub fn clear(&mut self) {
+        self.mono.clear();
+        self.live_prev = None;
+    }
+
+    /// The analysis copy of track `id`.
+    pub fn insert(&mut self, id: TrackId, mono: Arc<MonoTrack>) {
+        self.mono.insert(id, mono);
+    }
+
+    pub fn has(&self, id: &TrackId) -> bool {
+        self.mono.contains_key(id)
+    }
+
+    /// Analyses `k` (a track without a copy reads as silent); `now`: controller time, `playing`: whether a live
+    /// frame is smoothed on from the previous one.
+    pub fn compute(&mut self, k: Key, now: f64, playing: bool) -> Done {
+        let t0 = web_time::Instant::now();
+        // A track that is unknown or too low in rate for the keys (the demo's) reads as silent.
+        let (analyzers, smoother, live_prev) = (&mut self.analyzers, &mut self.smoother, &self.live_prev);
+        let amp = self.mono.get(&k.track).and_then(|track| {
+            let a = match analyzers.entry((track.rate.to_bits(), k.live)) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(match k.live {
+                    Some(speed) => SemitoneAnalyzer::live(track.rate, speed.max_window_s())?,
+                    None => SemitoneAnalyzer::new(track.rate)?,
+                }),
+            };
+            if k.live.is_none() {
+                return a.amplitudes(track, k.start, k.end);
+            }
+            // Live: smoothed while playing on from the previous frame (same view, a little later); a jump,
+            // another track or a paused frame starts afresh.
+            let amp = a.amplitudes_ending_at(track, k.end);
+            let dt = (live_prev.as_ref())
+                .filter(|(p, t)| {
+                    playing && p.same_view(&k) && (0.0..=1.0).contains(&(k.end - p.end)) && now > *t
+                })
+                .map(|(_, t)| (now - t).min(0.5));
+            Some(smoother.push(&amp, dt).to_vec())
+        });
+        let spectrum =
+            (amp.as_deref()).map_or_else(SemitoneSpectrum::silence, SemitoneSpectrum::from_amplitudes);
+        let clean = spectrum.cleaned(amp.as_deref().unwrap_or_default());
+        if k.live.is_some() {
+            self.live_prev = Some((k.clone(), now));
+        }
+        Done {
+            key: k,
+            spectrum,
+            clean,
+            ms: t0.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
+}
+
 /// The analysis thread and the UI's side of it (owned by the controller).
 #[derive(Default)]
 pub struct SelectionSpectrum {
     tx: Option<Sender<Job>>,
+    /// The browser version: its analysis worker instead of the thread.
+    remote: Option<Box<dyn K2Remote>>,
     shared: Arc<Mutex<Shared>>,
     generation: u64,
     /// The selection the UI wants, and since when.
@@ -116,6 +201,16 @@ impl std::fmt::Debug for SelectionSpectrum {
 }
 
 impl SelectionSpectrum {
+    /// The browser version: analyse in its worker (`remote`) instead of a thread.
+    pub fn set_remote(&mut self, remote: Box<dyn K2Remote>) {
+        self.remote = Some(remote);
+    }
+
+    /// Whether an analysis worker of the browser version computes.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
     /// New tracks (a song was loaded, or stems attached). Starts the thread on first use.
     pub fn set_tracks(&mut self, tracks: &[TrackPcm]) {
         self.generation += 1;
@@ -123,6 +218,11 @@ impl SelectionSpectrum {
         self.wanted = None;
         if let Ok(mut s) = self.shared.lock() {
             s.done = None;
+        }
+        if let Some(r) = &self.remote {
+            let ids: Vec<TrackId> = tracks.iter().map(|t| t.id.clone()).collect();
+            r.tracks(self.generation, &ids);
+            return;
         }
         let onset = (tracks.iter().find(|t| t.id.as_str() == "original")).or_else(|| tracks.first());
         self.onset_track = onset.map(|t| t.id.clone());
@@ -171,11 +271,14 @@ impl SelectionSpectrum {
             }
             _ => now - since >= DEBOUNCE_S,
         };
-        if due
-            && self.sent.as_ref() != Some(k)
-            && let Some(tx) = &self.tx
-        {
-            let _ = tx.send(Job::Compute(k.clone(), now, playing));
+        if due && self.sent.as_ref() != Some(k) && (self.tx.is_some() || self.remote.is_some()) {
+            match (&self.remote, &self.tx) {
+                (Some(r), _) => r.compute(k, now, playing),
+                (None, Some(tx)) => {
+                    let _ = tx.send(Job::Compute(k.clone(), now, playing));
+                }
+                (None, None) => {}
+            }
             self.sent = Some(k.clone());
             self.sent_at = now;
         }
@@ -202,7 +305,10 @@ impl SelectionSpectrum {
 
     /// The latest result (possibly for an older selection of the same track set).
     pub fn latest(&self) -> Option<Done> {
-        let d = self.shared.lock().ok()?.done.clone()?;
+        let d = match &self.remote {
+            Some(r) => r.latest()?,
+            None => self.shared.lock().ok()?.done.clone()?,
+        };
         (d.key.generation == self.generation).then_some(d)
     }
 
@@ -211,7 +317,7 @@ impl SelectionSpectrum {
         let Some((k, _)) = &self.wanted else {
             return false;
         };
-        self.tx.is_some() && self.latest().is_none_or(|d| &d.key != k)
+        (self.tx.is_some() || self.remote.is_some()) && self.latest().is_none_or(|d| &d.key != k)
     }
 }
 
@@ -219,12 +325,8 @@ impl SelectionSpectrum {
 fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
     let mut generation = 0;
     let mut raw: Vec<(TrackId, u32, Arc<[f32]>)> = Vec::new();
-    let mut mono: HashMap<TrackId, Arc<MonoTrack>> = HashMap::new();
-    let mut analyzers: HashMap<(u64, Option<K2Speed>), SemitoneAnalyzer> = HashMap::new();
+    let mut core = K2Core::default();
     let mut compute: Option<(Key, f64, bool)> = None;
-    // Live smoothing: the frame it continues, and when (controller time).
-    let mut smoother = Smoother::default();
-    let mut live_prev: Option<(Key, f64)> = None;
     loop {
         // Block only when there is nothing left to prepare or compute.
         let job = if raw.is_empty() && compute.is_none() {
@@ -245,7 +347,7 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
                     Job::Tracks(g, list) => {
                         generation = g;
                         raw = list;
-                        mono.clear();
+                        core.clear();
                         compute = None;
                         if let Ok(mut s) = shared.lock() {
                             s.generation = g;
@@ -276,49 +378,15 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
             {
                 s.mono.insert(id.clone(), Arc::clone(&m));
             }
-            mono.insert(id, m);
+            core.insert(id, m);
             continue;
         }
         let Some((k, now, playing)) = compute.take() else {
             continue;
         };
-        let t0 = web_time::Instant::now();
-        // A track that is unknown or too low in rate for the keys (the demo's) reads as silent.
-        let amp = mono.get(&k.track).and_then(|track| {
-            let a = match analyzers.entry((track.rate.to_bits(), k.live)) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(match k.live {
-                    Some(speed) => SemitoneAnalyzer::live(track.rate, speed.max_window_s())?,
-                    None => SemitoneAnalyzer::new(track.rate)?,
-                }),
-            };
-            if k.live.is_none() {
-                return a.amplitudes(track, k.start, k.end);
-            }
-            // Live: smoothed while playing on from the previous frame (same view, a little later); a jump,
-            // another track or a paused frame starts afresh.
-            let amp = a.amplitudes_ending_at(track, k.end);
-            let dt = (live_prev.as_ref())
-                .filter(|(p, t)| {
-                    playing && p.same_view(&k) && (0.0..=1.0).contains(&(k.end - p.end)) && now > *t
-                })
-                .map(|(_, t)| (now - t).min(0.5));
-            Some(smoother.push(&amp, dt).to_vec())
-        });
-        let spectrum =
-            (amp.as_deref()).map_or_else(SemitoneSpectrum::silence, SemitoneSpectrum::from_amplitudes);
-        let clean = spectrum.cleaned(amp.as_deref().unwrap_or_default());
-        if k.live.is_some() {
-            live_prev = Some((k.clone(), now));
-        }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let done = core.compute(k, now, playing);
         if let Ok(mut s) = shared.lock() {
-            s.done = Some(Done {
-                key: k,
-                spectrum,
-                clean,
-                ms,
-            });
+            s.done = Some(done);
             s.computed += 1;
         }
     }
@@ -385,6 +453,76 @@ pub fn selection(app: &MaatwerkApp, source: K2Source) -> Option<(f64, f64, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser version's analysis worker (W3b), faked: what the UI's side sends, and its answers.
+    #[derive(Default, Clone)]
+    struct Fake(Arc<Mutex<(Vec<String>, Option<Done>)>>);
+
+    impl K2Remote for Fake {
+        fn tracks(&self, generation: u64, ids: &[TrackId]) {
+            let ids: Vec<&str> = ids.iter().map(TrackId::as_str).collect();
+            self.0
+                .lock()
+                .unwrap()
+                .0
+                .push(format!("tracks {generation} {ids:?}"));
+        }
+        fn compute(&self, key: &Key, _now: f64, playing: bool) {
+            self.0
+                .lock()
+                .unwrap()
+                .0
+                .push(format!("compute {} {} {playing}", key.generation, key.track));
+        }
+        fn latest(&self) -> Option<Done> {
+            self.0.lock().unwrap().1.clone()
+        }
+    }
+
+    #[test]
+    fn the_browser_versions_worker_gets_the_tracks_and_the_selections() {
+        let fake = Fake::default();
+        let mut k2 = SelectionSpectrum::default();
+        k2.set_remote(Box::new(fake.clone()));
+        assert!(k2.is_remote());
+        let track = |id: &str| TrackPcm {
+            id: TrackId::new(id),
+            role: None,
+            sample_rate: 48_000,
+            pcm: Arc::from(Vec::new()),
+        };
+        k2.set_tracks(&[track("vocals"), track("bass")]);
+        let key = Key {
+            generation: k2.generation(),
+            track: TrackId::new("bass"),
+            start: 10.0,
+            end: 10.0,
+            live: Some(K2Speed::Normal),
+        };
+        k2.want(key.clone(), 1.0, true);
+        assert!(k2.pending(), "asked, no answer yet");
+        // An answer of an older track set does not count.
+        let silent = |k: Key| Done {
+            key: k,
+            spectrum: SemitoneSpectrum::silence(),
+            clean: SemitoneSpectrum::silence(),
+            ms: 0.1,
+        };
+        fake.0.lock().unwrap().1 = Some(silent(Key {
+            generation: 0,
+            ..key.clone()
+        }));
+        assert!(k2.latest().is_none());
+        fake.0.lock().unwrap().1 = Some(silent(key.clone()));
+        assert!(k2.latest().is_some() && !k2.pending());
+        // Its JSON survives the trip (a silent spectrum's −∞).
+        let back: Done = serde_json::from_str(&serde_json::to_string(&silent(key)).unwrap()).unwrap();
+        assert_eq!(back.spectrum, SemitoneSpectrum::silence());
+        assert_eq!(
+            fake.0.lock().unwrap().0,
+            ["tracks 1 [\"vocals\", \"bass\"]", "compute 1 bass true"]
+        );
+    }
 
     /// Review P3 MIDI 14: the grid editor's onsets come from the original's mono analysis copy (not a kept stereo
     /// f32 copy), within a few ms; another track does not count.

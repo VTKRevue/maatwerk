@@ -1,7 +1,13 @@
 """Beheer (beheerders only): upload a package, see it processed; who has access; the log."""
 
+import json
 import shutil
+from datetime import timedelta
 from functools import wraps
+
+from django.conf import settings
+from django.http import JsonResponse
+from django.utils import timezone
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
@@ -39,12 +45,11 @@ def packages(request):
 
 
 def _upload(request):
+    """The form's own upload (one request; without JavaScript). The page uploads in chunks instead (below)."""
     f = request.FILES.get("pakket")
     if f is None:
         messages.error(request, "Kies een pakket (.maatwerkpakket).")
         return redirect("beheer_packages")
-    from django.conf import settings
-
     if f.size > settings.MAX_PACKAGE_BYTES:
         messages.error(request, f"Het pakket is te groot ({f.size / 1024**3:.1f} GB).")
         return redirect("beheer_packages")
@@ -72,6 +77,101 @@ def _upload(request):
                                   f"{len(show['songs'])} nummers ({package.size / 1e6:.0f} MB).")
     messages.success(request, "Pakket ontvangen. De sporen worden nu omgezet; dat duurt enkele minuten.")
     return redirect("beheer_packages")
+
+
+# --- Uploading in chunks (static/js/upload.js) ---------------------------------------------------------------------
+#
+# start: {name, size} → {id, received, chunk}; an unfinished upload of the same file by the same beheerder resumes
+# (its bytes on disk count). chunk?offset=N: the next bytes, appended when N is what the server has (else 409 with
+# what it has: a retried chunk that did arrive). done: checks the package and hands it to the worker.
+
+#: An upload left unfinished this long is removed (run_worker).
+ABANDONED = timedelta(days=2)
+
+
+def _err(message, status=400):
+    return JsonResponse({"error": message}, status=status)
+
+
+@beheerder_required
+@require_POST
+def upload_start(request):
+    try:
+        data = json.loads(request.body)
+        name, size = str(data["name"])[:255], int(data["size"])
+    except (ValueError, KeyError, TypeError):
+        return _err("Onleesbare vraag.")
+    if size <= 0:
+        return _err("Het bestand is leeg.")
+    if size > settings.MAX_PACKAGE_BYTES:
+        return _err(f"Het pakket is te groot ({size / 1024**3:.1f} GB).")
+    p = (Package.objects.filter(status=Package.Status.UPLOADING, name=name, size=size, uploaded_by=request.user)
+         .order_by("-uploaded_at").first())
+    if p is None or not p.original.is_file():
+        p = Package.objects.create(name=name, size=size, uploaded_by=request.user, status=Package.Status.UPLOADING)
+        p.folder.mkdir(parents=True, exist_ok=True)
+        p.original.touch()
+    p.received = p.original.stat().st_size
+    p.save(update_fields=["received"])
+    return JsonResponse({"id": p.pk, "received": p.received, "chunk": settings.UPLOAD_CHUNK})
+
+
+@beheerder_required
+@require_POST
+def upload_chunk(request, pk):
+    p = Package.objects.filter(pk=pk, status=Package.Status.UPLOADING).first()
+    if p is None or not p.original.is_file():
+        return _err("Deze upload bestaat niet meer: begin opnieuw.", 404)
+    try:
+        offset = int(request.GET["offset"])
+    except (KeyError, ValueError):
+        return _err("Geen positie.")
+    have = p.original.stat().st_size
+    if offset != have:
+        return JsonResponse({"received": have}, status=409)
+    data = request.body
+    if have + len(data) > p.size:
+        return _err("Meer data dan het bestand groot is.")
+    with open(p.original, "ab") as f:
+        f.write(data)
+    p.received = have + len(data)
+    p.save(update_fields=["received"])
+    return JsonResponse({"received": p.received})
+
+
+@beheerder_required
+@require_POST
+def upload_done(request, pk):
+    p = Package.objects.filter(pk=pk, status=Package.Status.UPLOADING).first()
+    if p is None or not p.original.is_file():
+        return _err("Deze upload bestaat niet meer: begin opnieuw.", 404)
+    if p.original.stat().st_size != p.size:
+        return _err("Het pakket is nog niet volledig ontvangen.")
+    try:
+        show = processing.inspect(p.original)
+    except processing.PackageError as e:
+        shutil.rmtree(p.folder, ignore_errors=True)
+        p.delete()
+        return _err(str(e))
+    p.status = Package.Status.WAITING
+    p.received = p.size
+    p.save(update_fields=["status", "received"])
+    audit(request.user, "pakket", f"Pakket {p.name} geüpload: {show.get('title') or show['id']}, "
+                                  f"{len(show['songs'])} nummers ({p.size / 1e6:.0f} MB).")
+    messages.success(request, "Pakket ontvangen. De sporen worden nu omgezet; dat duurt enkele minuten.")
+    return JsonResponse({"ok": True})
+
+
+def remove_abandoned(now=None) -> int:
+    """Uploads left unfinished for ABANDONED (the worker calls this)."""
+    old = Package.objects.filter(status=Package.Status.UPLOADING,
+                                 uploaded_at__lt=(now or timezone.now()) - ABANDONED)
+    n = 0
+    for p in old:
+        shutil.rmtree(p.folder, ignore_errors=True)
+        p.delete()
+        n += 1
+    return n
 
 
 @beheerder_required

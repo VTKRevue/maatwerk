@@ -87,6 +87,11 @@ pub(crate) fn on_frame() {
 }
 
 impl Mirror {
+    /// `<show id>/<song key>` of the song whose tracks the worker has (or is getting).
+    pub(crate) fn song_key(&self) -> Option<String> {
+        self.song.as_ref().map(|s| s.song.clone())
+    }
+
     /// The playhead's report jitter (`?debug=1`).
     pub(crate) fn playhead_jitter(&self) -> crate::playhead::Jitter {
         self.playhead.jitter()

@@ -91,7 +91,6 @@ pub struct MonoTrack {
 impl MonoTrack {
     /// Mono sum of interleaved stereo `pcm` at `rate`, resampled to [`ANALYSIS_RATE`] (a lower rate is kept).
     pub fn from_stereo(pcm: &[f32], rate: u32) -> MonoTrack {
-        let rate = rate.max(1);
         let mono: Vec<f32> = pcm
             .chunks_exact(2)
             .map(|c| {
@@ -99,10 +98,17 @@ impl MonoTrack {
                 if s.is_finite() { s } else { 0.0 }
             })
             .collect();
+        MonoTrack::from_mono(&mono, rate)
+    }
+
+    /// A mono sum made elsewhere (the browser version's audio worker: `(L + R) / 2` at `rate`), resampled as
+    /// [`MonoTrack::from_stereo`] does.
+    pub fn from_mono(mono: &[f32], rate: u32) -> MonoTrack {
+        let rate = rate.max(1);
         let to = ANALYSIS_RATE.min(rate);
         MonoTrack {
             rate: f64::from(to),
-            samples: mw_audio::resample::resample_mono(&mono, rate, to),
+            samples: mw_audio::resample::resample_mono(mono, rate, to),
         }
     }
 
@@ -134,8 +140,8 @@ impl MonoTrack {
     }
 }
 
-/// Levels per key of one selection.
-#[derive(Debug, Clone, PartialEq)]
+/// Levels per key of one selection (serde: the browser version's analysis worker sends it to the UI as JSON).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SemitoneSpectrum {
     /// dB below the loudest key, per key `LOW..=HIGH` (0 = loudest, ≥ [`FLOOR_DB`]); all at the floor when
     /// silent.
@@ -145,7 +151,22 @@ pub struct SemitoneSpectrum {
     /// The selection holds (almost) no sound: its loudest key is below [`SILENT_DBFS`].
     pub silent: bool,
     /// Level of the loudest key (dBFS; a full-scale sine on a key reads 0).
+    #[serde(with = "minus_infinity")]
     pub top_dbfs: f32,
+}
+
+/// JSON has no −∞ (a silent selection's `top_dbfs`): written as −1e30, read back as −∞.
+mod minus_infinity {
+    const FAR: f32 = -1e30;
+
+    pub fn serialize<S: serde::Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(if v.is_finite() { *v } else { FAR })
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        let v: f32 = serde::Deserialize::deserialize(d)?;
+        Ok(if v <= FAR { f32::NEG_INFINITY } else { v })
+    }
 }
 
 impl SemitoneSpectrum {

@@ -6,7 +6,9 @@ Het rekenwerk (vertragen, mixen, EQ) gebeurt in de browser van het bandlid; de s
 - **Inloggen** met Google, via het gedeelde pakket `revue-login` (zoals Shiften). Binnen mag: wie in Shiften in de
   werkgroep Muziek zit (Maatwerk vraagt het bij het inloggen aan Shiften), wie op de lijst van **Beheer → Toegang**
   staat, en de beheerders.
-- **Beheer → Pakketten**: een pakket uit de desktop-app (**Pakket maken…**) uploaden. De server controleert het,
+- **Beheer → Pakketten**: een pakket uit de desktop-app (**Pakket maken…**) uploaden, in stukken van 4 MB met een
+  voortgangsbalk; een stuk dat mislukt wordt opnieuw geprobeerd, en een afgebroken upload gaat verder als je
+  hetzelfde bestand opnieuw kiest. De server controleert het,
   pakt het uit en zet de sporen om naar Opus (±25 MB per nummer in plaats van ±90 MB in FLAC). Een nieuwer pakket
   van dezelfde show vervangt het vorige; het originele pakket blijft downloadbaar voor de desktop-app.
 - **De webapp** zelf komt uit de release van dezelfde versie (`maatwerk-web-<versie>.tar.gz`, gebouwd door GitHub

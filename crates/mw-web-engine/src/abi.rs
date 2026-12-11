@@ -47,6 +47,8 @@ struct State {
     out: Vec<u8>,
     scratch: Vec<f32>,
     floats: Vec<f32>,
+    /// The last converted track's mono sum (`mwe_mono_ptr`), until `mwe_mono_free`.
+    mono: Vec<f32>,
     /// `[blocks, slices, more, worst slice ms, out epoch, out epoch frame, frames out]` of the last render.
     report: [f64; 7],
 }
@@ -198,13 +200,32 @@ pub extern "C" fn mwe_pcm_finish() -> i32 {
             None => Err("engine niet gestart".into()),
         };
         match r {
-            Ok((_, _, _, env)) => {
-                s.floats = env;
+            Ok(f) => {
+                s.floats = f.envelope;
+                s.mono = f.mono;
                 s.floats.len() as i32
             }
             Err(e) => answer(s, Err(e)),
         }
     })
+}
+
+/// The last converted track's mono sum (for the analysis worker, W3b): its samples …
+#[unsafe(no_mangle)]
+pub extern "C" fn mwe_mono_ptr() -> *const f32 {
+    with(|s| s.mono.as_ptr())
+}
+
+/// … and how many.
+#[unsafe(no_mangle)]
+pub extern "C" fn mwe_mono_len() -> u32 {
+    with(|s| s.mono.len() as u32)
+}
+
+/// Drops the mono sum (JS copied it out).
+#[unsafe(no_mangle)]
+pub extern "C" fn mwe_mono_free() {
+    with(|s| s.mono = Vec::new())
 }
 
 /// `SetTracks` (`TracksMsg` JSON in the inbox); answers `Loaded` JSON.

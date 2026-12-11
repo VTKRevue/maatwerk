@@ -27,6 +27,7 @@ class Package(models.Model):
     Opus for the browser version (DATA_DIR/packages/<pk>/)."""
 
     class Status(models.TextChoices):
+        UPLOADING = "uploaden", "Wordt geüpload"
         WAITING = "wachtend", "Wacht op verwerking"
         BUSY = "bezig", "Bezig"
         READY = "klaar", "Klaar"
@@ -36,6 +37,8 @@ class Package(models.Model):
     show = models.ForeignKey(Show, null=True, blank=True, on_delete=models.CASCADE, related_name="packages")
     name = models.CharField("bestandsnaam", max_length=255)
     size = models.BigIntegerField("grootte", default=0)
+    #: Bytes of `original` received so far while uploading in chunks (library.beheer).
+    received = models.BigIntegerField("ontvangen", default=0)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     uploaded_at = models.DateTimeField("geüpload op", auto_now_add=True)
     created = models.CharField("gemaakt op (desktop)", max_length=40, blank=True)

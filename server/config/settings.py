@@ -126,8 +126,11 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 FILE_UPLOAD_MAX_MEMORY_SIZE = 4 * 1024 * 1024
 FILE_UPLOAD_TEMP_DIR = DATA_DIR / "upload-tmp"
 FILE_UPLOAD_TEMP_DIR.mkdir(exist_ok=True)
-# Largest package accepted (bytes); the proxy needs at least this as client_max_body_size.
+# Largest package accepted (bytes). Beheer uploads it in chunks of UPLOAD_CHUNK bytes (library.beheer): no request
+# is larger than that, so a proxy with a small body limit passes them, and a broken upload resumes.
 MAX_PACKAGE_BYTES = int(env("MAX_PACKAGE_MB", "3000")) * 1024 * 1024
+UPLOAD_CHUNK = 4 * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = 2 * UPLOAD_CHUNK
 
 # The browser version (index.html, main.js, the wasm modules): a release's maatwerk-web bundle, unpacked
 # (Dockerfile). Locally: what scripts/web-build.sh staged.

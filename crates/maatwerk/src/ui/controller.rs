@@ -1441,10 +1441,14 @@ impl Controller {
         self.lane_levels = (self.loaded_tracks.iter().cloned())
             .zip(envelopes.iter().map(|e| timeline::lane_levels(e)))
             .collect();
-        // Their threads analyse the PCM, which the browser version does not hold (and it has no threads).
+        // Their threads analyse the PCM, which the browser version does not hold (and it has no threads); there
+        // the spectrum above the piano has an analysis worker of its own (W3b), the drum hits are not needed
+        // (no grid editing).
         if !self.is_web() {
             self.selection_spectrum.set_tracks(&tracks);
             self.drum_hits.set_tracks(&tracks);
+        } else if self.selection_spectrum.is_remote() {
+            self.selection_spectrum.set_tracks(&tracks);
         }
         self.engine.send(EngineCommand::Pause);
         self.engine.send(EngineCommand::SetTracks(tracks));

@@ -168,3 +168,76 @@ def test_a_package_added_on_the_server(beheerder, tmp_path):
     assert Show.objects.get().current == package
     with pytest.raises(CommandError, match="geen zip"):
         call_command("add_package", str(write(tmp_path, b"nee")))
+
+
+# --- Uploading in chunks (static/js/upload.js) ---------------------------------------------------------------------
+
+def start(client, data, name="Revue 2027.maatwerkpakket"):
+    r = client.post("/beheer/pakketten/upload/", {"name": name, "size": len(data)}, content_type="application/json")
+    return r.status_code, (r.json() if r["Content-Type"].startswith("application/json") else {})
+
+
+def send(client, pk, data, offset):
+    r = client.post(f"/beheer/pakketten/upload/{pk}/deel/?offset={offset}", data,
+                    content_type="application/octet-stream")
+    return r.status_code, r.json()
+
+
+def test_a_package_uploaded_in_chunks_resumes_after_a_break(beheer_client, settings):
+    data = package_bytes()
+    settings.UPLOAD_CHUNK = 10_000
+    status, s = start(beheer_client, data)
+    assert status == 200 and s["received"] == 0
+    pk = s["id"]
+    assert send(beheer_client, pk, data[:10_000], 0) == (200, {"received": 10_000})
+    # The same chunk again (its answer got lost): the server says what it has.
+    assert send(beheer_client, pk, data[:10_000], 0) == (409, {"received": 10_000})
+    assert Package.objects.get(pk=pk).status == Package.Status.UPLOADING
+    # A break: the same file chosen again resumes there.
+    status, again = start(beheer_client, data)
+    assert (again["id"], again["received"]) == (pk, 10_000)
+    offset = 10_000
+    while offset < len(data):
+        status, r = send(beheer_client, pk, data[offset:offset + 10_000], offset)
+        assert status == 200
+        offset = r["received"]
+    # Too much data is refused.
+    assert send(beheer_client, pk, b"x", offset)[0] == 400
+    r = beheer_client.post(f"/beheer/pakketten/upload/{pk}/klaar/")
+    assert r.status_code == 200
+    run_worker()
+    assert Package.objects.get(pk=pk).status == Package.Status.READY
+    assert Show.objects.get().current_id == pk
+
+
+def test_an_unfinished_or_bad_chunked_upload_is_refused(beheer_client):
+    data = package_bytes()
+    _, s = start(beheer_client, data)
+    send(beheer_client, s["id"], data[:1000], 0)
+    r = beheer_client.post(f"/beheer/pakketten/upload/{s['id']}/klaar/")
+    assert r.status_code == 400 and "niet volledig" in r.json()["error"]
+    _, s = start(beheer_client, b"geen pakket", name="x.maatwerkpakket")
+    send(beheer_client, s["id"], b"geen pakket", 0)
+    r = beheer_client.post(f"/beheer/pakketten/upload/{s['id']}/klaar/")
+    assert r.status_code == 400 and "geen zip" in r.json()["error"]
+    assert not Package.objects.filter(pk=s["id"]).exists()
+
+
+def test_only_beheerders_upload_in_chunks_and_abandoned_uploads_go(make_user, beheer_client):
+    import datetime as dt
+
+    from django.test import Client
+
+    from library.beheer import remove_abandoned
+
+    lotte = Client()
+    lotte.force_login(make_user("lotte@vtk.be"))
+    assert start(lotte, b"abc")[0] == 403
+    _, s = start(beheer_client, b"abc")
+    folder = Package.objects.get(pk=s["id"]).folder
+    assert folder.is_dir()
+    from django.utils import timezone
+
+    assert remove_abandoned(timezone.now() + dt.timedelta(days=1)) == 0
+    assert remove_abandoned(timezone.now() + dt.timedelta(days=3)) == 1
+    assert not folder.exists() and not Package.objects.exists()

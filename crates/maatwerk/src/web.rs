@@ -96,6 +96,10 @@ pub trait WebHost {
     fn request_song(&self, show_id: &str, key: &str);
     /// The store (`crate::store::LocalStorage` in the browser).
     fn store(&self) -> Rc<dyn Store>;
+    /// The analysis worker of the spectrum above the piano (K2, W3b); `None`: no spectrum there.
+    fn k2(&self) -> Option<Box<dyn crate::ui::selection_spectrum::K2Remote>> {
+        None
+    }
 }
 
 /// The store key of the user's copy of a song ([`crate::store::key::song`]).
@@ -137,6 +141,9 @@ impl WebApp {
         let store = SharedStore(host.store());
         let mut ctrl = Controller::new(engine, EngineKind::Web);
         ctrl.web = Some(WebLink::new(store.clone()));
+        if let Some(k2) = host.k2() {
+            ctrl.selection_spectrum.set_remote(k2);
+        }
         let mut app = MaatwerkApp::new(ctrl);
         app.load_config_store(store);
         WebApp { app, host, inbox }

@@ -63,11 +63,14 @@ struct Held {
     shift: i64,
 }
 
-/// A track being converted (two passes over the same chunks: peak + envelope, then i16).
+/// A track being converted (two passes over the same chunks: peak + envelope + mono sum, then i16).
 struct Job {
     meta: PcmMeta,
     store: PlanarStoreBuilder,
     env: ShiftedEnvelope,
+    /// `(L + R) / 2` of the shifted track (as the store has it), for the analysis worker of the spectrum above the
+    /// piano (W3b; it resamples it to 11 kHz there).
+    mono: Vec<f32>,
     scanned: usize,
     pushed: usize,
 }
@@ -123,6 +126,16 @@ impl ShiftedEnvelope {
     }
 }
 
+/// A converted track (`Worker::pcm_finish`).
+pub struct Finished {
+    pub song: String,
+    pub id: String,
+    pub frames: usize,
+    pub envelope: Vec<f32>,
+    /// `(L + R) / 2` at the PCM rate, shifted and cut/padded like the store.
+    pub mono: Vec<f32>,
+}
+
 /// Everything the worker module keeps.
 pub struct Worker {
     pub engine: StepEngine,
@@ -168,6 +181,7 @@ impl Worker {
         self.job = Some(Job {
             store: PlanarStoreBuilder::shifted(meta.len, meta.rate, meta.shift),
             env: ShiftedEnvelope::new(meta.rate, meta.shift, meta.len),
+            mono: vec![0.0; meta.len],
             meta,
             scanned: 0,
             pushed: 0,
@@ -181,7 +195,20 @@ impl Worker {
         if pass == 0 {
             job.store.scan(l, r);
             job.env.push(job.scanned, l, r);
-            job.scanned += l.len().min(r.len());
+            // Source frame s plays at s − shift (kept within 0..len), as in the store and the envelope.
+            let n = l.len().min(r.len());
+            let (from, shift, len) = (job.scanned as i64, job.meta.shift, job.mono.len() as i64);
+            let lo = (shift - from).clamp(0, n as i64) as usize;
+            let hi = (shift + len - from).clamp(lo as i64, n as i64) as usize;
+            if hi > lo {
+                let at = (from + lo as i64 - shift) as usize;
+                let out = &mut job.mono[at..at + (hi - lo)];
+                for (o, (a, b)) in out.iter_mut().zip(l[lo..hi].iter().zip(&r[lo..hi])) {
+                    let s = 0.5 * (a + b);
+                    *o = if s.is_finite() { s } else { 0.0 };
+                }
+            }
+            job.scanned += n;
         } else {
             job.store.push(l, r);
             job.pushed += l.len().min(r.len());
@@ -189,9 +216,9 @@ impl Worker {
         Ok(())
     }
 
-    /// Ends the conversion: keeps the store, returns `(song, id, frames, envelope)`; the envelope is of the track
-    /// as shifted and cut/padded by the `pcm` message's `shift` and `len`.
-    pub fn pcm_finish(&mut self) -> Result<(String, String, usize, Vec<f32>), String> {
+    /// Ends the conversion: keeps the store, returns `(song, id, frames, envelope, mono)`; the envelope and the mono
+    /// sum are of the track as shifted and cut/padded by the `pcm` message's `shift` and `len`.
+    pub fn pcm_finish(&mut self) -> Result<Finished, String> {
         let job = self.job.take().ok_or("geen spoor in conversie")?;
         let frames = job.pushed;
         if job.scanned != job.meta.frames || frames != job.meta.frames {
@@ -208,7 +235,13 @@ impl Worker {
                 shift: job.meta.shift,
             },
         );
-        Ok((job.meta.song, job.meta.id, frames, env))
+        Ok(Finished {
+            song: job.meta.song,
+            id: job.meta.id,
+            frames,
+            envelope: env,
+            mono: job.mono,
+        })
     }
 
     /// `{t:"tracks"}`: sends `SetTracks` with the stores (no copy: they were shifted while converting).
@@ -398,9 +431,9 @@ mod tests {
                 w.pcm_chunk(a, b, pass).unwrap();
             }
         }
-        let (s, i, frames, env) = w.pcm_finish().unwrap();
-        assert_eq!((s.as_str(), i.as_str(), frames), (song, id, l.len()));
-        env
+        let f = w.pcm_finish().unwrap();
+        assert_eq!((f.song.as_str(), f.id.as_str(), f.frames), (song, id, l.len()));
+        f.envelope
     }
 
     #[test]
@@ -517,6 +550,44 @@ mod tests {
         run(&mut w, 3.0);
         let (st, _, lit) = w.status();
         assert!(!lit, "dark 5 s after the pause: {st}");
+    }
+
+    /// The mono sum for the analysis worker (W3b): `(L + R) / 2` of the track as shifted and cut/padded.
+    #[test]
+    fn the_mono_sum_is_of_the_shifted_track() {
+        let (l, r) = planar(20_000, 330.0);
+        for (shift, len) in [
+            (0i64, 20_000usize),
+            (-1_234, 20_000),
+            (2_345, 18_000),
+            (-500, 25_000),
+        ] {
+            let mut w = Worker::new(48_000, 250.0);
+            w.pcm_begin(PcmMeta {
+                song: "s".into(),
+                id: "t".into(),
+                rate: 48_000,
+                frames: l.len(),
+                shift,
+                len,
+            });
+            for pass in 0..2 {
+                for (a, b) in l.chunks(3_000).zip(r.chunks(3_000)) {
+                    w.pcm_chunk(a, b, pass).unwrap();
+                }
+            }
+            let mono = w.pcm_finish().unwrap().mono;
+            let sum: Vec<f32> = l
+                .iter()
+                .zip(&r)
+                .flat_map(|(&a, &b)| [0.5 * (a + b), 0.5 * (a + b)])
+                .collect();
+            let want: Vec<f32> = mw_audio::align::shift_into_arc(&sum, shift, len)
+                .chunks_exact(2)
+                .map(|c| c[0])
+                .collect();
+            assert_eq!(mono, want, "shift {shift}, len {len}");
+        }
     }
 
     #[test]

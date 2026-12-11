@@ -52,3 +52,9 @@ def test_without_a_web_bundle_the_page_says_so(client, make_user, settings, tmp_
 def test_index_without_shows(client, make_user, web):
     client.force_login(make_user())
     assert client.get("/data/index.json").json() == {"format": "maatwerk-web-index", "version": 1, "shows": []}
+
+
+def test_beheer_without_its_slash_is_redirected(beheer_client, web):
+    r = beheer_client.get("/beheer")
+    assert r.status_code == 301 and r["Location"] == "/beheer/"
+    assert beheer_client.get("/beheer/", follow=True).status_code == 200

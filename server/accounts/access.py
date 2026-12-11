@@ -48,17 +48,20 @@ def _decide(email: str) -> Decision:
     user = User.objects.filter(email=email).first()
     if user is not None and not user.is_active:
         return Decision(False)
-    if (user is not None and user.beheerder) or email in [b.lower() for b in settings.INITIAL_BEHEERDERS]:
-        return Decision(True, User.Via.BEHEERDER)
-    if Access.objects.filter(email=email).exists():
-        return Decision(True, User.Via.LIJST)
     found = shiften.member(email)
+    # Shiften's name for whoever it knows, also when they get in another way (an address guesses it wrong:
+    # lotte.desmet → "Desmet" for "De Smet").
+    names = (found.get("first_name") or "", found.get("last_name") or "") if isinstance(found, dict) else ("", "")
+    if (user is not None and user.beheerder) or email in [b.lower() for b in settings.INITIAL_BEHEERDERS]:
+        return Decision(True, User.Via.BEHEERDER, *names)
+    if Access.objects.filter(email=email).exists():
+        return Decision(True, User.Via.LIJST, *names)
     if found is shiften.UNREACHABLE:
         if user is not None and user.access_via == User.Via.SHIFTEN:
             return Decision(True, User.Via.SHIFTEN)
         return Decision(False)
     if found and set(found.get("werkgroepen") or []) & set(settings.SHIFTEN_WERKGROEPEN):
-        return Decision(True, User.Via.SHIFTEN, found.get("first_name") or "", found.get("last_name") or "")
+        return Decision(True, User.Via.SHIFTEN, *names)
     return Decision(False)
 
 

@@ -128,3 +128,17 @@ def test_ensure_beheerders(db, settings):
     settings.INITIAL_BEHEERDERS = ["Sofie@vtk.be"]
     call_command("ensure_beheerders")
     assert User.objects.get(email="sofie@vtk.be").beheerder
+
+
+def test_a_beheerder_gets_the_name_shiften_knows(db, settings, make_user):
+    settings.INITIAL_BEHEERDERS = ["lotte.desmet@vtk.be"]
+    make_user("lotte.desmet@vtk.be", beheerder=True)  # named from the address: "Lotte Desmet"
+    with shiften_says({"first_name": "Lotte", "last_name": "De Smet", "werkgroepen": ["it"]}):
+        assert refusal_reason("lotte.desmet@vtk.be") is None
+    lotte = User.objects.get(email="lotte.desmet@vtk.be")
+    assert (lotte.full_name, lotte.access_via) == ("Lotte De Smet", User.Via.BEHEERDER)
+    # Shiften down: the name stays.
+    access.forget()
+    with shiften_says(shiften.UNREACHABLE):
+        assert refusal_reason("lotte.desmet@vtk.be") is None
+    assert User.objects.get(email="lotte.desmet@vtk.be").full_name == "Lotte De Smet"

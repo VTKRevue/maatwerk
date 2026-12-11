@@ -315,6 +315,13 @@ function convert(t0) {
 			if (len < 0) throw new Error(out(-len));
 			const env = new Float32Array(mem.buffer, x.mwe_floats_ptr(), len).slice();
 			postMessage({ t: 'env', song: job.song, id: job.id, frames: job.frames, env, ms: now() - job.t0 }, [env.buffer]);
+			// The mono sum for the analysis worker of the spectrum above the piano (W3b; the page passes it on).
+			const n = x.mwe_mono_len();
+			if (n > 0) {
+				const mono = new Float32Array(mem.buffer, x.mwe_mono_ptr(), n).slice();
+				x.mwe_mono_free();
+				postMessage({ t: 'mono', song: job.song, id: job.id, rate, data: mono }, [mono.buffer]);
+			}
 			job = null;
 			if (!jobs.length) { for (const m of deferred.splice(0)) engineMsg(m); break; }
 		}

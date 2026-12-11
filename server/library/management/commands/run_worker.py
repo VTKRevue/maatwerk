@@ -2,7 +2,7 @@ import time
 
 from django.core.management.base import BaseCommand
 
-from library import processing
+from library import beheer, processing
 from library.models import Package
 
 
@@ -16,6 +16,7 @@ class Command(BaseCommand):
         # A package that was busy when the worker stopped starts again.
         Package.objects.filter(status=Package.Status.BUSY).update(status=Package.Status.WAITING, progress="")
         while True:
+            beheer.remove_abandoned()
             package = processing.next_waiting()
             if package is None:
                 if once:

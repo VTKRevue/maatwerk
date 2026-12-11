@@ -5,6 +5,7 @@
 mod audio;
 mod debug;
 mod engine;
+mod k2;
 mod loader;
 mod media;
 mod selftest;
@@ -152,6 +153,10 @@ fn crash_hook(info: &std::panic::PanicHookInfo<'_>) {
 /// Runs when the module is instantiated (`main.js`).
 #[wasm_bindgen(start)]
 pub fn start() {
+    // The analysis worker (`k2-worker.js`) instantiates this module too: there is no page to start.
+    if web_sys::window().is_none() {
+        return;
+    }
     // Before eframe's own hook (WebRunner::new), which calls this one first.
     std::panic::set_hook(Box::new(crash_hook));
     wasm_bindgen_futures::spawn_local(async {
@@ -206,6 +211,9 @@ async fn run() -> Result<(), JsValue> {
     RT.with(|r| *r.borrow_mut() = Some(Rc::clone(&runtime)));
     audio::start(&runtime, &document)?;
     media::install();
+    if let Err(e) = k2::start() {
+        log(&format!("mw-web: no spectrum above the piano ({})", js_err(e)));
+    }
     if runtime.params.debug {
         debug::install(&document)?;
     }

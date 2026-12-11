@@ -1,14 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Pakketten · Maatwerk{% endblock %}
-{% block head %}{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% load static %}
+{% block head %}<script src="{% static 'js/upload.js' %}" defer></script>{% endblock %}
 {% block content %}
 <h1>Pakketten</h1>
-<form class="card" method="post" enctype="multipart/form-data">
+<form class="card" id="upload" method="post" enctype="multipart/form-data"
+      data-start="{% url 'beheer_upload_start' %}" data-chunk="{% url 'beheer_upload_chunk' 0 %}"
+      data-done="{% url 'beheer_upload_done' 0 %}" data-busy="{{ busy|yesno:'1,0' }}">
   {% csrf_token %}
   <p style="margin-top:0">Maak in de desktop-app <b>Pakket maken…</b> en upload het hier. Een nieuwer pakket van dezelfde
   show vervangt het vorige; wat elk bandlid zelf aanpaste, blijft.</p>
   <input type="file" name="pakket" accept=".maatwerkpakket,.zip" required>
   <button class="primary">Uploaden</button>
+  <progress id="upload-bar" max="1" value="0" hidden style="width:100%;margin-top:.8rem"></progress>
+  <p id="upload-text" class="muted" style="margin-bottom:0"></p>
 </form>
 
 <h2>Geüpload</h2>
@@ -19,7 +24,7 @@
     <td>{{ p.name }}<br><span class="muted">{{ p.size|filesizeformat }}{% if p.served_bytes %} → {{ p.served_bytes|filesizeformat }} in de browser{% endif %}</span></td>
     <td>{% if p.show %}{{ p.show.title }} <span class="muted">· {{ p.songs.count }} nummers</span>{% else %}–{% endif %}
         {% if p.pk in current %}<br><span class="chip">online</span>{% endif %}</td>
-    <td class="status-{{ p.status }}">{{ p.get_status_display }}{% if p.progress %}<br><span class="muted">{{ p.progress }}</span>{% endif %}
+    <td class="status-{{ p.status }}">{{ p.get_status_display }}{% if p.status == 'uploaden' %}<br><span class="muted">{{ p.received|filesizeformat }} van {{ p.size|filesizeformat }}; kies het bestand opnieuw om verder te gaan</span>{% endif %}{% if p.progress %}<br><span class="muted">{{ p.progress }}</span>{% endif %}
         {% if p.error %}<br><span class="muted">{{ p.error }}</span>{% endif %}</td>
     <td>{{ p.uploaded_at|date:"j M Y H:i" }}<br><span class="muted">{{ p.uploaded_by.full_name }}</span></td>
     <td>
