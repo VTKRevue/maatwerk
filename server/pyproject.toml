@@ -1,0 +1,37 @@
+[project]
+name = "maatwerk-server"
+version = "0.1.0"
+description = "Maatwerk in de browser: de server (login, pakketten, sporen)"
+requires-python = ">=3.13"
+dependencies = [
+    "django>=5.2,<5.3",
+    "django-allauth[socialaccount]>=65.19.7",
+    "gunicorn>=26.2.0",
+    "requests>=2.34.2",
+    "revue-login",
+    "uvicorn-worker>=0.4.0",
+    "whitenoise>=6.12.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-django>=4.14.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+revue-login = { git = "ssh://git@github.com/VTKRevue/revue-login.git", tag = "v0.1.0" }
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.test_settings"
+python_files = ["test_*.py"]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore:No directory at:UserWarning",
+    # The test client reads the streamed files (async generators, core.files) synchronously.
+    "ignore:StreamingHttpResponse must consume asynchronous iterators:Warning",
+]

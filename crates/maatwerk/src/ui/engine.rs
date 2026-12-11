@@ -12,7 +12,7 @@
 //! tests can assert what was sent ([`FakeProbe`]).
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use web_time::Instant;
 
 use mw_audio::dsp::eq::response_db;
 use mw_audio::facade::{
@@ -31,6 +31,8 @@ pub enum EngineKind {
     NoDevice,
     /// The simulated engine (no audio).
     Fake,
+    /// The browser version's engine in a Web Worker (W3a).
+    Web,
 }
 
 impl EngineKind {
@@ -38,13 +40,16 @@ impl EngineKind {
     pub fn label(self) -> &'static str {
         match self {
             EngineKind::Device => "geluidskaart",
+            EngineKind::Web => "browser",
             EngineKind::NoDevice => "geen geluidskaart gevonden: geen geluid",
             EngineKind::Fake => "geen geluid (testengine)",
         }
     }
 }
 
-/// Starts the audio engine (see the module docs for the choice).
+/// Starts the audio engine (see the module docs for the choice). Desktop only: the browser version gets its engine
+/// from `mw-web` ([`crate::web::new_app`]).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start() -> (Box<dyn EngineHandle>, EngineKind) {
     use mw_audio::engine::{Engine, EngineConfig};
     let forced_fake = std::env::var("MAATWERK_ENGINE").is_ok_and(|v| v == "fake")
@@ -229,9 +234,10 @@ impl Inner {
                 self.transport = Transport::Stopped;
                 self.play_pending = false;
                 self.tracks = tracks.iter().map(|t| t.id.clone()).collect();
+                // Empty PCM (the browser version's tracks: the audio is in the worker) has no known length.
                 self.duration = tracks
                     .iter()
-                    .filter(|t| t.sample_rate > 0)
+                    .filter(|t| t.sample_rate > 0 && !t.pcm.is_empty())
                     .map(|t| t.pcm.len() as f64 / 2.0 / f64::from(t.sample_rate))
                     .reduce(f64::max);
                 self.load = if tracks.is_empty() {

@@ -39,11 +39,13 @@ pub struct StartScreen {
 
 /// A white PNG as a texture (mipmapped: it is drawn much smaller than it is).
 fn texture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
-    let icon = eframe::icon_data::from_png_bytes(png)
+    // What `eframe::icon_data::from_png_bytes` does (desktop only): the browser version decodes it the same way.
+    let rgba = image::load_from_memory(png)
         .map_err(|e| tracing::warn!("{name}: {e}"))
-        .ok()?;
-    let size = [icon.width as usize, icon.height as usize];
-    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+        .ok()?
+        .into_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
     let options = TextureOptions {
         mipmap_mode: Some(TextureFilter::Linear),
         ..TextureOptions::LINEAR
@@ -66,6 +68,20 @@ pub struct Row {
     pub exists: bool,
     /// A project (show), not a song.
     pub project: bool,
+}
+
+/// The browser version's list on the start screen: the open show's songs (`path` = the song's key).
+fn web_rows(ctrl: &super::controller::Controller) -> Vec<Row> {
+    (ctrl.show_entries().into_iter())
+        .map(|e| Row {
+            title: e.label(),
+            path: PathBuf::from(e.id),
+            folder: String::new(),
+            when: String::new(),
+            exists: true,
+            project: false,
+        })
+        .collect()
 }
 
 /// The recent songs and projects of `{dir}/sessie.json`, newest first (none without a state folder).
@@ -142,8 +158,9 @@ fn fmt_date(at: (i32, u32, u32, u32, u32), today: (i32, u32, u32), yesterday: (i
 /// Draws the start screen into the central panel.
 pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
+    let web = app.ctrl.is_web();
     let s = &mut app.start;
-    if s.recent.is_none() {
+    if s.recent.is_none() && !web {
         s.recent = Some(rows(app.ctrl.state_dir.as_deref(), crate::diag::unix_now()));
     }
     let art = (s.art.get_or_insert_with(|| {
@@ -153,7 +170,11 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         ))
     }))
     .clone();
-    let recent = s.recent.clone().unwrap_or_default();
+    let recent = if web {
+        web_rows(&app.ctrl)
+    } else {
+        s.recent.clone().unwrap_or_default()
+    };
     if let Some((_, mask)) = &art {
         watermark(ui, mask);
     }
@@ -194,30 +215,48 @@ fn content(
                 .color(theme::TEXT_DIM),
         );
         ui.add_space(34.0 * k);
-        // Room for a second button beside it (packages and projects, step 2).
+        let web = app.ctrl.is_web();
+        // Room for a second button beside it (packages and projects, step 2). The browser version opens no files:
+        // its list is the show's songs.
         let open = Button::new(RichText::new("Openen…").size(15.0).color(theme::BG).strong())
             .fill(theme::ACCENT)
             .corner_radius(8)
             .min_size(vec2(160.0, 40.0));
-        if ui
-            .add(open)
-            .on_hover_text("Een pakket, project, nummer, audiobestand of map met sporen")
-            .clicked()
+        if !web
+            && ui
+                .add(open)
+                .on_hover_text("Een pakket, project, nummer, audiobestand of map met sporen")
+                .clicked()
         {
             app.pick(DialogKind::Open);
         }
+        if web && recent.is_empty() {
+            let text = match &app.ctrl.show {
+                None => "De nummers worden opgehaald…",
+                Some(_) => "Dit project heeft nog geen nummers.",
+            };
+            ui.label(RichText::new(text).size(14.0).color(theme::TEXT_DIM));
+        }
         if !recent.is_empty() {
-            ui.add_space(40.0 * k);
+            ui.add_space(if web { 0.0 } else { 40.0 * k });
             let w = LIST_W.min(ui.available_width());
             let (rect, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+            let header = match &app.ctrl.show {
+                Some(o) if web => format!("PROJECT · {}", o.show.title.to_uppercase()),
+                _ => "RECENT".to_owned(),
+            };
             let galley = ui
                 .painter()
-                .layout_job(spaced_job("RECENT", 11.0, theme::TEXT_DIM, 2.0));
+                .layout_job(spaced_job(&header, 11.0, theme::TEXT_DIM, 2.0));
             ui.painter()
                 .galley(pos2(rect.left() + 10.0, rect.top()), galley, theme::TEXT_DIM);
             for (i, row) in recent.iter().enumerate() {
                 if recent_row(ui, row, w, i + 1 < recent.len()) {
-                    app.ctrl.open_path(row.path.clone());
+                    if web {
+                        app.ctrl.open_show_song(&row.path.to_string_lossy());
+                    } else {
+                        app.ctrl.open_path(row.path.clone());
+                    }
                 }
             }
         }
@@ -230,17 +269,25 @@ fn content(
                 .size()
                 .x
         };
-        let mut row_w = text_w(ui, DEMO_LINK);
+        // The browser version has no demo (its engine plays the server's songs only).
+        let mut row_w = if web { 0.0 } else { text_w(ui, DEMO_LINK) };
         if manual.is_some() {
-            row_w += text_w(ui, LINK_SEP) + text_w(ui, super::support::MANUAL);
+            if !web {
+                row_w += text_w(ui, LINK_SEP);
+            }
+            row_w += text_w(ui, super::support::MANUAL);
         }
         let (mut demo, mut open_manual) = (false, false);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(((ui.available_width() - row_w) / 2.0).max(0.0));
-            demo = small_link(ui, DEMO_LINK).clicked();
+            if !web {
+                demo = small_link(ui, DEMO_LINK).clicked();
+            }
             if manual.is_some() {
-                ui.label(RichText::new(LINK_SEP).size(12.0).color(theme::TEXT_DIM));
+                if !web {
+                    ui.label(RichText::new(LINK_SEP).size(12.0).color(theme::TEXT_DIM));
+                }
                 open_manual = small_link(ui, super::support::MANUAL)
                     .on_hover_text("De handleiding op GitHub (in de browser)")
                     .clicked();

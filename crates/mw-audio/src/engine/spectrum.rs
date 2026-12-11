@@ -13,6 +13,7 @@
 //! worker computes the frame at the playhead from the track stores itself (no RT involved, no stretching), so
 //! the panel also shows a spectrum when it is opened while paused.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -253,10 +254,14 @@ enum Msg {
     Ring(rtrb::Consumer<f32>, u32),
 }
 
-/// The spectrum worker thread. Dropping it stops and joins the thread.
+/// The live spectrum: a worker thread (the desktop), or the same work done inline by a single-threaded engine
+/// (W3a, the web worker: `step::StepEngine` calls [`frame_due`](Self::frame_due) ~30 times per second). Dropping
+/// it stops and joins the thread.
 pub(crate) struct SpectrumWorker {
     tx: Option<mpsc::Sender<Msg>>,
     thread: Option<JoinHandle<()>>,
+    /// Inline mode: the worker's state and the time of its next frame.
+    inline: Option<RefCell<(State, Instant)>>,
 }
 
 impl SpectrumWorker {
@@ -270,11 +275,22 @@ impl SpectrumWorker {
             Ok(t) => Some(Self {
                 tx: Some(tx),
                 thread: Some(t),
+                inline: None,
             }),
             Err(e) => {
                 tracing::warn!("spectrumthread kon niet starten: {e}");
                 None
             }
+        }
+    }
+
+    /// The worker without a thread: messages are handled at once, frames when [`frame_due`](Self::frame_due) is
+    /// called.
+    pub(crate) fn inline(out: SpectrumSlot) -> Self {
+        Self {
+            tx: None,
+            thread: None,
+            inline: Some(RefCell::new((State::new(out), Instant::now()))),
         }
     }
 
@@ -294,9 +310,29 @@ impl SpectrumWorker {
         self.send(Msg::Ring(ring, rate));
     }
 
+    /// Inline mode: computes and publishes a frame if one is due at `now` (the thread's 30 frames per second).
+    pub(crate) fn frame_due(&self, now: Instant) {
+        if let Some(c) = &self.inline {
+            let (st, next) = &mut *c.borrow_mut();
+            if st.tap.is_none() || now < *next {
+                return;
+            }
+            *next += FRAME;
+            if *next < now {
+                *next = now + FRAME;
+            }
+            st.frame();
+        }
+    }
+
     fn send(&self, m: Msg) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(m);
+        } else if let Some(c) = &self.inline {
+            let (st, next) = &mut *c.borrow_mut();
+            if st.handle(m) {
+                *next = Instant::now();
+            }
         }
     }
 }
@@ -316,14 +352,109 @@ fn publish(out: &SpectrumSlot, frame: Option<SpectrumFrame>) {
     }
 }
 
+/// The worker's state (thread or inline).
+struct State {
+    out: SpectrumSlot,
+    tap: Option<EqTarget>,
+    ring: Option<rtrb::Consumer<f32>>,
+    an: Option<Analyzer>,
+    seq: u64,
+}
+
+impl State {
+    fn new(out: SpectrumSlot) -> Self {
+        Self {
+            out,
+            tap: None,
+            ring: None,
+            an: None,
+            seq: 0,
+        }
+    }
+
+    /// Handles a message. True when the tap changed (the frame clock restarts).
+    fn handle(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Tap(t) => {
+                if t != self.tap {
+                    if let Some(a) = &mut self.an {
+                        a.reset();
+                    }
+                    if let Some(r) = &mut self.ring
+                        && let Ok(c) = r.read_chunk(r.slots())
+                    {
+                        c.commit_all();
+                    }
+                    publish(&self.out, None);
+                    self.tap = t;
+                    return true;
+                }
+            }
+            Msg::Still(job) => {
+                if self.tap.as_ref() == Some(&job.target) {
+                    // What RT queued before the stop (its fade-out) is older than this frame.
+                    if let Some(r) = &mut self.ring
+                        && let Ok(c) = r.read_chunk(r.slots())
+                    {
+                        c.commit_all();
+                    }
+                    let a = self.an.get_or_insert_with(|| Analyzer::new(job.rate));
+                    if let Some(db) = a.still(&job.mono()) {
+                        self.seq += 1;
+                        publish(
+                            &self.out,
+                            Some(SpectrumFrame {
+                                target: job.target.clone(),
+                                db: Arc::new(db),
+                                seq: self.seq,
+                            }),
+                        );
+                    }
+                }
+            }
+            Msg::Decay => {
+                if let Some(a) = &mut self.an {
+                    a.decay();
+                }
+            }
+            Msg::Ring(r, rate) => {
+                self.ring = Some(r);
+                self.an = Some(Analyzer::new(rate));
+            }
+        }
+        false
+    }
+
+    /// One frame interval: drains RT's samples and publishes the next frame (if any).
+    fn frame(&mut self) {
+        let (Some(t), Some(r), Some(a)) = (&self.tap, &mut self.ring, &mut self.an) else {
+            return;
+        };
+        if let Ok(c) = r.read_chunk(r.slots()) {
+            let (x, y) = c.as_slices();
+            a.push(x);
+            a.push(y);
+            c.commit_all();
+        }
+        if let Some(db) = a.frame() {
+            self.seq += 1;
+            publish(
+                &self.out,
+                Some(SpectrumFrame {
+                    target: t.clone(),
+                    db: Arc::new(db),
+                    seq: self.seq,
+                }),
+            );
+        }
+    }
+}
+
 fn run(rx: mpsc::Receiver<Msg>, out: SpectrumSlot) {
-    let mut tap: Option<EqTarget> = None;
-    let mut ring: Option<rtrb::Consumer<f32>> = None;
-    let mut an: Option<Analyzer> = None;
-    let mut seq = 0u64;
+    let mut st = State::new(out);
     let mut next = Instant::now();
     loop {
-        let msg = if tap.is_some() {
+        let msg = if st.tap.is_some() {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -336,84 +467,18 @@ fn run(rx: mpsc::Receiver<Msg>, out: SpectrumSlot) {
                 Err(_) => return,
             }
         };
-        match msg {
-            Some(Msg::Tap(t)) => {
-                if t != tap {
-                    if let Some(a) = &mut an {
-                        a.reset();
-                    }
-                    if let Some(r) = &mut ring
-                        && let Ok(c) = r.read_chunk(r.slots())
-                    {
-                        c.commit_all();
-                    }
-                    publish(&out, None);
-                    tap = t;
-                    next = Instant::now();
-                }
-                continue;
+        if let Some(m) = msg {
+            if st.handle(m) {
+                next = Instant::now();
             }
-            Some(Msg::Still(job)) => {
-                if tap.as_ref() == Some(&job.target) {
-                    // What RT queued before the stop (its fade-out) is older than this frame.
-                    if let Some(r) = &mut ring
-                        && let Ok(c) = r.read_chunk(r.slots())
-                    {
-                        c.commit_all();
-                    }
-                    let a = an.get_or_insert_with(|| Analyzer::new(job.rate));
-                    if let Some(db) = a.still(&job.mono()) {
-                        seq += 1;
-                        publish(
-                            &out,
-                            Some(SpectrumFrame {
-                                target: job.target.clone(),
-                                db: Arc::new(db),
-                                seq,
-                            }),
-                        );
-                    }
-                }
-                continue;
-            }
-            Some(Msg::Decay) => {
-                if let Some(a) = &mut an {
-                    a.decay();
-                }
-                continue;
-            }
-            Some(Msg::Ring(r, rate)) => {
-                ring = Some(r);
-                an = Some(Analyzer::new(rate));
-                continue;
-            }
-            None => {}
+            continue;
         }
         next += FRAME;
         let now = Instant::now();
         if next < now {
             next = now + FRAME;
         }
-        let (Some(t), Some(r), Some(a)) = (&tap, &mut ring, &mut an) else {
-            continue;
-        };
-        if let Ok(c) = r.read_chunk(r.slots()) {
-            let (x, y) = c.as_slices();
-            a.push(x);
-            a.push(y);
-            c.commit_all();
-        }
-        if let Some(db) = a.frame() {
-            seq += 1;
-            publish(
-                &out,
-                Some(SpectrumFrame {
-                    target: t.clone(),
-                    db: Arc::new(db),
-                    seq,
-                }),
-            );
-        }
+        st.frame();
     }
 }
 

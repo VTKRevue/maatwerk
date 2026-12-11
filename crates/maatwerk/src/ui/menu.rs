@@ -67,6 +67,7 @@ pub fn save_status(app: &MaatwerkApp) -> Option<(String, Color32)> {
         _ if !s.autosave => ("demo: wordt niet bewaard".to_owned(), theme::TEXT_DIM),
         Some(e) => (format!("Niet bewaard: {e}"), theme::ERROR),
         None if app.ctrl.save_pending() => ("wijzigingen worden bewaard…".to_owned(), theme::TEXT_DIM),
+        None if app.ctrl.is_web() => ("bewaard in deze browser".to_owned(), theme::TEXT_DIM),
         None => (
             format!(
                 "bewaard in {}",
@@ -85,10 +86,14 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
     let config = egui::containers::menu::MenuConfig::new()
         // The typed path needs clicks inside the menu; every item closes it itself.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    // The menu opens below the button: its rows never start above this (see the height below).
-    let below_button = ui.next_widget_position().y + 36.0;
+    // The menu opens below the button: its rows never start above this (see the height below). In the top bar's
+    // row the button is centred: there the next position is the row's middle, not the button's top. Plus the
+    // popup's gap and frame (~9 px): with less, a menu that just fits is placed elsewhere every other frame.
+    const BUTTON_H: f32 = 36.0;
+    let centred = ui.layout().is_horizontal() && ui.layout().cross_align == egui::Align::Center;
+    let below_button = ui.next_widget_position().y + if centred { BUTTON_H / 2.0 } else { BUTTON_H } + 9.0;
     let (resp, _) =
-        egui::containers::menu::MenuButton::from_button(Button::new("").min_size(vec2(38.0, 36.0)))
+        egui::containers::menu::MenuButton::from_button(Button::new("").min_size(vec2(38.0, BUTTON_H)))
             .config(config)
             .ui(ui, |ui| {
                 // A short window (600 px): the menu scrolls instead of running off the screen. The popup offers
@@ -298,6 +303,9 @@ fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     let has = app.ctrl.has_session();
     let km = app.keymap.clone();
     let v = app.ctrl.state.view.clone();
+    if app.ctrl.is_web() {
+        return web_items(app, ui, &km, &v);
+    }
     // The menu fits 720 px in the worst case (analysis on this computer, a project open, a song with a grid:
     // `the_menu_reaches_everything_the_side_column_had`): rows are folded where they belong together.
     group(ui, "BESTAND");
@@ -343,22 +351,7 @@ fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     if row(ui, has, "Sporen…", None, false, &km) {
         app.tools.tracks = true;
     }
-    // A dot when the song has notes that are not on screen (the panel does not fit).
-    let unseen = super::notes::unseen(app);
-    if row_with(ui, has, NEEDS_SONG, super::notes::MENU_ROW, None, false, &km, 0.0) {
-        app.tools.notes = true;
-    }
-    if unseen {
-        let label_w = (ui.painter())
-            .layout_no_wrap(super::notes::MENU_ROW.to_owned(), theme::prop(14.0), theme::TEXT)
-            .size()
-            .x;
-        let at = egui::pos2(
-            ui.min_rect().left() + LABEL_X + label_w + 8.0,
-            ui.cursor().top() - ROW_H / 2.0,
-        );
-        ui.painter().circle_filled(at, 3.5, theme::ACCENT);
-    }
+    notes_row(app, ui, has, &km);
     // T5: link a score first; afterwards the window.
     let linked = app.ctrl.state.project.score.is_some();
     if row(
@@ -421,6 +414,60 @@ fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     }
     if row(ui, true, REPORT_PROBLEM, None, false, &km) {
         super::support::open_problem(app);
+    }
+}
+
+/// "Notities en markers…", with a dot when the song has notes that are not on screen (the panel does not fit).
+fn notes_row(app: &mut MaatwerkApp, ui: &mut Ui, has: bool, km: &mw_core::action::Keymap) {
+    let unseen = super::notes::unseen(app);
+    if row_with(ui, has, NEEDS_SONG, super::notes::MENU_ROW, None, false, km, 0.0) {
+        app.tools.notes = true;
+    }
+    if unseen {
+        let label_w = (ui.painter())
+            .layout_no_wrap(super::notes::MENU_ROW.to_owned(), theme::prop(14.0), theme::TEXT)
+            .size()
+            .x;
+        let at = egui::pos2(
+            ui.min_rect().left() + LABEL_X + label_w + 8.0,
+            ui.cursor().top() - ROW_H / 2.0,
+        );
+        ui.painter().circle_filled(at, 3.5, theme::ACCENT);
+    }
+}
+
+/// The browser version's menu (WEB-CONCEPT §3): the desktop's rows without files, projects, renaming the song,
+/// the grid, the score, MIDI, the analysis, the mini window and the diagnostics report, in the same order and
+/// look.
+fn web_items(
+    app: &mut MaatwerkApp,
+    ui: &mut Ui,
+    km: &mw_core::action::Keymap,
+    v: &mw_core::state::ViewState,
+) {
+    let has = app.ctrl.has_session();
+    group(ui, "NUMMER");
+    // No "Naam en artiest…": the song's name comes with the show (the package maker's).
+    if row(ui, has, "Loops…", None, false, km) {
+        app.tools.loops = true;
+    }
+    if row(ui, has, "Sporen…", None, false, km) {
+        app.tools.tracks = true;
+    }
+    notes_row(app, ui, has, km);
+    rule(ui);
+    group(ui, "WEERGAVE");
+    if row(ui, has, "EQ-paneel", Some(Action::PanelEq), v.eq_open, km) {
+        app.ctrl.run_action(Action::PanelEq);
+    }
+    if row(ui, has, "Klavier", Some(Action::PanelPiano), v.piano_open, km) {
+        app.ctrl.run_action(Action::PanelPiano);
+    }
+    if row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, km) {
+        app.ctrl.state.view.shortcuts_open = true;
+    }
+    if row(ui, true, "Instellingen…", None, false, km) {
+        app.settings_open = true;
     }
 }
 

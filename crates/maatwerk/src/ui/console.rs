@@ -496,10 +496,7 @@ fn db_to_y(db: f64, r: Rect) -> f32 {
 
 /// `true` while any meter (a track's or the master's) shows something.
 pub fn meters_lit(s: &mw_audio::facade::EngineStatus) -> bool {
-    [&s.master_meter, &s.midi_meter, &s.click_meter]
-        .into_iter()
-        .chain(&s.track_meters)
-        .any(|m| meter_frac(m.rms) > 0.0 || meter_frac(m.peak) > 0.0)
+    s.meters_lit()
 }
 
 fn meter_frac(lin: f32) -> f32 {

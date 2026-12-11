@@ -56,8 +56,17 @@ fn digits_text(keymap: &Keymap) -> String {
 
 /// Overlay rows. Slot actions and digits are folded into one row each.
 pub fn rows(keymap: &Keymap) -> Vec<Row> {
+    rows_for(keymap, false)
+}
+
+/// [`rows`]; `web`: without the actions the browser version does not have
+/// ([`super::controller::web_action`]) and tapping.
+pub fn rows_for(keymap: &Keymap, web: bool) -> Vec<Row> {
     let mut out = Vec::new();
     for (a, cs) in keymap.bindings() {
+        if web && !super::controller::web_action(*a) {
+            continue;
+        }
         let keys = match a {
             Action::CmdFocus => {
                 let other: Vec<KeyChord> = cs
@@ -89,10 +98,11 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
             label,
         });
     }
-    for (keys, label) in [
-        ("T", "Meetikken: tik op elke tel (Rooster → Meetikken…)"),
-        ("Esc", "Sluiten / annuleren"),
-    ] {
+    let tap = ("T", "Meetikken: tik op elke tel (Rooster → Meetikken…)");
+    for (keys, label) in [tap, ("Esc", "Sluiten / annuleren")] {
+        if web && (keys, label) == tap {
+            continue;
+        }
         out.push(Row {
             action: None,
             keys: keys.into(),
@@ -225,8 +235,9 @@ pub fn shortcuts(
     size: egui::Vec2,
     global: Option<&GlobalRows>,
     manual: bool,
+    web: bool,
 ) -> Option<OverlayRequest> {
-    let rows = rows(keymap);
+    let rows = rows_for(keymap, web);
     let screen = ui.ctx().content_rect();
     // Narrow windows: one column; small ones (1280×720 and less): tighter rows.
     let columns = if screen.width() < ONE_COLUMN_W { 1 } else { 2 };

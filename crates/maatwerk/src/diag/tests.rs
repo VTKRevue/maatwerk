@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::time::Instant;
+use web_time::Instant;
 
 use mw_audio::facade::{EngineStats, EngineStatsSource};
 

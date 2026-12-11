@@ -1,7 +1,7 @@
 //! UI of the analysis on this computer (S1): banner, installation window, progress in the top bar, stop in the
 //! menu, the separation model in Instellingen. Fake workers and a fake uv (`test_support::fake_analysis`).
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -41,6 +41,20 @@ fn frames_until(t: &mut T, what: &str, done: impl Fn(&T) -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out waiting for: {what}");
+}
+
+/// Draws frames until the fake analysis of [`song`] is done and settled: the grid in, the stems loaded, nothing
+/// queued or loading. Not just "idle and not loading": the queue is idle a few frames before the controller polls
+/// the separation's last update, and only then does the stems loader start (the "Het nummer laadt nog" of
+/// [`super::controller::Controller::redo_disabled`], which hides the redo rows and the curve hint).
+fn frames_until_analysed(t: &mut T) {
+    frames_until(t, "analysed, stems loaded", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some()
+            && c.loaded_tracks.iter().any(|id| id.as_str() == "vocals")
+            && !c.analysis_busy()
+            && !c.loading()
+    });
 }
 
 #[test]
@@ -145,13 +159,7 @@ fn progress_in_the_top_bar_and_stop_in_the_menu() {
 #[test]
 fn analysing_again_asks_first() {
     let (mut t, _d) = song(true, false);
-    frames_until(&mut t, "analysed", |t| {
-        let c = &t.app().ctrl;
-        c.state.grid().is_some()
-            && c.loaded_tracks.iter().any(|t| t.as_str() == "vocals")
-            && !c.analysis_busy()
-            && !c.loading()
-    });
+    frames_until_analysed(&mut t);
     t.press(super::menu::MENU);
     for row in [REDO_GRID, REDO_STEMS] {
         let why = t.app().ctrl.redo_disabled(super::controller::Redo::Grid);
@@ -202,13 +210,7 @@ fn analysing_again_asks_first() {
 #[test]
 fn enter_in_a_field_or_on_cancel_does_not_start_analysing_again() {
     let (mut t, _d) = song(true, false);
-    frames_until(&mut t, "analysed", |t| {
-        let c = &t.app().ctrl;
-        c.state.grid().is_some()
-            && c.loaded_tracks.iter().any(|t| t.as_str() == "vocals")
-            && !c.analysis_busy()
-            && !c.loading()
-    });
+    frames_until_analysed(&mut t);
     t.menu(REDO_GRID);
     assert!(t.app().ctrl.analysis.redo_confirm.is_some());
     t.h.get_by_label(super::notes::NOTES_FIELD).click();
@@ -360,12 +362,7 @@ fn stems_wait_in_a_banner_while_playing() {
 #[test]
 fn a_declined_analysis_grid_comes_back_from_the_rooster_window() {
     let (mut t, _d) = song(true, false);
-    frames_until(&mut t, "the grid", |t| t.app().ctrl.state.grid().is_some());
-    // Idle with the stems loaded (the queue can be idle a frame before its last update is polled).
-    frames_until(&mut t, "idle", |t| {
-        let c = &t.app().ctrl;
-        !c.analysis_busy() && !c.loading() && c.loaded_tracks.iter().any(|id| id.as_str() == "vocals")
-    });
+    frames_until_analysed(&mut t);
     let analysis = t.app().ctrl.state.grid().cloned();
     // An offer in the banner, declined.
     t.app_mut().ctrl.pending_grid = analysis.clone();
@@ -394,10 +391,7 @@ fn a_declined_analysis_grid_comes_back_from_the_rooster_window() {
 fn an_analysis_without_the_curve_says_how_to_get_it() {
     use super::grid_edit::CURVE_HINT;
     let (mut t, d) = song(true, false);
-    frames_until(&mut t, "analysed", |t| {
-        let c = &t.app().ctrl;
-        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
-    });
+    frames_until_analysed(&mut t);
     assert!(
         t.h.query_by_label(CURVE_HINT).is_none(),
         "not without the edit bar"
@@ -431,10 +425,7 @@ echo '{"v":1,"id":"'"$ID"'","result":{"beats":[0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4
 fn the_curve_hint_only_for_an_unedited_analysis_grid_of_ones_own() {
     use super::grid_edit::CURVE_HINT;
     let (mut t, _d) = song(true, false);
-    frames_until(&mut t, "analysed", |t| {
-        let c = &t.app().ctrl;
-        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
-    });
+    frames_until_analysed(&mut t);
     t.app_mut().ctrl.state.view.grid_edit_open = true;
     t.frames(3);
     t.h.get_by_label(CURVE_HINT);
@@ -462,4 +453,37 @@ fn the_curve_hint_only_for_an_unedited_analysis_grid_of_ones_own() {
         t.h.query_by_label(CURVE_HINT).is_none(),
         "not in a song from a package"
     );
+}
+
+/// The hint steps aside while new stems load ("Het nummer laadt nog": determining the grid again cannot start then)
+/// and comes back after: what made the two hint tests above flaky when they did not wait for the stems.
+#[test]
+fn the_curve_hint_waits_while_the_stems_load() {
+    use super::grid_edit::CURVE_HINT;
+    let (mut t, _d) = song(true, false);
+    // Playing: the stems wait in the banner, the grid is in.
+    t.app_mut().ctrl.play_pause();
+    frames_until(&mut t, "the grid, the stems waiting", |t| {
+        let c = &t.app().ctrl;
+        c.state.grid().is_some() && c.stems_waiting() && !c.analysis_busy() && !c.loading()
+    });
+    t.app_mut().ctrl.state.view.grid_edit_open = true;
+    t.frames(3);
+    t.h.get_by_label(CURVE_HINT);
+    // Loading them (the banner's "Nu laden"): no hint until they are in.
+    t.app_mut().ctrl.load_waiting_stems();
+    let c = &mut t.app_mut().ctrl;
+    assert_eq!(
+        c.redo_disabled(super::controller::Redo::Grid),
+        Some("Het nummer laadt nog")
+    );
+    assert!(!c.curve_hint_applies());
+    assert!(c.derive_cache().is_some_and(|d| d.curve_missing), "still missing");
+    frames_until(&mut t, "loaded", |t| {
+        let c = &t.app().ctrl;
+        !c.loading() && c.loaded_tracks.iter().any(|id| id.as_str() == "vocals")
+    });
+    t.frames(2);
+    t.h.get_by_label(CURVE_HINT);
+    t.app_mut().ctrl.play_pause();
 }

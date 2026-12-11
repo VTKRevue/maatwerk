@@ -442,7 +442,7 @@ fn stems_folder_real() {
     let tmp = crate::ui::test_support::temp_dir("stems-real");
     let root = tmp.path().join("cache");
     for pass in ["eerste keer", "tweede keer"] {
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let o = open_in(&dir, &root, &quiet()).unwrap();
         eprintln!(
             "{pass}: {:.1} s, {} sporen, {:.1} s audio, {} MB PCM",

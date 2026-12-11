@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
+use web_time::Instant;
 
 use mw_audio::facade::{EngineStats, EngineStatsSource};
 

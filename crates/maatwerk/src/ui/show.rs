@@ -265,13 +265,16 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
                     .size(10.5)
                     .color(theme::TEXT_DIM),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                if ui.small_button("Project…").clicked() {
-                    app.show_view.window = true;
-                    ui.close();
-                }
-            });
+            // The browser version's show is the server's: no "Project…" window.
+            if !app.ctrl.is_web() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    if ui.small_button("Project…").clicked() {
+                        app.show_view.window = true;
+                        ui.close();
+                    }
+                });
+            }
         });
         ui.add_space(2.0);
         let entries = app.show_view.entries(&app.ctrl).to_vec();
@@ -287,17 +290,19 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
         let max_h = (ui.ctx().content_rect().height() - 320.0).max(3.0 * ROW_H);
         let mut open = None;
         let with_score = score_column(&entries);
+        // The browser version does not know a song's grid before it is loaded: no status dots.
+        let dots = !app.ctrl.is_web();
         egui::ScrollArea::vertical()
             .id_salt("nummerlijst-nummers")
             .max_height(max_h)
             .show(ui, |ui| {
                 for e in &entries {
-                    if song_row(ui, e, with_score) {
+                    if song_row(ui, e, with_score, dots) {
                         open = Some(e.id.clone());
                     }
                 }
             });
-        if !entries.is_empty() {
+        if !entries.is_empty() && dots {
             legend(ui);
         }
         if let Some(id) = open {
@@ -330,6 +335,7 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
     ui.add_space(2.0);
     let real = app.ctrl.session.as_ref().is_some_and(|s| s.autosave);
     if app.ctrl.show.is_none()
+        && !app.ctrl.is_web()
         && action_row(
             ui,
             MAKE_SHOW,
@@ -339,7 +345,8 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
     {
         open_new_show(app);
     }
-    if action_row(ui, RENAME, app.ctrl.has_session(), "") {
+    // On the web the song's name comes with the show (the package maker's).
+    if !app.ctrl.is_web() && action_row(ui, RENAME, app.ctrl.has_session(), "") {
         open_name_dialog(app);
     }
     ui.add_space(4.0);
@@ -384,9 +391,9 @@ fn status_parts(e: &ShowEntry, with_score: bool) -> Vec<(&'static str, Option<Co
     parts
 }
 
-/// One song of the show: number and title, artist, the status dots (the score's only `with_score`). `true` when
-/// clicked (never the open song or a missing one).
-fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
+/// One song of the show: number and title, artist, the status dots (the score's only `with_score`; none without
+/// `dots`). `true` when clicked (never the open song or a missing one).
+fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool, dots: bool) -> bool {
     let clickable = e.status.found && !e.open;
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), sense);
@@ -418,7 +425,11 @@ fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
         theme::prop(13.0),
         dim,
     );
-    let status_w = if with_score { 200.0 } else { 130.0 };
+    let status_w = match (dots, with_score) {
+        (false, _) => 0.0,
+        (true, true) => 200.0,
+        (true, false) => 130.0,
+    };
     let text_x = rect.left() + 44.0;
     let max_w = rect.right() - status_w - text_x - 8.0;
     let title = fit(ui, &e.title, 14.0, max_w);
@@ -445,7 +456,7 @@ fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
     }
     // The status: a dot with a word each (lit when there, the grid amber while automatic), right-aligned; or
     // "niet gevonden".
-    if e.status.found {
+    if dots && e.status.found {
         let galleys: Vec<_> = (status_parts(e, with_score).into_iter())
             .map(|(word, c)| {
                 let text_c = if c.is_some() { theme::TEXT3 } else { theme::TICK };
@@ -464,7 +475,7 @@ fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
             p.galley(pos2(x + 9.0, cy - g.size().y / 2.0), g, theme::TEXT3);
             x += w + 9.0 + 14.0;
         }
-    } else {
+    } else if dots {
         p.text(
             pos2(rect.right() - 12.0, cy),
             Align2::RIGHT_CENTER,
@@ -473,7 +484,9 @@ fn song_row(ui: &mut Ui, e: &ShowEntry, with_score: bool) -> bool {
             theme::TICK,
         );
     }
-    let hint = if e.status.found {
+    let hint = if !dots {
+        label
+    } else if e.status.found {
         format!("{}\n{}", status_text(e, with_score), e.path.display())
     } else {
         format!("Niet gevonden: {}", e.path.display())

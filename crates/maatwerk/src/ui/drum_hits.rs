@@ -57,7 +57,7 @@ impl DrumHits {
         let spawned = std::thread::Builder::new()
             .name("mw-drums".into())
             .spawn(move || {
-                let t0 = std::time::Instant::now();
+                let t0 = web_time::Instant::now();
                 let c = onsets::drum_cues(&pcm, rate);
                 let at = |v: Vec<f64>| v.into_iter().map(|t| onsets::attack(&pcm, rate, t)).collect();
                 let cues = DrumCues {
@@ -154,7 +154,7 @@ pub(crate) mod tests {
     }
 
     fn wait(h: &mut DrumHits) -> Arc<DrumCues> {
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         loop {
             if let Some(c) = h.get() {
                 return c;
@@ -179,7 +179,7 @@ pub(crate) mod tests {
         // Nothing is computed until the hits are asked for (the edit bar opens).
         assert!(!h.pending(), "lazy");
         assert_eq!(h.near(1.0, 0.02), None);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         assert!(h.get().is_none());
         let returned = t0.elapsed();
         assert!(h.pending());

@@ -87,6 +87,52 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
 
+  web:
+    name: Browser version (wasm)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Environment
+        run: echo "MW_DEPS=$PWD/.deps" >>"$GITHUB_ENV"
+      - name: Rust (version from rust-toolchain.toml) with the two wasm targets
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal -c clippy -t wasm32-unknown-unknown -t wasm32-wasip1
+      - name: Cache the pinned sources and wasi-sdk
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-web-${{ hashFiles('third_party/*/pin.env') }}-wasi-sdk-34
+      - name: Pinned sources (Bungee) and wasi-sdk 34 (the worker's C++, scripts/wasi-env.sh)
+        run: |
+          third_party/bungee/fetch.sh
+          if [[ ! -d "$MW_DEPS/wasi-sdk-34.0-x86_64-linux" ]]; then
+            curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz \
+              | tar -xz -C "$MW_DEPS"
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: web
+      - name: wasm-bindgen CLI (the version of the wasm-bindgen crate in Cargo.lock)
+        run: |
+          want="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)"
+          if [[ "$(wasm-bindgen --version 2>/dev/null | awk '{print $2}')" != "$want" ]]; then
+            cargo install wasm-bindgen-cli --version "$want" --locked
+          fi
+      - name: Build (clippy -D warnings for the wasm targets, both modules) and the bundle
+        run: |
+          v="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml)"
+          mkdir -p dist
+          WASM_BINDGEN="$(command -v wasm-bindgen)" MW_WEB_OUT="$PWD/target/web-site" \
+            MW_WEB_BUNDLE="$PWD/dist/maatwerk-web-$v.tar.gz" scripts/web-build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.package
+        with:
+          name: web
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
   windows:
     name: Windows (windows-latest)
     runs-on: windows-latest

@@ -177,6 +177,13 @@ impl MaatwerkApp {
     /// Writes `keymap.toml` (when this window has a config folder) and shows `done` or the error.
     fn save_keymap(&mut self, done: String) {
         self.key_edit.note = Some(match &self.config_dir {
+            // The browser version: in its store.
+            None if let Some(store) = self.ctrl.web_store() => {
+                match crate::settings::save_keymap_store(&*store, &self.keymap) {
+                    Ok(()) => (done, false),
+                    Err(e) => (format!("Niet bewaard: {e}"), true),
+                }
+            }
             None => (
                 format!("{done} (wordt niet bewaard: geen instellingenmap)"),
                 false,

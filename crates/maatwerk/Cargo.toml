@@ -12,8 +12,7 @@ workspace = true
 
 [dependencies]
 mw-core = { workspace = true }
-mw-stretch = { workspace = true }
-mw-audio = { workspace = true }
+# mw-audio and mw-stretch: per target, below.
 anyhow = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -22,8 +21,10 @@ toml_edit = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 eframe = { workspace = true }
+web-time = { workspace = true }
 egui = { workspace = true }
-rfd = { workspace = true }
+# The start screen's PNGs (the version and features eframe already uses for its icon; it is native-only there).
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 directories = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -38,6 +39,22 @@ quick-xml = { workspace = true }
 midly = { workspace = true }
 # WP5: stems in the analysis cache as FLAC (pure Rust, Apache-2.0). Exact pin; not (yet) in [workspace.dependencies].
 flacenc = { version = "=0.5.1", default-features = false, features = ["par"] }
+
+# The desktop: the whole audio engine and Bungee (the diagnostics report's version line), eframe's platform
+# features. W3a: on wasm32 (the browser version) the engine runs in a worker (mw-web-engine); the UI only needs
+# the facade types, serialisable.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mw-audio = { workspace = true, features = ["default"] }
+mw-stretch = { workspace = true }
+eframe = { workspace = true, features = ["wayland", "x11", "wgpu"] }
+# File dialogs: the browser version has none (WEB-CONCEPT §3).
+rfd = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+mw-audio = { workspace = true, features = ["serde"] }
+# The web `Store` (localStorage) and the browser's local time (js Date).
+web-sys = { workspace = true, features = ["Window", "Storage"] }
+js-sys = { workspace = true }
 
 # B3 (DESIGN §8): MPRIS and the GlobalShortcuts portal; the control module is unix only.
 [target.'cfg(unix)'.dependencies]

@@ -67,6 +67,10 @@ constexpr long firstValidGrain = 3;
 template <class F>
 int guard(F &&f) noexcept
 {
+#if !defined(__cpp_exceptions)
+	// Built without exceptions (WebAssembly, WEB-CONCEPT.md): Bungee itself never throws; an allocation failure traps.
+	return f();
+#else
 	try
 	{
 		return f();
@@ -79,6 +83,7 @@ int guard(F &&f) noexcept
 	{
 		return MW_BUNGEE_ERR_EXCEPTION;
 	}
+#endif
 }
 
 } // namespace

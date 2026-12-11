@@ -79,11 +79,13 @@ mod tests_stems;
 mod tests_support;
 
 use std::path::PathBuf;
-use std::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Instant;
 
 #[cfg(unix)]
 use crate::control;
 use app::MaatwerkApp;
+#[cfg(not(target_arch = "wasm32"))]
 use controller::Controller;
 
 /// Wayland app id / X11 WM_CLASS (DESIGN 0.2.1: the portal needs ≥ 2 segments).
@@ -92,8 +94,11 @@ pub const APP_ID: &str = "be.revue.Maatwerk";
 /// Minimum window width: GNOME tiles a window to half of a 1920 px screen (960 px less its borders).
 pub const MIN_WIDTH: f32 = 900.0;
 
+/// The desktop's window around the app (the browser version's is `crate::web::WebApp`).
+#[cfg(not(target_arch = "wasm32"))]
 struct EframeApp(MaatwerkApp);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Diagnostics: CPU time of the previous frame (eframe measures it without the vsync wait).
@@ -120,7 +125,9 @@ impl eframe::App for EframeApp {
     }
 }
 
-/// Builds the main window state: engine, controller, and the song to open ([`open_at_start`]).
+/// Builds the main window state: engine, controller, and the song to open ([`open_at_start`]). Desktop only (the
+/// browser version: [`crate::web::new_app`]).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_app(file: Option<PathBuf>, t0: Instant) -> MaatwerkApp {
     let (engine, kind) = engine::start();
     crate::diag::global().set_engine(engine.stats_source());
@@ -180,6 +187,7 @@ pub fn open_at_start(mut app: MaatwerkApp, file: Option<PathBuf>, demo: bool) ->
     app
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut o = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -206,9 +214,10 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
 
 #[cfg(unix)]
 type Ipc = Option<control::Server>;
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 type Ipc = ();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_with(
     renderer: eframe::Renderer,
     file: Option<PathBuf>,
@@ -238,6 +247,7 @@ fn run_with(
 }
 
 /// Start the main window, optionally opening `file`. If Maatwerk already runs, `file` goes there instead.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(file: Option<PathBuf>) -> anyhow::Result<()> {
     let t0 = Instant::now(); // tracing is initialised by main.rs
     #[cfg(unix)]

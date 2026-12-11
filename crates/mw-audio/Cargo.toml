@@ -10,23 +10,37 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# W3a (DESIGN "W3a"): `device` = the desktop's cpal output and the threaded `engine::Engine` (implies `engine`);
+# `engine` = conductor, render, RT mixer, slices, spectrum, MIDI synth, track store, offline render, Bungee
+# (the web worker builds it for wasm32-wasip1 without `device`); `serde` = Serialize/Deserialize on the facade
+# types that cross the web worker boundary. Without features: the facade types and the pure helpers (`align`,
+# `decode`, `dsp`, `envelope`, `resample`, `soundfont`), which also build for wasm32-unknown-unknown.
+[features]
+default = ["device", "engine"]
+device = ["engine", "dep:cpal", "dep:assert_no_alloc"]
+engine = ["dep:mw-stretch", "dep:rtrb", "dep:triple_buffer"]
+serde = ["dep:serde"]
+
 [dependencies]
 mw-core = { workspace = true }
-mw-stretch = { workspace = true }
 thiserror = { workspace = true }
 symphonia = { workspace = true }
 rubato = { workspace = true }
 rustfft = { workspace = true }
 rustysynth = { workspace = true }
-cpal = { workspace = true }
-rtrb = { workspace = true }
-triple_buffer = { workspace = true }
 hound = { workspace = true }
 tracing = { workspace = true }
+mw-stretch = { workspace = true, optional = true }
+rtrb = { workspace = true, optional = true }
+triple_buffer = { workspace = true, optional = true }
+cpal = { workspace = true, optional = true }
 # RT callback runs under assert_no_alloc in debug builds (effective when the binary installs AllocDisabler).
-assert_no_alloc = { workspace = true }
+assert_no_alloc = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["rc"] }
 
 [dev-dependencies]
+# The facade's serde round-trip test (feature `serde`) runs in the normal test build.
+mw-audio = { path = ".", features = ["serde"] }
 approx = { workspace = true }
 # warn mode: tests count violations instead of aborting.
 assert_no_alloc = { workspace = true, features = ["warn_debug"] }

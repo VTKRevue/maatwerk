@@ -26,16 +26,7 @@ impl TrackStore {
             .fold(0.0f32, |m, &x| m.max(x.abs()));
         let scale = peak.max(1.0);
         let k = 32767.0 / scale;
-        let samples = pcm[..n]
-            .iter()
-            .map(|&x| {
-                if x.is_finite() {
-                    (x * k).round().clamp(-32767.0, 32767.0) as i16
-                } else {
-                    0
-                }
-            })
-            .collect();
+        let samples = pcm[..n].iter().map(|&x| quantize(x, k)).collect();
         Self { samples, rate, scale }
     }
 
@@ -64,6 +55,104 @@ impl TrackStore {
     pub fn to_f32(&self) -> Vec<f32> {
         let k = self.scale / 32767.0;
         self.samples.iter().map(|&s| s as f32 * k).collect()
+    }
+}
+
+/// One sample, as [`TrackStore::from_f32`] stores it (`k = 32767 / scale`; non-finite → 0).
+fn quantize(x: f32, k: f32) -> i16 {
+    if x.is_finite() {
+        (x * k).round().clamp(-32767.0, 32767.0) as i16
+    } else {
+        0
+    }
+}
+
+/// [`TrackStore::from_f32`] for planar stereo that arrives in chunks (W3a: the web worker converts a decoded track
+/// a piece at a time between audio blocks, without an interleaved f32 copy of the whole track), optionally shifted
+/// like [`crate::align::shift_into_arc`] on the way. Two passes over the same chunks in the same order:
+/// [`scan`](Self::scan) every chunk (the peak of what is kept sets the scale), then [`push`](Self::push) every
+/// chunk; [`finish`](Self::finish) gives exactly the store `from_f32` builds from the (shifted) interleaved samples.
+#[derive(Debug)]
+pub struct PlanarStoreBuilder {
+    /// Filled front to back (reserved, not zeroed up front: no long first call).
+    samples: Vec<i16>,
+    /// Frames of the store.
+    frames: usize,
+    rate: u32,
+    peak: f32,
+    /// Output frame `k` is input frame `k + shift`.
+    shift: i64,
+    /// Input frames seen by each pass.
+    scanned: i64,
+    pushed: i64,
+}
+
+impl PlanarStoreBuilder {
+    /// A builder for a track of `frames` frames at `rate`.
+    pub fn new(frames: usize, rate: u32) -> Self {
+        Self::shifted(frames, rate, 0)
+    }
+
+    /// A builder whose store has `frames` frames, frame `k` being input frame `k + shift` (silence where the input
+    /// has none).
+    pub fn shifted(frames: usize, rate: u32, shift: i64) -> Self {
+        Self {
+            samples: Vec::with_capacity(2 * frames),
+            frames,
+            rate,
+            peak: 0.0,
+            shift,
+            scanned: 0,
+            pushed: 0,
+        }
+    }
+
+    /// The indices of a chunk of `n` input frames starting at input frame `at` that land in the store.
+    fn kept(&self, at: i64, n: usize) -> std::ops::Range<usize> {
+        let frames = self.frames as i64;
+        let lo = (self.shift - at).clamp(0, n as i64);
+        let hi = (frames + self.shift - at).clamp(lo, n as i64);
+        lo as usize..hi as usize
+    }
+
+    /// First pass: the next chunk's peak (`l` and `r` of equal length; the shorter one counts).
+    pub fn scan(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(r.len());
+        for j in self.kept(self.scanned, n) {
+            for x in [l[j], r[j]] {
+                if x.is_finite() {
+                    self.peak = self.peak.max(x.abs());
+                }
+            }
+        }
+        self.scanned += n as i64;
+    }
+
+    /// Second pass: the next chunk, converted with the scale of the whole track.
+    pub fn push(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(r.len());
+        let k = 32767.0 / self.peak.max(1.0);
+        let range = self.kept(self.pushed, n);
+        if !range.is_empty() {
+            // Silence before the input's first kept frame (a negative shift).
+            let o = (self.pushed + range.start as i64 - self.shift) as usize;
+            self.samples.resize(2 * o, 0);
+            for j in range {
+                self.samples.push(quantize(l[j], k));
+                self.samples.push(quantize(r[j], k));
+            }
+        }
+        self.pushed += n as i64;
+    }
+
+    /// The store (silence where nothing was pushed).
+    pub fn finish(mut self) -> TrackStore {
+        self.samples.resize(2 * self.frames, 0);
+        TrackStore {
+            samples: self.samples.into_boxed_slice(),
+            rate: self.rate,
+            scale: self.peak.max(1.0),
+        }
     }
 }
 
@@ -130,6 +219,60 @@ mod tests {
         let again = TrackStore::from_f32(&back, 44_100);
         assert_eq!(again.samples, st.samples);
         assert_eq!(again.rate(), 44_100);
+    }
+
+    #[test]
+    fn planar_chunks_build_the_same_store_as_from_f32() {
+        let l: Vec<f32> = (0..1001).map(|i| ((i as f32) * 0.37).sin() * 1.3).collect();
+        let mut r: Vec<f32> = (0..1001).map(|i| ((i as f32) * 0.11).cos() * 0.5).collect();
+        r[17] = f32::NAN;
+        let inter: Vec<f32> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
+        let want = TrackStore::from_f32(&inter, 48_000);
+        let mut b = PlanarStoreBuilder::new(l.len(), 48_000);
+        for (cl, cr) in l.chunks(300).zip(r.chunks(300)) {
+            b.scan(cl, cr);
+        }
+        for (cl, cr) in l.chunks(300).zip(r.chunks(300)) {
+            b.push(cl, cr);
+        }
+        let got = b.finish();
+        assert_eq!(got.samples, want.samples);
+        assert_eq!(got.scale(), want.scale());
+        assert_eq!(got.rate(), 48_000);
+    }
+
+    #[test]
+    fn shifted_planar_chunks_match_shift_into_arc() {
+        let l: Vec<f32> = (0..500)
+            .map(|i| ((i as f32) * 0.37).sin() * if i > 450 { 1.6 } else { 0.9 })
+            .collect();
+        let r: Vec<f32> = (0..500).map(|i| ((i as f32) * 0.11).cos() * 0.5).collect();
+        let inter: Vec<f32> = l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]).collect();
+        for (shift, frames) in [
+            (0, 500),
+            (7, 500),
+            (-9, 500),
+            (60, 400),
+            (-30, 600),
+            (600, 100),
+            (-700, 100),
+        ] {
+            let want = TrackStore::from_f32(&crate::align::shift_into_arc(&inter, shift, frames), 48_000);
+            let mut b = PlanarStoreBuilder::shifted(frames, 48_000, shift);
+            for (cl, cr) in l.chunks(64).zip(r.chunks(64)) {
+                b.scan(cl, cr);
+            }
+            for (cl, cr) in l.chunks(64).zip(r.chunks(64)) {
+                b.push(cl, cr);
+            }
+            let got = b.finish();
+            assert_eq!(got.samples, want.samples, "shift {shift}, {frames} frames");
+            assert_eq!(
+                got.scale(),
+                want.scale(),
+                "shift {shift}: the peak of what is kept"
+            );
+        }
     }
 
     #[test]

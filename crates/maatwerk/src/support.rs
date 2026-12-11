@@ -220,18 +220,30 @@ pub fn reveal(file: &Path) -> std::io::Result<()> {
 /// Opens `url` in the browser (`url` is percent-encoded: no spaces, quotes or commas for the shell to split).
 #[cfg_attr(test, allow(dead_code))] // the UI tests record instead of starting programs
 pub fn open_url(url: &str) -> std::io::Result<()> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    spawn_detached(Command::new(program).arg(url))
+    // The browser version: a new tab.
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.open_with_url_and_target(url, "_blank").ok())
+            .map(drop)
+            .ok_or_else(|| std::io::Error::other("de browser weigerde een nieuw tabblad"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let program = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        spawn_detached(Command::new(program).arg(url))
+    }
 }
 
 /// Starts `cmd` and reaps it on a thread (xdg-open returns at once; explorer when its window is up).
-#[cfg_attr(test, allow(dead_code))] // the UI tests record instead of starting programs
+// The UI tests record instead of starting programs; the browser version starts none.
+#[cfg_attr(any(test, target_arch = "wasm32"), allow(dead_code))]
 fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
     let mut child = cmd.stdin(std::process::Stdio::null()).spawn()?;
     std::thread::spawn(move || child.wait());

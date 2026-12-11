@@ -1,29 +1,12 @@
-//! Maatwerk binary (DESIGN.md §2.1).
-//!
-//! Module ownership during phase 1 (one owner per module; cross-module contracts change only via the
-//! orchestrator): `ui` (WP4: windows, app controller, input), `session` (contract; implemented by WP5),
-//! `analysis` (WP5: import, cache, alignment), `project_io` (WP5: atomic save/load).
+//! Maatwerk binary (DESIGN.md §2.1): the command line, logging, the crash report; everything else is in the
+//! library (`src/lib.rs`, W3a: also built for the web).
 // Windows release builds open no console window next to the app; `attach_console` gives the command-line uses one.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
-mod analysis;
-#[cfg(unix)]
-mod control;
-mod diag;
-mod midi;
-mod package;
-mod project_io;
-mod score;
-mod sessie;
-mod session;
-mod settings;
-mod show;
-mod support;
-mod ui;
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use maatwerk::{analysis, diag, sessie, ui};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -146,8 +129,8 @@ fn install_panic_hook() {
             env!("CARGO_PKG_VERSION")
         );
         if let Some(dir) = log_dir() {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let secs = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let path = dir.join(format!("crash-{secs}.txt"));

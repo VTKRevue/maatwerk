@@ -33,6 +33,21 @@ impl MaatwerkApp {
         }
     }
 
+    /// The browser version's [`MaatwerkApp::load_config`]: settings, keymap and EQ presets from `store`.
+    pub fn load_config_store(&mut self, store: crate::store::SharedStore) {
+        let (s, mut issues) = Settings::load_store(&*store);
+        let (keymap, keymap_issues) = settings::load_keymap_store(&*store);
+        issues.extend(keymap_issues);
+        self.apply_settings(s);
+        self.keymap = keymap;
+        self.eq.presets_dir = None;
+        self.eq.presets_store = Some(store);
+        if !issues.is_empty() {
+            self.ctrl
+                .error(format!("{} (standaard gebruikt)", issues.join("; ")));
+        }
+    }
+
     /// Applies settings to the engine and the controller (which keeps all of them, so a save writes back what
     /// was read).
     pub fn apply_settings(&mut self, s: Settings) {
@@ -69,6 +84,13 @@ pub fn persist(app: &mut MaatwerkApp, ctx: &egui::Context) {
         && let Err(e) = app.ctrl.settings.save(dir)
     {
         app.ctrl.error(format!("Instellingen niet bewaard: {e:#}"));
+    }
+    // The browser version: in its store.
+    if app.config_dir.is_none()
+        && let Some(store) = app.ctrl.web_store()
+        && let Err(e) = app.ctrl.settings.save_store(&*store)
+    {
+        app.ctrl.error(format!("Instellingen niet bewaard: {e}"));
     }
 }
 
@@ -211,6 +233,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     close = ui.button(CLOSE).on_hover_text("Esc sluit ook").clicked();
                     let where_ = match &app.config_dir {
                         Some(d) => format!("Bewaard in {}", d.join(settings::SETTINGS_FILE).display()),
+                        None if app.ctrl.is_web() => "Bewaard in deze browser.".to_owned(),
                         None => "Deze instellingen worden niet bewaard.".to_owned(),
                     };
                     ui.add(
@@ -269,6 +292,10 @@ fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
          het origineel stond.",
     );
     ui.add_space(10.0);
+    // The browser version: no MuseScore, analysis, global shortcuts or update check (WEB-CONCEPT §3).
+    if app.ctrl.is_web() {
+        return;
+    }
     super::midi::musescore_setting(app, ui);
     ui.add_space(10.0);
     analysis_settings(app, ui);

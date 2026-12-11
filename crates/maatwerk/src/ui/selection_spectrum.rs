@@ -282,7 +282,7 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
         let Some((k, now, playing)) = compute.take() else {
             continue;
         };
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         // A track that is unknown or too low in rate for the keys (the demo's) reads as silent.
         let amp = mono.get(&k.track).and_then(|track| {
             let a = match analyzers.entry((track.rate.to_bits(), k.live)) {
@@ -412,7 +412,7 @@ mod tests {
         };
         let mut k2 = SelectionSpectrum::default();
         k2.set_tracks(&[track("bas", burst(2.0)), track("original", burst(1.023))]);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let t = loop {
             if let Some(t) = k2.onset_near(1.0, 0.06) {
                 break t;

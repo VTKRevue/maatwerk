@@ -122,7 +122,12 @@ pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, zone: Option<Rect>) {
         app.piano.strip_rect = None;
         return;
     };
-    let wanted = wanted_spectrum(app);
+    // The browser version has no K2 spectrum tonight (W3a): the UI does not hold the PCM it analyses.
+    let wanted = if app.ctrl.is_web() {
+        None
+    } else {
+        wanted_spectrum(app)
+    };
     let mut want = None;
     egui::Area::new(Id::unique("klavier"))
         .fixed_pos(rect.min)
@@ -221,7 +226,9 @@ fn side(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&(Key, S
                 None => ("klik = referentietoon".to_owned(), theme::TEXT_DIM),
             };
             ui.label(RichText::new(text).font(theme::mono(12.0)).color(color));
-            spectrum_controls(app, ui, wanted);
+            if !app.ctrl.is_web() {
+                spectrum_controls(app, ui, wanted);
+            }
         },
     );
 }
@@ -402,7 +409,7 @@ fn keys(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&Key>) -
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         let mut peaks = Vec::new();
-        let keys_h = if strip_h >= STRIP_MIN_H {
+        let keys_h = if strip_h >= STRIP_MIN_H && !app.ctrl.is_web() {
             let (strip, _) = ui.allocate_exact_size(vec2(w, strip_h), Sense::hover());
             app.piano.strip_rect = Some(strip);
             let keyboard = Rect::from_min_size(pos2(strip.left(), strip.bottom() + 4.0), vec2(w, keys_h));

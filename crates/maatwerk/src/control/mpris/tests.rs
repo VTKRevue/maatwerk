@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command as Process, Stdio};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mw_core::command::TransportCmd;
 use mw_core::{Action, Command};

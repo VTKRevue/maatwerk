@@ -1,0 +1,25 @@
+[package]
+name = "mw-web-engine"
+description = "Maatwerk in the browser (W3a): the audio engine as a wasm32-wasip1 module for a Web Worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The worker logic (`worker`) builds and is tested on the host too (the workspace gate); the C ABI for JS (`abi`)
+# only on wasm32-wasip1, built with wasi-sdk (scripts/wasi-env.sh, scripts/web-build.sh).
+[dependencies]
+mw-audio = { workspace = true, features = ["engine", "serde"] }
+mw-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+mw-stretch = { workspace = true }

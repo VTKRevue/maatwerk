@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Inloggen als… · Maatwerk{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<h1>Inloggen als…</h1>
+{% if form %}
+  <form method="post" class="card" style="max-width:24rem;display:flex;flex-direction:column;gap:.8rem">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="text" name="username" value="dev-login" autocomplete="username" hidden>
+    {{ form.password.errors }}
+    <label>Wachtwoord {{ form.password }}</label>
+    <button class="primary">Verder</button>
+  </form>
+{% else %}
+  <p class="muted">{% if locked %}Je blijft een uur ingelogd.{% else %}Enkel lokaal: DEBUG en DEV_LOGIN staan aan.{% endif %}</p>
+  <form method="post" class="card">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    {% for m in members %}
+      <p><button name="member" value="{{ m.pk }}">{{ m.full_name }}</button> <span class="muted">{{ m.email }}{% if m.beheerder %} · beheerder{% endif %}</span></p>
+    {% empty %}
+      <p class="muted">Nog geen gebruikers. Zet je adres in INITIAL_BEHEERDERS en draai <code>manage.py ensure_beheerders</code>.</p>
+    {% endfor %}
+  </form>
+{% endif %}
+{% endblock %}

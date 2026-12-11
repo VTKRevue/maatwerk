@@ -11,7 +11,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use anyhow::{Context, bail};
 use mw_audio::align::{AlignParams, AlignReport, Verdict, check_alignment};

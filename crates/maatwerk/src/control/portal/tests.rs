@@ -1,7 +1,7 @@
 //! The pure parts (proposals, how keys are written, statuses) and the thread without a portal. The portal itself
 //! (GNOME's dialog) only exists on the laptop: TESTEN-fase3.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use super::*;
 

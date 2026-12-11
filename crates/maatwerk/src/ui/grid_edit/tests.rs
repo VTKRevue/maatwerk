@@ -446,7 +446,7 @@ fn a_dragged_beat_snaps_to_an_onset_only_within_a_few_pixels() {
         sample_rate: rate,
         pcm,
     }]);
-    let t0 = std::time::Instant::now();
+    let t0 = web_time::Instant::now();
     let heard = loop {
         if let Some(x) = t.app().ctrl.selection_spectrum.onset_near(onset, 0.01) {
             break x;
@@ -1051,7 +1051,7 @@ fn with_kicks(t: &mut T, at: &[f64]) -> std::sync::Arc<crate::analysis::onsets::
         .ctrl
         .drum_hits
         .set_tracks(&[track("drums", Some("drums"), rate, kicks(rate, end, at))]);
-    let t0 = std::time::Instant::now();
+    let t0 = web_time::Instant::now();
     loop {
         if let Some(h) = t.app_mut().ctrl.drum_hits.get() {
             return h;
@@ -1080,7 +1080,7 @@ fn drum_hits_are_computed_only_once_the_edit_bar_opens() {
     );
     assert!(t.app().grid_edit.drums.is_none());
     t.key(egui::Key::G, Modifiers::NONE);
-    let t0 = std::time::Instant::now();
+    let t0 = web_time::Instant::now();
     while t.app().grid_edit.drums.is_none() {
         assert!(t0.elapsed().as_secs() < 60, "the drum hits are never ready");
         std::thread::sleep(std::time::Duration::from_millis(10));

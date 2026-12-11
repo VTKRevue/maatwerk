@@ -37,8 +37,19 @@ pub fn version_lines() -> Vec<String> {
             }
         ),
         format!("target-cpu: {}", target_cpu()),
-        format!("stretcher: {}", mw_stretch::bungee_version()),
+        format!("stretcher: {}", stretcher_version()),
     ]
+}
+
+/// The stretcher's version (Bungee). On the web the stretcher runs in the worker module, not in this one.
+#[cfg(not(target_arch = "wasm32"))]
+fn stretcher_version() -> &'static str {
+    mw_stretch::bungee_version()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stretcher_version() -> &'static str {
+    "Bungee (web worker)"
 }
 
 /// The CPU level this binary was compiled for (`-C target-cpu`; mw-stretch's build.rs picks the same for C++).

@@ -1,0 +1,32 @@
+{% load static %}<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Maatwerk{% endblock %}</title>
+<link rel="stylesheet" href="{% static 'css/maatwerk.css' %}">
+{% block head %}{% endblock %}
+</head>
+<body>
+{% block header %}
+<header>
+  <a class="brand" href="{% url 'app' %}">Maatwerk</a>
+  {% if is_beheerder %}
+  <nav>
+    <a href="{% url 'beheer_packages' %}" {% if tab == 'pakketten' %}class="on"{% endif %}>Pakketten</a>
+    <a href="{% url 'beheer_access' %}" {% if tab == 'toegang' %}class="on"{% endif %}>Toegang</a>
+    <a href="{% url 'beheer_log' %}" {% if tab == 'logboek' %}class="on"{% endif %}>Logboek</a>
+  </nav>
+  {% endif %}
+  {% if user.is_authenticated %}
+  <span class="muted">{{ user.full_name }}</span>
+  <form class="inline" method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="small">Uitloggen</button></form>
+  {% endif %}
+</header>
+{% endblock %}
+<main>
+{% if messages %}<ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

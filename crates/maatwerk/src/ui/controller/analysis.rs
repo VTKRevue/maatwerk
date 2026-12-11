@@ -502,6 +502,10 @@ impl Controller {
     /// The hint for a real song without a grid when the analysis is not making one: the menu row that fits the
     /// state of the analysis on this computer, and the grid by hand. (No "☰": the fonts lack it.)
     pub fn no_grid_hint(&self) -> String {
+        if self.is_web() {
+            return "Maten nog niet bekend: dit nummer heeft nog geen rooster (dat maak je in de desktopversie)."
+                .to_owned();
+        }
         let a = &self.analysis;
         if a.setup.is_some() {
             return "Maten nog niet bekend: de analyse wordt geïnstalleerd.".to_owned();

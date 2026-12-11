@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mw_audio::facade::EngineCommand;
 use mw_core::command::{Command, GridCmd, MarkerCmd, MixerCmd};

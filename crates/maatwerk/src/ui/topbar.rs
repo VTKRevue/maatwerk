@@ -171,7 +171,10 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     let has = app.ctrl.has_session();
     let gridded = app.ctrl.state.grid().is_some();
     let width = ui.ctx().content_rect().width();
-    ui.horizontal(|ui| {
+    // One row of BAR_H, everything centred on its middle line (laptop feedback W3a: the command field sat ~9 px
+    // below the buttons).
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), BAR_H), row, |ui| {
         ui.spacing_mut().item_spacing.x = if width < TINY_W { 6.0 } else { 10.0 };
         super::menu::button(app, ui);
         super::notes::chip(app, ui);
@@ -187,7 +190,13 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
             // A half-screen tile: the song list stays reachable as "▾ 06.".
             super::show::title(app, ui, true);
         } else if width >= TINY_W || !has || save_error || analysis.is_some() {
+            // Centred on the bar's middle line like the rest (a `vertical` starts at the top): its height of the
+            // previous frame.
+            let title_h = Id::unique("bovenbalk-titelhoogte");
+            let h = ui.data(|d| d.get_temp::<f32>(title_h)).unwrap_or(0.0);
             ui.vertical(|ui| {
+                ui.add_space(((BAR_H - h) / 2.0).max(0.0).floor());
+                let top = ui.cursor().min.y;
                 // A fixed width, so the transport never moves when the status line changes.
                 ui.set_width(if width < TINY_W {
                     TITLE_W_TINY
@@ -222,6 +231,11 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
                         )
                         .on_hover_text(sub);
                     }
+                }
+                let real = ui.min_rect().bottom() - top;
+                if (real - h).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(title_h, real));
+                    ui.ctx().request_repaint();
                 }
             });
             ui.add_space(8.0);
@@ -329,6 +343,10 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         }
     });
 }
+
+/// Height of the top bar's row: the position block (bar number, time) is the tallest item; the command field's
+/// label and preview line reach into the bar's margins above and below.
+pub(crate) const BAR_H: f32 = 50.0;
 
 /// Room the pitch button and the loop options' ▾ need in a half-screen tile.
 const EXTRAS_W: f32 = 120.0;
@@ -596,49 +614,65 @@ fn loop_options(app: &mut MaatwerkApp, ui: &mut Ui, loop_button: &egui::Response
 }
 
 fn command_field(app: &mut MaatwerkApp, ui: &mut Ui) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let label = ui.label(RichText::new("Opdracht").size(11.0).color(theme::TEXT3));
-        let id = Id::unique(CMD_FIELD);
-        let out = TextEdit::singleline(&mut app.cmd_text)
-            .id(id)
-            .hint_text(if narrow(ui) {
-                "63 · 63-66 · 70 %"
-            } else {
-                "63 · 63-66 · chorus 2 · 70 %"
-            })
-            .desired_width(match ui.ctx().content_rect().width() {
-                w if w < TINY_W => 120.0,
-                w if w < NARROW_W => 150.0,
-                _ => 210.0,
-            })
-            .font(theme::mono(14.0))
-            .show(ui);
-        let resp = out.response.response.labelled_by(label.id);
-        if app.focus_cmd {
-            resp.request_focus();
-            move_cursor_to_end(ui.ctx(), id, &app.cmd_text);
-            app.focus_cmd = false;
-        }
-        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        if resp.lost_focus() && enter {
-            app.submit_cmd();
-        } else if resp.lost_focus() && esc {
-            app.cmd_text.clear();
-            app.cmd_error = None;
-        }
-        if resp.changed() {
-            app.cmd_error = None;
-        }
-        app.pin_cmd();
-        if let Some(e) = &app.cmd_error {
-            ui.label(RichText::new(e).size(11.0).color(theme::ERROR));
+    // Only the field takes part in the bar's row, so it is centred like the buttons; its label above and the
+    // preview (or error) line below are painted in the room above and below it (laptop feedback W3a: as one
+    // block of three lines, the field sat ~9 px below the buttons).
+    let id = Id::unique(CMD_FIELD);
+    let out = TextEdit::singleline(&mut app.cmd_text)
+        .id(id)
+        .hint_text(if narrow(ui) {
+            "63 · 63-66 · 70 %"
         } else {
-            // Always one line, so the bar does not change height while typing.
-            let p = preview(app).unwrap_or_else(|| " ".to_owned());
-            ui.label(RichText::new(p).size(11.0).color(theme::TEXT3));
-        }
-    });
+            "63 · 63-66 · chorus 2 · 70 %"
+        })
+        .desired_width(match ui.ctx().content_rect().width() {
+            w if w < TINY_W => 120.0,
+            w if w < NARROW_W => 150.0,
+            _ => 210.0,
+        })
+        .font(theme::mono(14.0))
+        .show(ui);
+    let field = out.response.response.rect;
+    let small = egui::FontId::proportional(11.0);
+    let painter = ui.painter().clone();
+    let label_g = painter.layout_no_wrap("Opdracht".to_owned(), small.clone(), theme::TEXT3);
+    let label_rect = egui::Rect::from_min_size(
+        egui::pos2(field.left(), field.top() - 2.0 - label_g.size().y),
+        label_g.size(),
+    );
+    painter.galley(label_rect.min, label_g, theme::TEXT3);
+    let label = ui.interact(label_rect, id.with("label"), Sense::hover());
+    label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Opdracht"));
+    let resp = out.response.response.labelled_by(label.id);
+    if app.focus_cmd {
+        resp.request_focus();
+        move_cursor_to_end(ui.ctx(), id, &app.cmd_text);
+        app.focus_cmd = false;
+    }
+    let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    if resp.lost_focus() && enter {
+        app.submit_cmd();
+    } else if resp.lost_focus() && esc {
+        app.cmd_text.clear();
+        app.cmd_error = None;
+    }
+    if resp.changed() {
+        app.cmd_error = None;
+    }
+    app.pin_cmd();
+    let (line, color) = match &app.cmd_error {
+        Some(e) => (e.clone(), theme::ERROR),
+        None => (preview(app).unwrap_or_default(), theme::TEXT3),
+    };
+    if !line.is_empty() {
+        let mut job = egui::text::LayoutJob::simple_singleline(line.clone(), small, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(field.width() + 60.0);
+        let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
+        let rect = egui::Rect::from_min_size(egui::pos2(field.left(), field.bottom() + 2.0), g.size());
+        painter.galley(rect.min, g, color);
+        let r = ui.interact(rect, id.with("preview"), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+    }
 }
 
 /// What the command field would do (live, while typing), or why not.
@@ -707,17 +741,18 @@ fn position(app: &mut MaatwerkApp, ui: &mut Ui) -> f32 {
             ui.spacing_mut().item_spacing.y = 0.0;
             let top = row(ui, 34.0, &mut |ui| match (p.bar, p.beat) {
                 (Some(b), Some(beat)) => {
-                    ui.label(
-                        RichText::new(format!("tel {beat}"))
-                            .font(theme::mono(16.0))
-                            .color(theme::ACCENT_SOFT),
-                    );
+                    // The row aligns the labels' bottoms; the small ones are raised onto the number's baseline
+                    // (laptop feedback W3a: "MAAT" sat lower than the bar number).
+                    let big = theme::mono(28.0);
+                    let tel = theme::mono(16.0);
+                    on_baseline(ui, &format!("tel {beat}"), &tel, theme::ACCENT_SOFT, &big);
                     let n = match b.number {
                         Some(n) => n.to_string(),
                         None => b.to_string(),
                     };
-                    ui.label(RichText::new(n).font(theme::mono(28.0)).strong());
-                    ui.label(RichText::new("MAAT").size(11.0).color(theme::TEXT3));
+                    ui.label(RichText::new(n).font(big.clone()).strong());
+                    let small = egui::FontId::proportional(11.0);
+                    on_baseline(ui, "MAAT", &small, theme::TEXT3, &big);
                 }
                 _ if st.grid().is_none() => {
                     ui.label(RichText::new(format_time(ph.0)).font(theme::mono(26.0)).strong());
@@ -745,6 +780,30 @@ fn position(app: &mut MaatwerkApp, ui: &mut Ui) -> f32 {
         left.inner
     })
     .inner
+}
+
+/// A label in a bottom-aligned row, raised so its baseline is that of a label in `big` beside it.
+fn on_baseline(ui: &mut Ui, text: &str, font: &egui::FontId, color: egui::Color32, big: &egui::FontId) {
+    let raise = (descent(ui, big) - descent(ui, font)).max(0.0);
+    let size = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color)
+        .size();
+    let (rect, _) = ui.allocate_exact_size(size + vec2(0.0, raise), Sense::hover());
+    let label = egui::Label::new(RichText::new(text).font(font.clone()).color(color)).extend();
+    ui.put(egui::Rect::from_min_size(rect.min, size), label);
+}
+
+/// How far below the baseline a label in `font` reaches (its row height below the baseline).
+fn descent(ui: &Ui, font: &egui::FontId) -> f32 {
+    let galley = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap("M".to_owned(), font.clone(), egui::Color32::WHITE));
+    galley
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first().map(|g| r.row.size.y - g.pos.y))
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

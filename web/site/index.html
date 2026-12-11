@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maatwerk</title>
+<link rel="modulepreload" href="mw_web.js">
+<link rel="preload" href="mw_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="preload" href="data/index.json" as="fetch" type="application/json" crossorigin>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1b1b; }
+  #mw-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #mw-loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+                justify-content: center; gap: 12px; color: #ccc; font: 15px system-ui, sans-serif; background: #1b1b1b; }
+  #mw-loading.error { color: #f08080; padding: 2em; text-align: center; }
+  #mw-loading progress { width: 240px; }
+  #mw-crash { position: fixed; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center;
+              justify-content: center; gap: 4px; padding: 2em; text-align: center; color: #eee; background: #1b1b1bee;
+              font: 15px system-ui, sans-serif; }
+  #mw-crash p { margin: 4px; max-width: 40em; }
+  #mw-crash .small { color: #999; font-size: 13px; }
+  #mw-crash button { margin-top: 12px; padding: 5px 18px; font: inherit; color: #eee; background: #3a3a3a;
+                     border: 1px solid #888; border-radius: 4px; cursor: pointer; }
+  #mw-debug { position: fixed; right: 6px; bottom: 6px; margin: 0; padding: 6px 8px; display: none; z-index: 2;
+              font: 11px/1.35 monospace; color: #ddd; background: #000c; pointer-events: none; }
+  #mw-debug pre { margin: 0; font: inherit; white-space: pre; }
+  #mw-debug button { pointer-events: auto; margin-top: 5px; padding: 2px 10px; font: 12px system-ui, sans-serif;
+                     color: #ddd; background: #333; border: 1px solid #777; border-radius: 3px; cursor: pointer; }
+  #mw-debug button:hover { background: #444; }
+</style>
+</head>
+<body>
+<canvas id="mw-canvas"></canvas>
+<div id="mw-loading"><div>Maatwerk laden…</div><progress></progress></div>
+<div id="mw-debug"><pre id="mw-debug-text"></pre><button id="mw-debug-send" type="button" tabindex="-1">Metingen doorsturen</button></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Toegang · Maatwerk{% endblock %}
+{% block content %}
+<h1>Toegang</h1>
+<p class="muted">Wie in Shiften in de werkgroep Muziek zit, mag altijd binnen. Hier zet je wie daarbuiten ook mag.</p>
+<form class="card" method="post">
+  {% csrf_token %}
+  <input type="email" name="email" placeholder="naam@vtk.be" required>
+  <input type="text" name="note" placeholder="waarom (bv. dirigent)" maxlength="120">
+  <button class="primary">Toegang geven</button>
+</form>
+<table style="margin-top:1rem">
+  {% for a in access %}
+  <tr><td>{{ a.email }}</td><td class="muted">{{ a.note }}</td><td class="muted">{{ a.added_by.full_name }}</td>
+      <td><form class="inline" method="post" action="{% url 'beheer_remove_access' a.pk %}">{% csrf_token %}<button class="small">Weghalen</button></form></td></tr>
+  {% empty %}
+  <tr><td class="muted">Niemand extra.</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Gebruikers</h2>
+<table>
+  <tr><th>Naam</th><th>Toegang via</th><th>Laatst ingelogd</th><th></th></tr>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.full_name }}{% if u.beheerder %} <span class="chip">beheerder</span>{% endif %}<br><span class="muted">{{ u.email }}</span></td>
+    <td>{{ u.get_access_via_display|default:"–" }}{% if not u.is_active %}<br><span class="status-mislukt">uitgezet</span>{% endif %}</td>
+    <td>{{ u.last_login|date:"j M Y H:i"|default:"nooit" }}</td>
+    <td>{% if u != user %}
+      <form class="inline" method="post" action="{% url 'beheer_edit_user' u.pk %}">{% csrf_token %}<input type="hidden" name="what" value="actief"><button class="small">{% if u.is_active %}Uitzetten{% else %}Weer aanzetten{% endif %}</button></form>
+      <form class="inline" method="post" action="{% url 'beheer_edit_user' u.pk %}">{% csrf_token %}<input type="hidden" name="what" value="beheerder"><button class="small">{% if u.beheerder %}Geen beheerder{% else %}Beheerder maken{% endif %}</button></form>
+    {% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

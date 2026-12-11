@@ -151,7 +151,10 @@ impl Controller {
     }
 
     /// The id of the open song in the open show, by its file.
-    fn find_open_song(&self) -> Option<String> {
+    pub(super) fn find_open_song(&self) -> Option<String> {
+        if self.is_web() {
+            return self.web_open_song();
+        }
         let (o, s) = (self.show.as_ref()?, self.session.as_ref()?);
         o.show.find(&o.path, &s.project_path).map(|x| x.id.clone())
     }
@@ -231,6 +234,10 @@ impl Controller {
         if o.open_song.as_deref() == Some(id) {
             return;
         }
+        if self.is_web() {
+            self.request_web_song(id);
+            return;
+        }
         if !file.is_file() {
             self.error(format!("Nummer niet gevonden: {}", file.display()));
             return;
@@ -242,6 +249,9 @@ impl Controller {
     /// list opens, not every frame). The open song comes from memory.
     pub fn show_entries(&self) -> Vec<ShowEntry> {
         let Some(o) = &self.show else { return Vec::new() };
+        if let Some(w) = &self.web {
+            return self.web_show_entries(o, &w.songs);
+        }
         let root = self
             .cache_root
             .clone()
@@ -280,10 +290,45 @@ impl Controller {
             .collect()
     }
 
+    /// [`Controller::show_entries`] of the browser version: the loader's list (titles and artists as it gives
+    /// them; the open song's from memory). Every song is there with its stems (a package); the grid and score
+    /// status are not known without loading the song, so they stay at "unknown" (the list hides the dots).
+    fn web_show_entries(&self, o: &OpenShow, songs: &[crate::web::WebShowSong]) -> Vec<ShowEntry> {
+        (o.show.ordered().into_iter())
+            .map(|s| {
+                let open = o.open_song.as_deref() == Some(s.id.as_str());
+                let listed = songs.iter().find(|x| x.key == s.id);
+                let (title, artist) = match (open, self.session.as_ref(), listed) {
+                    (true, Some(sess), _) => (sess.title.clone(), self.state.project.artist.clone()),
+                    (_, _, Some(x)) => (x.title.clone(), x.artist.clone()),
+                    _ => (s.id.clone(), None),
+                };
+                ShowEntry {
+                    id: s.id.clone(),
+                    number: s.number,
+                    path: Show::song_path(&o.path, s),
+                    title,
+                    artist,
+                    status: SongStatus {
+                        found: true,
+                        stems: true,
+                        ..Default::default()
+                    },
+                    open,
+                }
+            })
+            .collect()
+    }
+
     /// Writes the open show; an error is a toast. When the file changed on disk since Maatwerk read or wrote it
     /// (edited by hand, another Maatwerk, a sync program), nothing is written: the show is read again (this
     /// edit is lost) and a toast says so. A file that is gone is written again.
     fn save_show(&mut self) -> bool {
+        // The browser version's show is the loader's: only the last song is kept (in its store).
+        if self.is_web() {
+            self.web_remember();
+            return true;
+        }
         let Some(o) = self.show.as_mut() else { return false };
         if let Ok(now) = std::fs::read_to_string(&o.path)
             && now != o.on_disk

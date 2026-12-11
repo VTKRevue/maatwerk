@@ -44,6 +44,7 @@ use super::app::MaatwerkApp;
 use super::controller::Controller;
 use super::keys::key_hint;
 use super::{input, theme};
+use crate::store::{SharedStore, Store, key};
 
 /// The plot shows ±this many dB.
 const PLOT_DB: f64 = 18.0;
@@ -403,8 +404,7 @@ fn parse_preset(json: &str) -> Result<Eq, String> {
 /// The presets in `dir` (sorted by name, case-insensitively), then the built-ins they do not hide. Files that
 /// are no valid preset are skipped and reported.
 pub fn load_presets(dir: Option<&Path>) -> (Vec<Preset>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut errors = Vec::new();
+    let mut files = Vec::new();
     if let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) {
         for e in entries.flatten() {
             let path = e.path();
@@ -414,17 +414,40 @@ pub fn load_presets(dir: Option<&Path>) -> (Vec<Preset>, Vec<String>) {
             let Some(name) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
                 continue;
             };
-            let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| parse_preset(&s));
-            match parsed {
-                Ok(eq) => out.push(Preset {
-                    name,
-                    eq,
-                    builtin: false,
-                }),
-                Err(e) => errors.push(format!("EQ-preset '{name}' overgeslagen: {e}")),
-            }
+            files.push((name, std::fs::read_to_string(&path).map_err(|e| e.to_string())));
+        }
+    }
+    presets_from(files)
+}
+
+/// [`load_presets`] from `maatwerk/eq-presets/<name>.json` in `store` (the web version).
+pub fn load_presets_store(store: &dyn Store) -> (Vec<Preset>, Vec<String>) {
+    let files = (store.keys(key::EQ_PRESETS).into_iter())
+        .filter_map(|k| {
+            let file = k.strip_prefix(key::EQ_PRESETS)?;
+            let name = file
+                .strip_suffix(".json")
+                .filter(|n| !n.contains('/'))?
+                .to_owned();
+            let text = store.read(&k).ok_or_else(|| "kon niet gelezen worden".to_owned());
+            Some((name, text))
+        })
+        .collect();
+    presets_from(files)
+}
+
+/// The presets of `files` (name, text) sorted by name (case-insensitively), then the built-ins they do not hide.
+fn presets_from(files: Vec<(String, Result<String, String>)>) -> (Vec<Preset>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for (name, text) in files {
+        match text.and_then(|s| parse_preset(&s)) {
+            Ok(eq) => out.push(Preset {
+                name,
+                eq,
+                builtin: false,
+            }),
+            Err(e) => errors.push(format!("EQ-preset '{name}' overgeslagen: {e}")),
         }
     }
     out.sort_by_key(|p| p.name.to_lowercase());
@@ -439,14 +462,25 @@ pub fn load_presets(dir: Option<&Path>) -> (Vec<Preset>, Vec<String>) {
 /// Writes `eq` (bypass off) as preset `name` in `dir` (created if needed; atomically).
 pub fn save_preset(dir: &Path, name: &str, eq: &Eq) -> Result<PathBuf, String> {
     let path = dir.join(preset_file_name(name)?);
+    let json = preset_json(eq)?;
+    crate::analysis::cache::write_atomic(&path, json.as_bytes()).map_err(|e| format!("{e:#}"))?;
+    Ok(path)
+}
+
+/// [`save_preset`] into `store` (the web version).
+pub fn save_preset_store(store: &dyn Store, name: &str, eq: &Eq) -> Result<(), String> {
+    store.write(&key::eq_preset(&preset_file_name(name)?), &preset_json(eq)?)
+}
+
+/// A preset file's text: `eq` with the bypass off.
+fn preset_json(eq: &Eq) -> Result<String, String> {
     let preset = Eq {
         bypass: false,
         ..eq.clone()
     };
     let mut json = serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?;
     json.push('\n');
-    crate::analysis::cache::write_atomic(&path, json.as_bytes()).map_err(|e| format!("{e:#}"))?;
-    Ok(path)
+    Ok(json)
 }
 
 // ------------------------------------------------------------------------------------------------- panel state
@@ -474,6 +508,8 @@ struct SaveDialog {
 pub struct EqPanel {
     /// Where presets live (`None`: no config dir; only the built-ins).
     pub presets_dir: Option<PathBuf>,
+    /// The web version: presets live in this store instead (`presets_dir` is `None` then).
+    pub presets_store: Option<SharedStore>,
     /// Presets as read when the panel opened (and after saving).
     pub presets: Vec<Preset>,
     /// Selected band of the shown chain.
@@ -508,7 +544,10 @@ impl EqPanel {
 
     /// Re-reads the presets.
     pub fn reload_presets(&mut self, ctrl: &mut Controller) {
-        let (presets, errors) = load_presets(self.presets_dir.as_deref());
+        let (presets, errors) = match &self.presets_store {
+            Some(store) => load_presets_store(&**store),
+            None => load_presets(self.presets_dir.as_deref()),
+        };
         self.presets = presets;
         for e in errors {
             ctrl.error(e);
@@ -1549,6 +1588,22 @@ fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
     if submit && !close {
         match (preset_file_name(&d.name), app.eq.presets_dir.clone()) {
             (Err(e), _) => d.error = Some(e),
+            // The web version: in the browser's store.
+            (Ok(file), None) if let Some(store) = app.eq.presets_store.clone() => {
+                if store.read(&key::eq_preset(&file)).is_some() && !d.confirm {
+                    d.confirm = true;
+                } else {
+                    match save_preset_store(&*store, &d.name, eq) {
+                        Ok(()) => {
+                            let name = d.name.trim().to_owned();
+                            app.ctrl.info(format!("EQ-preset '{name}' bewaard."));
+                            app.eq.reload_presets(&mut app.ctrl);
+                            close = true;
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+            }
             (Ok(_), None) => d.error = Some("Geen map voor instellingen gevonden.".into()),
             (Ok(file), Some(dir)) => {
                 if dir.join(&file).exists() && !d.confirm {

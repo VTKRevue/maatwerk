@@ -1115,10 +1115,12 @@ fn position_block_does_not_stretch_the_top_bar() {
         app.ctrl.seek(SourceTime(60.0));
     });
     let maat = t.h.get_by_label("MAAT").rect();
-    let title = t.h.get_by_label_contains("▾ ").rect();
-    // "MAAT" is bottom-aligned in the 34 px row of the bar number: 24 px below the title's top.
-    let below = maat.top() - title.top();
-    assert!((22.0..26.0).contains(&below), "{maat:?} vs {title:?}");
+    let play = t.h.get_by_label("Afspelen").rect();
+    // "MAAT" (on the bar number's baseline, in its 34 px row) stays within the height of the play button.
+    assert!(
+        maat.top() > play.top() && maat.bottom() < play.bottom(),
+        "{maat:?} vs {play:?}"
+    );
 }
 
 #[test]
@@ -1701,4 +1703,46 @@ fn eframe_is_built_with_the_system_clipboard() {
         features.iter().any(|f| f.as_str() == Some("clipboard")),
         "{features}"
     );
+}
+
+/// Laptop feedback (W3a): the command field sat ~9 px below the transport buttons, and "MAAT" lower than the bar
+/// number. All of the bar's controls share one middle line, and the small labels sit on the number's baseline.
+#[test]
+fn the_top_bar_lines_up() {
+    for w in [super::MIN_WIDTH, 1280.0, 1600.0, 1920.0] {
+        let mut t = demo(w, 1000.0);
+        t.seek(SourceTime(60.0));
+        t.frames(2);
+        let mid = |r: egui::Rect| r.center().y;
+        let play = t.h.get_by_label("Afspelen").rect();
+        let field = t.h.get_by_label("Opdracht").rect();
+        let klik = (t.h.query_all_by_label("Klik").map(|n| n.rect()))
+            .find(|r| r.top() < 100.0)
+            .expect("the Klik button");
+        let menu = t.h.get_by_label(super::menu::MENU).rect();
+        for (name, r) in [("Opdracht", field), ("Klik", klik), ("menu", menu)] {
+            assert!(
+                (mid(play) - mid(r)).abs() <= 1.0,
+                "{name} {r:?} vs {play:?} at {w}"
+            );
+        }
+        if w >= 1280.0 {
+            // The title block (song, status line) on the same middle line.
+            let title = t.h.get_by_label_contains("▾ ").rect();
+            let status = t.h.get_by_label_contains("BPM").rect();
+            let block = title.union(status);
+            assert!((mid(play) - mid(block)).abs() <= 2.0, "{play:?} {block:?} at {w}");
+        }
+        let bar = {
+            let c = &t.app().ctrl;
+            let b = c.state.position_info(c.playhead()).bar.expect("a bar at 60 s");
+            b.number.map_or_else(|| b.to_string(), |n| n.to_string())
+        };
+        let number = t.h.get_by_label(&bar).rect();
+        let maat = t.h.get_by_label("MAAT").rect();
+        assert!(
+            maat.bottom() < number.bottom() - 2.0,
+            "{maat:?} {number:?} at {w}"
+        );
+    }
 }

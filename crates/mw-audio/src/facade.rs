@@ -17,7 +17,7 @@ use std::sync::Arc;
 use mw_core::mixer::{ChannelMode, Eq, EqTarget, TrackId};
 use mw_core::time::SourceTime;
 
-pub use crate::engine::midi::SoundFont;
+pub use crate::soundfont::SoundFont;
 
 /// Maximum number of tracks the engine mixes (DESIGN §4.1).
 pub const MAX_TRACKS: usize = 16;
@@ -52,6 +52,7 @@ pub struct TrackPcm {
 /// listen source). `gain_db = None` means silent (muted, not soloed, hidden or not in the current listen
 /// source). The engine ramps all gain changes over 10 ms.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrackMix {
     pub id: TrackId,
     pub gain_db: Option<f64>,
@@ -67,6 +68,7 @@ pub struct TrackMix {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MixSpec {
     /// Tracks not listed are silent.
     pub tracks: Vec<TrackMix>,
@@ -82,6 +84,7 @@ pub struct MixSpec {
 /// the master target every track plays into the band-passed master. The UI releases it on key-up and on focus
 /// loss.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BandSolo {
     pub target: EqTarget,
     /// Index into that chain's `bands`. An index that does not exist (any more) means no band solo.
@@ -91,10 +94,12 @@ pub struct BandSolo {
 /// Live spectrum for the EQ panel (S5): magnitude of the post-EQ signal of one chain, log-binned
 /// ([`spectrum_bin_freq`]), 4096-point FFT, Hann window, ~30 frames/s while playing.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpectrumFrame {
     pub target: EqTarget,
     /// dBFS per bin (≤ 0 for a full-scale sine; floor −120). Without new audio (pause, song end) the last frame
     /// stays (no new frames); after `SetTracks` it decays to the floor. A new tap starts without a frame.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bins"))]
     pub db: Arc<[f32; SPECTRUM_BINS]>,
     /// Increases with every new frame (the UI repaints only on change).
     pub seq: u64,
@@ -104,6 +109,7 @@ pub struct SpectrumFrame {
 /// `Beat` is 0: the all-zero slice pattern stays valid (`engine::slice`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClickLevel {
     #[default]
     Beat = 0,
@@ -113,12 +119,14 @@ pub enum ClickLevel {
 
 /// One metronome click, in source time (the engine maps it through the stretcher, DESIGN §1: ±1 ms).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClickBeat {
     pub time: SourceTime,
     pub level: ClickLevel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClickSpec {
     pub enabled: bool,
     pub gain_db: f64,
@@ -129,6 +137,7 @@ pub struct ClickSpec {
 /// The engaged loop `[start, end)` in source time (DESIGN §4.4). The seam rule applies at every wrap: the
 /// first sample of `start` arrives at full gain.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LoopSpec {
     pub start: SourceTime,
     pub end: SourceTime,
@@ -149,6 +158,7 @@ pub struct LoopSpec {
 /// per beat like the click's subdivision (softer Sub ticks between them). The pass starts one beat after the last
 /// click.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CountIn {
     /// 1..=16 (more are clamped).
     pub beats: u8,
@@ -162,6 +172,7 @@ pub struct CountIn {
 /// Where the scrub head should be (A6, DESIGN §4.5): the source time under the pointer and how fast it moves
 /// (source seconds per second; negative = backwards; the engine clamps it to ±8).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ScrubTarget {
     pub position: SourceTime,
     pub velocity: f64,
@@ -245,11 +256,16 @@ impl PartialEq for MidiSpec {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EngineCommand {
     /// Replace all tracks (loading a project). The engine resamples in the background and reports
     /// [`LoadState`]; playback of the previous tracks stops. The engine keeps no f32 copy: each track's PCM is
     /// released as soon as its i16 store exists, so the caller should move the tracks in and keep no clones
     /// (an f32 copy is ~4× the engine's memory per track).
+    ///
+    /// Not serialisable (feature `serde`: skipped, serialising it is an error): the web worker gets the PCM as
+    /// transferred buffers and builds this command itself (DESIGN "W3a").
+    #[cfg_attr(feature = "serde", serde(skip))]
     SetTracks(Vec<TrackPcm>),
     /// Start playback at the current position (from stop: < 50 ms plus device latency). Refused while the output
     /// device is lost (transport stays `Stopped`, `last_error` says why).
@@ -287,6 +303,9 @@ pub enum EngineCommand {
     /// notes are released at every epoch start (seek, play after pause, speed), loop seam and loop gap; at a jump
     /// the notes sounding at the new position start again. A new song while playing does the same at once.
     /// `SetTracks` keeps it.
+    ///
+    /// Not serialisable (feature `serde`: skipped; it carries a SoundFont): the web version has no MIDI play-along.
+    #[cfg_attr(feature = "serde", serde(skip))]
     SetMidi(MidiSpec),
     /// Shifts the on-screen piano's new notes by this many semitones (fractional = cents; ±12): the project's pitch
     /// shift while the piano follows it (A5, DESIGN §4.6). Default 0 (concert pitch).
@@ -299,6 +318,7 @@ pub enum EngineCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Transport {
     #[default]
     Stopped,
@@ -306,6 +326,7 @@ pub enum Transport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LoadState {
     #[default]
     Empty,
@@ -318,6 +339,7 @@ pub enum LoadState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Meter {
     /// Linear peak since the previous status read (0..; may exceed 1 before the soft clip on tracks).
     pub peak: f32,
@@ -326,6 +348,7 @@ pub struct Meter {
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DeviceInfo {
     pub name: String,
     pub sample_rate: u32,
@@ -337,6 +360,7 @@ pub struct DeviceInfo {
 
 /// Snapshot of the engine state for the UI, mini window and MPRIS. Cheap to read at display rate.
 #[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EngineStatus {
     pub transport: Transport,
     pub load: LoadState,
@@ -368,9 +392,22 @@ pub struct EngineStatus {
     pub last_error: Option<String>,
 }
 
+impl EngineStatus {
+    /// `true` while any meter (a track's, the master's, the MIDI's or the click's) shows something above the meter
+    /// floor (−60 dB): after a stop the meters still fall for a moment, and a display has to follow them.
+    pub fn meters_lit(&self) -> bool {
+        const FLOOR: f32 = 1e-3; // −60 dB, the bottom of the meter scale
+        [&self.master_meter, &self.midi_meter, &self.click_meter]
+            .into_iter()
+            .chain(&self.track_meters)
+            .any(|m| m.rms > FLOOR || m.peak > FLOOR)
+    }
+}
+
 /// Counters of the audio engine for the diagnostics report (DESIGN §11). Cumulative since start, except
 /// `max_load_permille`. The RT callback only adds to atomics (no allocation, no lock).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EngineStats {
     /// RT callbacks.
     pub callbacks: u64,
@@ -407,5 +444,130 @@ pub trait EngineHandle: Send {
     /// A thread-safe reader of the engine's [`EngineStats`] (diagnostics); `None` for engines without them.
     fn stats_source(&self) -> Option<Arc<dyn EngineStatsSource>> {
         None
+    }
+}
+
+/// Serde for [`SpectrumFrame::db`]: a plain sequence of [`SPECTRUM_BINS`] numbers (serde has no arrays this long).
+#[cfg(feature = "serde")]
+mod serde_bins {
+    use std::sync::Arc;
+
+    use super::SPECTRUM_BINS;
+
+    pub fn serialize<S: serde::Serializer>(db: &Arc<[f32; SPECTRUM_BINS]>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(db.iter())
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Arc<[f32; SPECTRUM_BINS]>, D::Error> {
+        let v = <Vec<f32> as serde::Deserialize>::deserialize(d)?;
+        let n = v.len();
+        let a: [f32; SPECTRUM_BINS] = v
+            .try_into()
+            .map_err(|_| serde::de::Error::invalid_length(n, &"256 spectrum bins"))?;
+        Ok(Arc::new(a))
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests {
+    use super::*;
+    use mw_core::mixer::EqBand;
+
+    fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(x: &T) {
+        let json = serde_json::to_string(x).unwrap();
+        let back: T = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, x, "{json}");
+    }
+
+    #[test]
+    fn the_worker_messages_survive_json() {
+        let mut eq = Eq::default();
+        eq.bands.push(EqBand::Bell {
+            freq: 1000.0,
+            gain: 3.0,
+            q: 1.0,
+        });
+        let cmds = vec![
+            EngineCommand::Play,
+            EngineCommand::Seek(SourceTime(12.5)),
+            EngineCommand::SetLoop(Some(LoopSpec {
+                start: SourceTime(1.0),
+                end: SourceTime(3.0),
+                gap_s: 0.5,
+                preroll_from: Some(SourceTime(0.5)),
+                preroll_every_pass: true,
+                count_in: Some(CountIn {
+                    beats: 4,
+                    beat_s: 0.5,
+                    sub: 2,
+                }),
+            })),
+            EngineCommand::SetMix(MixSpec {
+                tracks: vec![TrackMix {
+                    id: TrackId::new("bass"),
+                    gain_db: Some(-3.0),
+                    channel: ChannelMode::default(),
+                    visible: true,
+                    eq: eq.clone(),
+                }],
+                master_gain_db: 0.0,
+                master_eq: eq,
+                piano_gain_db: -12.0,
+            }),
+            EngineCommand::SetClick(ClickSpec {
+                enabled: true,
+                gain_db: -6.0,
+                beats: Arc::from(vec![ClickBeat {
+                    time: SourceTime(0.25),
+                    level: ClickLevel::Accent,
+                }]),
+            }),
+            EngineCommand::SetBandSolo(Some(BandSolo {
+                target: EqTarget::Master,
+                band: 1,
+            })),
+            EngineCommand::SetSpectrumTap(Some(EqTarget::Track(TrackId::new("vocals")))),
+            EngineCommand::Piano { note: 60, on: true },
+            EngineCommand::Scrub(Some(ScrubTarget {
+                position: SourceTime(2.0),
+                velocity: -1.5,
+            })),
+        ];
+        for c in &cmds {
+            let json = serde_json::to_string(c).unwrap();
+            let back: EngineCommand = serde_json::from_str(&json).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{c:?}"));
+        }
+        assert!(serde_json::to_string(&EngineCommand::SetTracks(Vec::new())).is_err());
+
+        let mut st = EngineStatus {
+            transport: Transport::Playing,
+            load: LoadState::Loading { progress: 0.5 },
+            position: SourceTime(3.25),
+            track_count: 2,
+            device: Some(DeviceInfo {
+                name: "web".into(),
+                sample_rate: 48_000,
+                buffer_frames: Some(128),
+                latency_ms: 40.0,
+            }),
+            last_error: Some("fout".into()),
+            ..EngineStatus::default()
+        };
+        st.track_meters[1] = Meter { peak: 0.5, rms: 0.25 };
+        round_trip(&st);
+        let mut db = [-120.0f32; SPECTRUM_BINS];
+        db[3] = -6.0;
+        round_trip(&SpectrumFrame {
+            target: EqTarget::Master,
+            db: Arc::new(db),
+            seq: 7,
+        });
+        round_trip(&EngineStats {
+            callbacks: 3,
+            ..EngineStats::default()
+        });
     }
 }

@@ -5,8 +5,8 @@
 //! state (field texts, the drag in progress, the timeline view).
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use web_time::Instant;
 
 use egui::{Align2, Event, Frame, Id, Margin, RichText, Stroke, TextEdit, Ui};
 use mw_core::Action;
@@ -271,7 +271,8 @@ impl MaatwerkApp {
             .frame(
                 Frame::new()
                     .fill(theme::BAR_BG)
-                    .inner_margin(Margin::symmetric(16, 8))
+                    // 6 above and below: the command field's label and preview line reach into it (topbar).
+                    .inner_margin(Margin::symmetric(16, 6))
                     .stroke(Stroke::new(1.0, theme::BORDER)),
             )
             .show(ui, |ui| topbar::show(self, ui));
@@ -672,7 +673,18 @@ impl MaatwerkApp {
             self.dialog_result_for_test(kind, answer);
             return;
         }
-        let (tx, rx) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pick_native(kind);
+        // The browser version has no file dialogs (WEB-CONCEPT §3); its rows are hidden, so this is a safety net.
+        #[cfg(target_arch = "wasm32")]
+        self.ctrl.error(format!(
+            "Bestanden kiezen kan niet in de browserversie ({kind:?})."
+        ));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pick_native(&mut self, kind: DialogKind) {
+        let (tx, rx) = std::sync::mpsc::channel();
         let show_name = super::show::show_file_name(&self.show_view.new_title).unwrap_or_default();
         let show_dir = self.ctrl.new_show_folder();
         let (score_dir, score_name) = self.empty_score_default();
@@ -782,7 +794,7 @@ impl MaatwerkApp {
     /// A file dialog of `kind` that comes back at once with `path` (tests).
     #[cfg(test)]
     pub fn dialog_result_for_test(&mut self, kind: DialogKind, path: Option<PathBuf>) {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
         tx.send(path.map(|p| vec![p])).unwrap();
         self.dialog = Some((kind, Instant::now(), rx));
     }
@@ -1402,6 +1414,7 @@ impl MaatwerkApp {
                         size,
                         global.as_ref(),
                         self.support.repo.is_some(),
+                        self.ctrl.is_web(),
                     )
                 })
             });

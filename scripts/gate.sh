@@ -47,6 +47,15 @@ step() {  # step <name> <command...>
 
 step fmt    cargo fmt --all --check
 step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+# mw-audio's feature sets for the web (DESIGN "W3a"), on the host: the workspace build only sees the default one.
+features_gate() {
+  local f
+  for f in "" serde engine engine,serde; do
+    echo "== mw-audio --no-default-features --features '$f'"
+    cargo clippy -p mw-audio --locked --no-default-features --features "$f" -- -D warnings || return 1
+  done
+}
+step features features_gate
 step test   cargo test --workspace --locked
 
 if [[ $QUICK -eq 0 ]]; then

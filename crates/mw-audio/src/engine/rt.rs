@@ -12,8 +12,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use cpal::{FromSample, SizedSample};
-
 use super::shared::{MixerSnapshot, RtState, Shared, TAP_MASTER, TAP_NONE};
 use super::slice::{AudioSlice, SlicePool, flags};
 use crate::dsp::eq::EqChain;
@@ -332,12 +330,7 @@ impl RtMixer {
 
     /// THE RT callback: fills `out` (`channels` interleaved channels of `T`). `device_latency_s` is the device
     /// latency of this buffer (cpal `playback − callback`), 0 for null/offline outputs.
-    pub fn process<T: SizedSample + FromSample<f32>>(
-        &mut self,
-        out: &mut [T],
-        channels: usize,
-        device_latency_s: f64,
-    ) {
+    pub fn process<T: OutSample>(&mut self, out: &mut [T], channels: usize, device_latency_s: f64) {
         // The position timestamp is the callback entry (review ENG-11), read once.
         let t_entry = self.shared.now_ns();
         let t_ns = if self.offline_clock {
@@ -367,12 +360,12 @@ impl RtMixer {
             {
                 let (l, r) = (chunk[2 * i], chunk[2 * i + 1]);
                 if channels == 1 {
-                    fr[0] = T::from_sample(0.5 * (l + r));
+                    fr[0] = T::from_f32(0.5 * (l + r));
                 } else {
-                    fr[0] = T::from_sample(l);
-                    fr[1] = T::from_sample(r);
+                    fr[0] = T::from_f32(l);
+                    fr[1] = T::from_f32(r);
                     for x in &mut fr[2..] {
-                        *x = T::from_sample(0.0f32);
+                        *x = T::from_f32(0.0f32);
                     }
                 }
             }
@@ -380,7 +373,7 @@ impl RtMixer {
         }
         // Trailing samples of a partial frame (never happens with well-formed buffers).
         for x in &mut out[frames * channels..] {
-            *x = T::from_sample(0.0f32);
+            *x = T::from_f32(0.0f32);
         }
         if underrun {
             self.shared.xruns.fetch_add(1, Ordering::Relaxed);
@@ -858,6 +851,28 @@ fn tap_push(ring: &mut rtrb::Producer<f32>, x: &[f32]) {
         && let Ok(chunk) = ring.write_chunk_uninit(n)
     {
         chunk.fill_from_iter(x.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1])));
+    }
+}
+
+/// A sample type [`RtMixer::process`] can write. With the `device` feature: every cpal output sample type, through
+/// cpal's own conversion (the desktop's behaviour); without it (the web worker, no cpal): f32 only.
+pub trait OutSample: Copy {
+    fn from_f32(x: f32) -> Self;
+}
+
+#[cfg(feature = "device")]
+impl<T: cpal::SizedSample + cpal::FromSample<f32>> OutSample for T {
+    #[inline]
+    fn from_f32(x: f32) -> Self {
+        T::from_sample(x)
+    }
+}
+
+#[cfg(not(feature = "device"))]
+impl OutSample for f32 {
+    #[inline]
+    fn from_f32(x: f32) -> Self {
+        x
     }
 }
 

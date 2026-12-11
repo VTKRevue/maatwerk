@@ -2,7 +2,7 @@
 //! Orchestrator-owned. The Rosanna test needs the workstation's data and is `#[ignore]`d:
 //! `cargo test -p maatwerk integration -- --ignored --nocapture`.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mw_audio::engine::{Engine, EngineConfig};
 use mw_audio::facade::{LoadState, Transport};

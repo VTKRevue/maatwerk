@@ -12,7 +12,7 @@
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use egui::{
     Align, Button, Color32, Event, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,

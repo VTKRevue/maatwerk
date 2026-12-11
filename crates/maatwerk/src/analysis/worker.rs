@@ -21,7 +21,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -290,6 +290,8 @@ fn skip_line(r: &mut impl BufRead) -> bool {
 
 /// Waits for the child to exit by itself (after closing stdin) for the cancel grace, else stops it. Returns the
 /// exit status and whether the app had to signal it.
+// wasm32 (the browser version, which never runs workers): `ChildStdin` there has no `Drop`.
+#[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 fn wait_or_stop(
     child: &mut Child,
     stdin: Option<ChildStdin>,
@@ -315,6 +317,7 @@ fn killed_by_sigkill(_s: std::process::ExitStatus) -> bool {
 }
 
 /// The cancel sequence: `cancel`, close stdin, grace; SIGTERM, grace; SIGKILL. Returns the exit status.
+#[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 fn stop(
     child: &mut Child,
     stdin: Option<ChildStdin>,
@@ -495,8 +498,8 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 fn unix_time() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }

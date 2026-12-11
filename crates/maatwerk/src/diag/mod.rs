@@ -21,7 +21,7 @@ mod tests;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mw_audio::facade::EngineStatsSource;
 
@@ -146,7 +146,7 @@ impl Diag {
     }
 
     /// The frames since the previous call (`None` without frames) and the last known transport state.
-    pub(crate) fn take_frames(&self) -> (Option<UiSample>, bool) {
+    pub fn take_frames(&self) -> (Option<UiSample>, bool) {
         let mut a = lock(&self.frames);
         let playing = a.playing;
         if a.count == 0 {
@@ -311,12 +311,29 @@ impl tracing::field::Visit for Fields {
 
 /// Seconds since the Unix epoch.
 pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
+/// Local calendar time `(year, month, day, hour, minute, second)` of a Unix time: the browser's time zone (js
+/// `Date`).
+#[cfg(target_arch = "wasm32")]
+pub fn local_time(unix: u64) -> (i32, u32, u32, u32, u32, u32) {
+    let d = js_sys::Date::new_0();
+    d.set_time(unix as f64 * 1000.0);
+    (
+        d.get_full_year() as i32,
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+        d.get_seconds(),
+    )
+}
+
 /// Local calendar time `(year, month, day, hour, minute, second)` of a Unix time (UTC if the zone is unknown).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn local_time(unix: u64) -> (i32, u32, u32, u32, u32, u32) {
     let t = unix as libc::time_t;
     // SAFETY: `localtime_r`/`localtime_s` write only into `tm`, which we own; `t` is a valid time_t.

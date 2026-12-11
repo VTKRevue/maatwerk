@@ -1,7 +1,7 @@
 //! IPC glue (DESIGN §7.4 "same actions everywhere"): a request over a real socket has the same effect as the
 //! key in the main window, and the [`MiniStatus`] of the demo song.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use egui::Modifiers;
 use egui_kittest::Harness;

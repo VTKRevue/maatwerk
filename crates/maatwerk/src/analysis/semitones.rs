@@ -710,7 +710,7 @@ mod tests {
             .amplitudes_ending_at(&m, 1.5);
         let mut best = f64::INFINITY;
         for _ in 0..10 {
-            let t0 = std::time::Instant::now();
+            let t0 = web_time::Instant::now();
             for _ in 0..15 {
                 std::hint::black_box(fundamentals(std::hint::black_box(&amp)));
             }
@@ -836,7 +836,7 @@ mod tests {
             // The best of a few runs: other tests run in parallel.
             let mut best = f64::INFINITY;
             for k in 0..5 {
-                let t0 = std::time::Instant::now();
+                let t0 = web_time::Instant::now();
                 for j in 0..15 {
                     std::hint::black_box(a.amplitudes_ending_at(&m, 2.0 + 0.01 * f64::from(j + k)));
                 }
@@ -853,14 +853,14 @@ mod tests {
     fn a_four_bar_loop_is_fast() {
         let f = note_freq(45);
         let pcm = tones(&[(f, 0.3), (2.0 * f, 0.1)], 12.0);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let m = MonoTrack::from_stereo(&pcm, RATE);
         let decimate_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let a = SemitoneAnalyzer::new(m.rate).unwrap();
         // The best of three: other tests run in parallel.
         let mut ms = f64::INFINITY;
         for _ in 0..3 {
-            let t1 = std::time::Instant::now();
+            let t1 = web_time::Instant::now();
             let s = a.analyze(&m, 2.0, 10.0);
             ms = ms.min(t1.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(s.peaks.first(), Some(&45));

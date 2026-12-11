@@ -1116,7 +1116,7 @@ fn rosanna_package_real() {
         extra: Default::default(),
     });
     show::save(&show_file, &show).unwrap();
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let songs = plan(&show_file, &show, Some(&root));
     let est = estimate(&songs, &["rosanna".to_owned()].into(), false);
     let plan_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -1127,18 +1127,18 @@ fn rosanna_package_real() {
         extras: Extras::default(),
         dest: dest.clone(),
     };
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let size = make(&req, &quiet(), &no()).unwrap();
     let make_s = t.elapsed().as_secs_f64();
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let info = inspect(&dest).unwrap();
     let inspect_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let unpacked = unpack(&dest, &d.join("lid"), &quiet(), &no()).unwrap();
     let unpack_s = t.elapsed().as_secs_f64();
     let s = show::load(&unpacked).unwrap();
     let song = Show::song_path(&unpacked, &s.songs[0]);
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let o = session::open_in(&song, &d.join("leeg"), &quiet()).unwrap();
     let open_s = t.elapsed().as_secs_f64();
     assert_eq!(o.tracks.len(), 5);

@@ -24,6 +24,7 @@ use crate::facade::{
 use crate::store::TrackStore;
 
 /// Idle wait of the conductor thread when nothing is scheduled (commands wake it at once).
+#[cfg_attr(not(feature = "device"), allow(dead_code))]
 pub(crate) const IDLE_WAIT_S: f64 = 1.0;
 
 /// Speed-key repeats are debounced by 40 ms (DESIGN §4.1).
@@ -242,6 +243,7 @@ pub(crate) enum Loader {
     /// Blocking, on the conductor (offline).
     Sync,
     /// On a background thread; the result comes back through `finish_load`.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     Async(Box<dyn Fn(u64, Vec<TrackSrc>, u32) + Send>),
 }
 
@@ -284,6 +286,8 @@ pub(crate) struct Conductor {
     spectrum_tap: Option<EqTarget>,
     /// Started at the first spectrum tap.
     spectrum: Option<SpectrumWorker>,
+    /// The spectrum worker runs inline (no thread; the single-threaded `step::StepEngine` drives its frames).
+    inline_spectrum: bool,
     spectrum_out: SpectrumSlot,
     /// What the last [`Still`] spectrum job was computed from (mixer, position bits, load generation), so an
     /// unchanged stopped state is not recomputed. `None` while playing.
@@ -452,6 +456,7 @@ impl Conductor {
             band_solo: None,
             spectrum_tap: None,
             spectrum: None,
+            inline_spectrum: false,
             spectrum_out: SpectrumSlot::default(),
             still_key: None,
             epoch: 0,
@@ -479,6 +484,7 @@ impl Conductor {
         self.heap_gen += 1;
     }
 
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     pub(crate) fn render_threads(&self) -> usize {
         self.pool.threads()
     }
@@ -486,6 +492,7 @@ impl Conductor {
     /// The output device is gone (DESIGN §4.7, review ENG-7): pause at the last heard position and refuse `Play`
     /// until [`output_back`](Self::output_back). The caller then drops the output (joining RT) — the conductor
     /// never queues audio while there is no RT.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     pub(crate) fn output_lost(&mut self) {
         let was_playing = self.playing || self.scrub.is_some_and(|s| s.resume);
         self.drop_scrub();
@@ -504,6 +511,7 @@ impl Conductor {
     /// A new output is open (after [`output_lost`](Self::output_lost)): a fresh RT pipeline whose every slot is
     /// free. Playback stays paused (the user presses play). If the device rate differs, the tracks are re-stored
     /// at the new rate from their i16 stores (`LoadState::Loading` meanwhile) and all positions are rescaled.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     pub(crate) fn output_back(&mut self, io: Io, rate: u32, device: Option<DeviceInfo>) {
         self.drop_scrub();
         self.pause();
@@ -524,6 +532,7 @@ impl Conductor {
         ));
     }
 
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     fn change_rate(&mut self, rate: u32) {
         let k = rate as f64 / self.rate as f64;
         self.rate = rate;
@@ -570,14 +579,7 @@ impl Conductor {
     pub(crate) fn handle(&mut self, cmd: EngineCommand, now: f64) {
         self.now = now;
         match cmd {
-            EngineCommand::SetTracks(t) => {
-                self.band_solo = None;
-                // The frozen spectrum belongs to the old tracks: let it decay.
-                if let Some(w) = &self.spectrum {
-                    w.decay();
-                }
-                self.begin_load(t.into_iter().map(TrackSrc::Pcm).collect());
-            }
+            EngineCommand::SetTracks(t) => self.set_tracks(t.into_iter().map(TrackSrc::Pcm).collect()),
             EngineCommand::Play => self.play(),
             EngineCommand::Pause => self.pause(),
             EngineCommand::Seek(t) => self.seek(t.secs()),
@@ -633,6 +635,30 @@ impl Conductor {
         self.still_spectrum();
     }
 
+    /// `SetTracks` from any source (the web worker passes stores it built itself, W3a).
+    pub(crate) fn set_tracks(&mut self, tracks: Vec<TrackSrc>) {
+        self.band_solo = None;
+        // The frozen spectrum belongs to the old tracks: let it decay.
+        if let Some(w) = &self.spectrum {
+            w.decay();
+        }
+        self.begin_load(tracks);
+        self.still_spectrum();
+    }
+
+    /// Runs the spectrum worker inline from the next tap on (W3a: no threads in the web worker); its frames are
+    /// then computed by [`spectrum_frame_due`](Self::spectrum_frame_due).
+    pub(crate) fn use_inline_spectrum(&mut self) {
+        self.inline_spectrum = true;
+    }
+
+    /// Inline spectrum: the next frame, if one is due at `now`.
+    pub(crate) fn spectrum_frame_due(&self, now: std::time::Instant) {
+        if let Some(w) = &self.spectrum {
+            w.frame_due(now);
+        }
+    }
+
     /// Releases the band solo when its band (or its chain) no longer exists.
     fn check_band_solo(&mut self) {
         if let Some(b) = &self.band_solo
@@ -652,7 +678,11 @@ impl Conductor {
 
     fn set_spectrum_tap(&mut self, tap: Option<EqTarget>) {
         if tap.is_some() && self.spectrum.is_none() {
-            self.spectrum = SpectrumWorker::spawn(self.spectrum_out.clone());
+            self.spectrum = if self.inline_spectrum {
+                Some(SpectrumWorker::inline(self.spectrum_out.clone()))
+            } else {
+                SpectrumWorker::spawn(self.spectrum_out.clone())
+            };
             if let Some(w) = &self.spectrum
                 && let Some(ring) = self.io.spectrum.take()
             {
@@ -765,6 +795,7 @@ impl Conductor {
         self.publish_params();
     }
 
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     pub(crate) fn set_load_progress(&mut self, generation: u64, p: f32) {
         if generation == self.load_gen && matches!(self.load, LoadState::Loading { .. }) {
             self.load = LoadState::Loading {
@@ -1393,6 +1424,7 @@ impl Conductor {
 
     /// How long the conductor thread may sleep before its next `tick`/`fill` (commands wake it anyway):
     /// short while playing (RT consumes the lead), until a pending speed/pitch debounce, else idle.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
     pub(crate) fn wait_hint(&self, now: f64) -> f64 {
         if self.playing || self.scrub.is_some() {
             return 0.004;

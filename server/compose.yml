@@ -1,0 +1,47 @@
+services:
+  web:
+    build:
+      context: ..                      # the repository's root (Cargo.toml: which browser version)
+      dockerfile: server/Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-}    # set by deploy/update.sh
+        WEB_BUNDLE_URL: ${WEB_BUNDLE_URL:-}
+      # The read-only deploy key of the private repo revue-login (README); only the build sees it.
+      ssh:
+        - default=${REVUE_LOGIN_DEPLOY_KEY:-${HOME}/.ssh/revue-login}
+    image: maatwerk-server
+    container_name: maatwerk-server
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    logging: &logging
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    volumes:
+      - ./data:/data  # the database, the packages and the shows, next to this file
+    ports:
+      - "8007:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Processes uploaded packages (unpacking, ffmpeg). At most two cores: the server is shared with the website and
+  # Shiften.
+  worker:
+    image: maatwerk-server
+    container_name: maatwerk-worker
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    logging: *logging
+    environment:
+      SKIP_MIGRATE: "1"
+    cpus: 2
+    volumes:
+      - ./data:/data
+    command: ["python", "manage.py", "run_worker"]
+    depends_on:
+      web:
+        condition: service_healthy

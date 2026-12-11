@@ -610,7 +610,7 @@ fi
         )
         .unwrap();
         let cancel = AtomicBool::new(false);
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let r = std::thread::scope(|s| {
             s.spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));

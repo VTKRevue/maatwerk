@@ -1,0 +1,10 @@
+# Only the server's image is built from this repository (server/compose.yml: context = the repository's root, for
+# Cargo.toml's version). It needs the server and Cargo.toml, nothing else.
+*
+!Cargo.toml
+!server
+server/data
+server/.env
+server/web
+server/staticfiles
+**/__pycache__

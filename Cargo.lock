@@ -898,6 +898,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2146,7 +2156,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "maatwerk"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "approx",
@@ -2161,6 +2171,8 @@ dependencies = [
  "flacenc",
  "futures-util",
  "hound",
+ "image",
+ "js-sys",
  "libc",
  "midly",
  "mw-audio",
@@ -2177,6 +2189,8 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "web-sys",
+ "web-time",
  "zbus 6.6.0",
  "zip",
 ]
@@ -2268,18 +2282,20 @@ dependencies = [
 
 [[package]]
 name = "mw-audio"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "approx",
  "assert_no_alloc",
  "cpal",
  "hound",
+ "mw-audio",
  "mw-core",
  "mw-stretch",
  "rtrb",
  "rubato",
  "rustfft",
  "rustysynth",
+ "serde",
  "serde_json",
  "symphonia",
  "thiserror 2.0.21",
@@ -2289,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "mw-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "approx",
  "proptest",
@@ -2301,13 +2317,42 @@ dependencies = [
 
 [[package]]
 name = "mw-stretch"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "approx",
  "cc",
  "hound",
  "mw-stretch",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mw-web"
+version = "0.5.0"
+dependencies = [
+ "console_error_panic_hook",
+ "eframe",
+ "futures-util",
+ "js-sys",
+ "maatwerk",
+ "mw-audio",
+ "mw-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "mw-web-engine"
+version = "0.5.0"
+dependencies = [
+ "mw-audio",
+ "mw-core",
+ "mw-stretch",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -722,7 +722,7 @@ fn rosanna_real_open() {
         fs::copy(&mp3, &copy).unwrap();
     }
     let root = analysis::cache_root().unwrap();
-    let t = std::time::Instant::now();
+    let t = web_time::Instant::now();
     let o = open_in(&copy, &root, &|f, s| eprintln!("  {:3.0}% {s}", f * 100.0)).unwrap();
     let secs = t.elapsed().as_secs_f64();
     eprintln!("open: {secs:.2} s");

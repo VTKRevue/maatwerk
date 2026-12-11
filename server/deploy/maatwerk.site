@@ -1,0 +1,28 @@
+# Maatwerk (de browserversie) op revue.vtk.be/maatwerk, achter ../server-proxy.
+#
+# Kopieer (of symlink) dit bestand naar server-proxy/config/maatwerk.site: het server-blok van revue.vtk.be neemt
+# elke *.site mee. Herstart daarna de proxy. In de .env van de app: SITE_URL=https://revue.vtk.be/maatwerk. De
+# proxy knipt /maatwerk eraf (de / achter proxy_pass), Django zet het terug voor elke link.
+
+location ^~ /maatwerk/ {
+    proxy_pass http://host.docker.internal:8007/;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+
+    # Beheer → Pakketten: een pakket is enkele honderden MB tot een paar GB. Meteen doorsturen, niet eerst op
+    # de schijf van de proxy zetten.
+    client_max_body_size 3g;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    # Sporen (Opus, enkele MB per stuk) rechtstreeks doorgeven.
+    proxy_buffering off;
+
+    # De app zelf (WebAssembly ±10 MB, JavaScript) en de nummerlijst comprimeren goed; Opus niet.
+    gzip on;
+    gzip_proxied any;
+    gzip_min_length 1024;
+    gzip_types application/wasm text/javascript application/javascript application/json text/css;
+}

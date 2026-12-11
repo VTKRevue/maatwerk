@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Maatwerk W3a: engine-test</title>
+<style>
+	body { font: 14px system-ui, sans-serif; margin: 1.5em; background: #1e1f22; color: #ddd; }
+	button { font: inherit; padding: .3em .8em; }
+	pre { background: #111; padding: .6em; max-height: 60vh; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Engine-test (W3a, agent B)</h1>
+<p>Laadt Rosanna's stems in de engine-worker en speelt een script van commando's af; meet haperingen, bezetting en
+reactietijden. Parameters: <code>?auto=1&amp;tracks=4|8&amp;ring=2048&amp;secs=60</code> (auto: start zonder klik en
+stuurt het rapport naar <code>/report</code>).</p>
+<p><button id="go">Start</button> <span id="state"></span></p>
+<pre id="log"></pre>
+<script src="engine-test.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Inloggen · Maatwerk{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="center"><div class="login">
+  <div class="brand">Maatwerk</div>
+  <div class="card">
+  {% if link %}
+    <form method="post">{% csrf_token %}<button class="primary">Inloggen als {{ link.member.full_name }}</button></form>
+  {% else %}
+    <p>Deze link werkt niet meer.</p>
+    <p class="muted">Een inloglink werkt één keer en een week lang. Vraag een nieuwe.</p>
+    <a class="btn" href="{% url 'login' %}">Naar inloggen</a>
+  {% endif %}
+  </div>
+</div></div>
+{% endblock %}

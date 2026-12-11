@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load socialaccount %}
+{% block title %}Inloggen · Maatwerk{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<div class="center"><div class="login">
+  <div class="brand">Maatwerk</div>
+  <p class="muted">Uitschrijven voor de band van de Revue: vertragen, loopen, sporen apart.</p>
+  {% for message in messages %}<p class="messages"><span class="error">{{ message }}</span></p>{% endfor %}
+  <div class="card" style="display:flex;flex-direction:column;gap:.8rem">
+    {% if google_configured %}
+      <form method="post" action="{% provider_login_url 'google' %}">
+        {% csrf_token %}
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <button class="primary">Inloggen met je VTK-account</button>
+      </form>
+    {% else %}
+      <p class="muted">Inloggen met Google is nog niet ingesteld (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET).</p>
+    {% endif %}
+    {% if dev_login_button %}
+      <a class="btn" href="{% url 'dev_login' %}{% if next %}?next={{ next|urlencode }}{% endif %}">Ontwikkelaar: inloggen als…</a>
+    {% endif %}
+  </div>
+</div></div>
+{% endblock %}

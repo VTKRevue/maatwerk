@@ -54,6 +54,7 @@ mod analysis;
 mod grid_edit;
 mod package;
 mod show;
+mod web;
 
 pub use grid_edit::{BeatDrop, DISAGREE_MARGIN_S, ShortBarFix, set_beats_per_bar, set_factor};
 mod midi;
@@ -68,6 +69,7 @@ pub use midi::{MidiConfig, MidiPlay};
 pub use package::UnpackAsk;
 pub use package::{PackageState, default_unpack_parent};
 pub use show::{OpenShow, ShowEntry};
+pub use web::{WebLink, WebSessie};
 
 /// Autosave delay after the last edit (DESIGN §5).
 pub const AUTOSAVE_DELAY_S: f64 = 2.0;
@@ -297,6 +299,8 @@ pub struct Controller {
     song_gen: u64,
     /// Scrubbing (A6): the pointer's source time, when it was there (controller time) and its smoothed velocity.
     scrub: Option<ScrubDrag>,
+    /// The browser version (W3a, `controller/web.rs`): its store, show and song requests. `None` on the desktop.
+    pub web: Option<WebLink>,
 }
 
 /// The pointer of a scrub gesture (A6).
@@ -395,9 +399,10 @@ impl Controller {
     }
 
     /// The notes come from a package: the song file itself says so (`analysis.folder` is set only in songs
-    /// unpacked from a package), however it was opened. Read-only then.
+    /// unpacked from a package), however it was opened. Read-only then. Not in the browser version: there every
+    /// user keeps their own notes (in their copy of the song; W3a decision).
     pub fn notes_locked(&self) -> bool {
-        (self.state.project.analysis.as_ref()).is_some_and(|a| a.folder.is_some())
+        !self.is_web() && (self.state.project.analysis.as_ref()).is_some_and(|a| a.folder.is_some())
     }
 
     /// A controller without a song.
@@ -451,6 +456,7 @@ impl Controller {
             seek_gen: 0,
             song_gen: 0,
             scrub: None,
+            web: None,
         }
     }
 
@@ -554,7 +560,7 @@ impl Controller {
 
     /// `true` while a song or analysis folder loads (the UI is modal then).
     pub fn loading(&self) -> bool {
-        self.loader.is_some()
+        self.loader.is_some() || self.web.as_ref().is_some_and(|w| w.loading.is_some())
     }
 
     /// Changes on every seek (the timeline brings the playhead into view).
@@ -582,6 +588,9 @@ impl Controller {
 
     /// Background load in progress.
     pub fn load_progress(&self) -> Option<LoadProgress> {
+        if let Some(p) = self.web.as_ref().and_then(|w| w.loading.clone()) {
+            return Some(p);
+        }
         let l = self.loader.as_ref()?;
         let (fraction, text) = l.progress.lock().map(|g| g.clone()).unwrap_or_default();
         Some(LoadProgress {
@@ -870,6 +879,10 @@ impl Controller {
 
     /// Runs a keyboard action (B1) at the heard position.
     pub fn run_action(&mut self, action: Action) -> UiEffect {
+        if self.is_web() && !web_action(action) {
+            self.info(DESKTOP_ONLY);
+            return UiEffect::None;
+        }
         if !self.has_session() {
             match action {
                 Action::HelpShortcuts => self.state.view.shortcuts_open = !self.state.view.shortcuts_open,
@@ -975,6 +988,10 @@ impl Controller {
             .cmdbar
             .run(input, &self.state, at)
             .map_err(|e| e.to_string())?;
+        // The browser version does not edit the grid (WEB-CONCEPT §3).
+        if self.is_web() && matches!(r, Resolved::NumberBar { .. }) {
+            return Err("Maten hernummeren kan enkel in de desktopversie.".to_owned());
+        }
         match r {
             Resolved::Action(a) => Ok(self.run_action(a)),
             other => {
@@ -1424,8 +1441,11 @@ impl Controller {
         self.lane_levels = (self.loaded_tracks.iter().cloned())
             .zip(envelopes.iter().map(|e| timeline::lane_levels(e)))
             .collect();
-        self.selection_spectrum.set_tracks(&tracks);
-        self.drum_hits.set_tracks(&tracks);
+        // Their threads analyse the PCM, which the browser version does not hold (and it has no threads).
+        if !self.is_web() {
+            self.selection_spectrum.set_tracks(&tracks);
+            self.drum_hits.set_tracks(&tracks);
+        }
         self.engine.send(EngineCommand::Pause);
         self.engine.send(EngineCommand::SetTracks(tracks));
         self.sent = Sent::default();
@@ -1459,8 +1479,10 @@ impl Controller {
         self.pending_grid = pending_grid;
         self.score_follow_up = None;
         self.load_tracks(tracks, envelopes);
-        // IO-5: what open/attach changed is not on disk yet: autosave it (never for the demo).
-        let unsaved = dirty && autosave;
+        // IO-5: what open/attach changed is not on disk yet: autosave it (never for the demo). Not in the browser
+        // version: there a song is the base until the user changes something (opening alone never copies it;
+        // the recolouring is done again on the next open).
+        let unsaved = dirty && autosave && !self.is_web();
         self.saved = (!unsaved).then(|| self.state.project.clone());
         self.prev_project = Some(self.state.project.clone());
         self.dirty_since = unsaved.then_some(self.now);
@@ -1647,6 +1669,14 @@ impl Controller {
         self.note_position();
         let project = self.state.project.clone();
         self.saved = Some(project.clone());
+        // The browser version: one synchronous write into its store (no threads there; localStorage is fast).
+        if let Some(store) = self.web_store() {
+            match web::write_project(&*store, &path, &project) {
+                Ok(()) => self.save_succeeded(),
+                Err(e) => self.save_failed(e),
+            }
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let waker = self.waker.clone();
         let spawned = std::thread::Builder::new()
@@ -1742,12 +1772,19 @@ impl Controller {
         });
         if let Some(s) = self.session.as_ref().filter(|s| s.autosave)
             && (self.dirty_since.is_some() || changed)
-            && (!position_only || self.dirty_since.is_some() || s.project_path.exists() || on_exit)
+            && (!position_only
+                || self.dirty_since.is_some()
+                || self.project_exists(&s.project_path)
+                || on_exit)
         {
             self.dirty_since = None;
             self.retry_at = None;
             let (path, project) = (s.project_path.clone(), self.state.project.clone());
-            match session::save(&path, &project) {
+            let saved = match self.web_store() {
+                Some(store) => web::write_project(&*store, &path, &project).map_err(anyhow::Error::msg),
+                None => session::save(&path, &project),
+            };
+            match saved {
                 Ok(()) => {
                     self.saved = Some(project);
                     self.save_succeeded();
@@ -1755,7 +1792,31 @@ impl Controller {
                 Err(e) => self.save_failed(format!("{e:#}")),
             }
         }
+        if self.is_web() {
+            self.web_keep_position();
+        }
     }
+}
+
+impl Controller {
+    /// The song file exists (the browser version: the user's copy is in its store).
+    fn project_exists(&self, path: &Path) -> bool {
+        match &self.web {
+            Some(w) => path.to_str().is_some_and(|k| w.store.read(k).is_some()),
+            None => path.exists(),
+        }
+    }
+}
+
+/// The answer to something only the desktop version does (WEB-CONCEPT §3).
+pub const DESKTOP_ONLY: &str = "Dat kan enkel in de desktopversie van Maatwerk.";
+
+/// The browser version has `a` (WEB-CONCEPT §3): not the grid edit mode (G and its keys) and not the mini window.
+pub fn web_action(a: Action) -> bool {
+    !matches!(
+        a,
+        Action::PanelGridEdit | Action::DownbeatPrev | Action::DownbeatNext | Action::ViewMini
+    )
 }
 
 /// Navigation actions (they step from [`Controller::nav_origin`]).

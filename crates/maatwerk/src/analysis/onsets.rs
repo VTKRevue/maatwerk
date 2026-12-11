@@ -523,7 +523,7 @@ mod tests {
         let stem =
             std::env::var_os("MW_DRUM_STEM").map_or_else(|| work.join("drums.wav"), std::path::PathBuf::from);
         let d = mw_audio::decode::decode_file(&stem).unwrap();
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let ours = drum_cues(&d.pcm, d.sample_rate);
         eprintln!(
             "drum_cues: {:.1} s for {:.0} s of audio",

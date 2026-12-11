@@ -164,8 +164,8 @@ pub fn is_tmp_name(name: &str) -> bool {
 
 /// Move the entry folder `<root>/<key>` aside to `<root>/<key>.kapot-<unix time>`; returns the new path.
 pub fn move_aside(root: &Path, key: &str) -> anyhow::Result<PathBuf> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let secs = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let from = root.join(key);

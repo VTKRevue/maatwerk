@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Pakketten · Maatwerk{% endblock %}
+{% block head %}{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block content %}
+<h1>Pakketten</h1>
+<form class="card" method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  <p style="margin-top:0">Maak in de desktop-app <b>Pakket maken…</b> en upload het hier. Een nieuwer pakket van dezelfde
+  show vervangt het vorige; wat elk bandlid zelf aanpaste, blijft.</p>
+  <input type="file" name="pakket" accept=".maatwerkpakket,.zip" required>
+  <button class="primary">Uploaden</button>
+</form>
+
+<h2>Geüpload</h2>
+<table>
+  <tr><th>Pakket</th><th>Show</th><th>Status</th><th>Geüpload</th><th></th></tr>
+  {% for p in packages %}
+  <tr>
+    <td>{{ p.name }}<br><span class="muted">{{ p.size|filesizeformat }}{% if p.served_bytes %} → {{ p.served_bytes|filesizeformat }} in de browser{% endif %}</span></td>
+    <td>{% if p.show %}{{ p.show.title }} <span class="muted">· {{ p.songs.count }} nummers</span>{% else %}–{% endif %}
+        {% if p.pk in current %}<br><span class="chip">online</span>{% endif %}</td>
+    <td class="status-{{ p.status }}">{{ p.get_status_display }}{% if p.progress %}<br><span class="muted">{{ p.progress }}</span>{% endif %}
+        {% if p.error %}<br><span class="muted">{{ p.error }}</span>{% endif %}</td>
+    <td>{{ p.uploaded_at|date:"j M Y H:i" }}<br><span class="muted">{{ p.uploaded_by.full_name }}</span></td>
+    <td>
+      {% if p.status == 'klaar' or p.status == 'oud' %}<a class="btn small" href="{% url 'download_package' p.pk %}">Downloaden</a>{% endif %}
+      {% if p.pk not in current and p.status != 'bezig' %}
+      <form class="inline" method="post" action="{% url 'beheer_delete_package' p.pk %}">{% csrf_token %}<button class="small">Verwijderen</button></form>
+      {% endif %}
+    </td>
+  </tr>
+  {% empty %}
+  <tr><td colspan="5" class="muted">Nog geen pakketten.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

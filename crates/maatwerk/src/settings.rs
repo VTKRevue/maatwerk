@@ -28,6 +28,7 @@ use mw_core::action::KeyChord;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use crate::analysis::cache::write_atomic;
+use crate::store::{Store, key};
 
 /// Environment variable overriding the config folder.
 pub const CONFIG_ENV: &str = "MAATWERK_CONFIG_DIR";
@@ -447,9 +448,21 @@ const FIELDS: [Field; 13] = [
 impl Settings {
     /// Reads `settings.toml` in `dir`, with the problems found.
     pub fn load(dir: &Path) -> (Settings, Vec<String>) {
-        let mut s = Settings::default();
         let mut issues = Vec::new();
-        let Some(doc) = read_doc(&dir.join(SETTINGS_FILE), &mut issues) else {
+        let doc = read_doc(&dir.join(SETTINGS_FILE), &mut issues);
+        Self::from_doc(doc, issues)
+    }
+
+    /// Reads `maatwerk/settings.toml` from `store` (the web version), with the problems found.
+    pub fn load_store(store: &dyn Store) -> (Settings, Vec<String>) {
+        let mut issues = Vec::new();
+        let doc = (store.read(key::SETTINGS)).and_then(|t| parse_doc(SETTINGS_FILE, &t, &mut issues));
+        Self::from_doc(doc, issues)
+    }
+
+    fn from_doc(doc: Option<DocumentMut>, mut issues: Vec<String>) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let Some(doc) = doc else {
             return (s, issues);
         };
         for f in &FIELDS {
@@ -473,8 +486,19 @@ impl Settings {
     /// parse) only once its value differs from the default.
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
         let path = dir.join(SETTINGS_FILE);
+        write_atomic(&path, self.to_text(existing_doc(&path)).as_bytes())
+    }
+
+    /// [`Settings::save`] into `store` (the web version).
+    pub fn save_store(&self, store: &dyn Store) -> Result<(), String> {
+        let existing = store.read(key::SETTINGS).and_then(|t| t.parse().ok());
+        store.write(key::SETTINGS, &self.to_text(existing))
+    }
+
+    /// The file's new text: `existing` (the file as it is, if it parses) with the changed keys.
+    fn to_text(&self, existing: Option<DocumentMut>) -> String {
         // A new file starts with a comment.
-        let (mut doc, header) = match existing_doc(&path) {
+        let (mut doc, header) = match existing {
             // Only a comment so far: it stays on top.
             Some(d) if d.as_table().is_empty() => (DocumentMut::new(), d.to_string()),
             Some(d) => (d, String::new()),
@@ -497,7 +521,7 @@ impl Settings {
                 }
             }
         }
-        write_atomic(&path, format!("{header}{doc}").as_bytes())
+        format!("{header}{doc}")
     }
 }
 
@@ -559,6 +583,11 @@ fn read_doc(path: &Path, issues: &mut Vec<String>) -> Option<DocumentMut> {
             return None;
         }
     };
+    parse_doc(&name, &text, issues)
+}
+
+/// Parses a TOML file's text; `None` (and an issue) when that fails.
+fn parse_doc(name: &str, text: &str, issues: &mut Vec<String>) -> Option<DocumentMut> {
     match text.parse::<DocumentMut>() {
         Ok(t) => Some(t),
         Err(e) => {
@@ -587,7 +616,19 @@ fn entry_strings(item: &Item) -> Option<Vec<&str>> {
 /// do not parse keep the default.
 pub fn load_keymap(dir: &Path) -> (Keymap, Vec<String>) {
     let mut issues = Vec::new();
-    let Some(doc) = read_doc(&dir.join(KEYMAP_FILE), &mut issues) else {
+    let doc = read_doc(&dir.join(KEYMAP_FILE), &mut issues);
+    keymap_from_doc(doc, issues)
+}
+
+/// [`load_keymap`] from `maatwerk/keymap.toml` in `store` (the web version).
+pub fn load_keymap_store(store: &dyn Store) -> (Keymap, Vec<String>) {
+    let mut issues = Vec::new();
+    let doc = (store.read(key::KEYMAP)).and_then(|t| parse_doc(KEYMAP_FILE, &t, &mut issues));
+    keymap_from_doc(doc, issues)
+}
+
+fn keymap_from_doc(doc: Option<DocumentMut>, mut issues: Vec<String>) -> (Keymap, Vec<String>) {
+    let Some(doc) = doc else {
         return (Keymap::defaults(), issues);
     };
     let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -612,7 +653,18 @@ pub fn load_keymap(dir: &Path) -> (Keymap, Vec<String>) {
 /// whose meaning changes are touched; one that does not parse stays until its action gets other keys.
 pub fn save_keymap(dir: &Path, keymap: &Keymap) -> anyhow::Result<()> {
     let path = dir.join(KEYMAP_FILE);
-    let mut doc = existing_doc(&path).unwrap_or_else(|| {
+    write_atomic(&path, keymap_text(existing_doc(&path), keymap).as_bytes())
+}
+
+/// [`save_keymap`] into `store` (the web version).
+pub fn save_keymap_store(store: &dyn Store, keymap: &Keymap) -> Result<(), String> {
+    let existing = store.read(key::KEYMAP).and_then(|t| t.parse().ok());
+    store.write(key::KEYMAP, &keymap_text(existing, keymap))
+}
+
+/// The keymap file's new text: `existing` (the file as it is, if it parses) with the changed entries.
+fn keymap_text(existing: Option<DocumentMut>, keymap: &Keymap) -> String {
+    let mut doc = existing.unwrap_or_else(|| {
         "# Maatwerk: eigen sneltoetsen. Aanpassen kan in het overzicht (?) → \"Aanpassen…\".\n\
          # Per actie de toetscombinaties; acties die hier niet staan, houden hun standaardtoetsen.\n\
          [bindings]\n"
@@ -643,7 +695,7 @@ pub fn save_keymap(dir: &Path, keymap: &Keymap) -> anyhow::Result<()> {
             set_value(table, &id, Value::Array(list));
         }
     }
-    write_atomic(&path, doc.to_string().as_bytes())
+    doc.to_string()
 }
 
 #[cfg(test)]
