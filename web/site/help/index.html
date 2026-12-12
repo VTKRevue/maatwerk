@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maatwerk: hulp</title>
+<!-- Web extras phase E (docs/agents/web-e.md). Hand-written; the pictures, clips and the shortcut list are made by
+     web/make-help.py (run it again after a UI change). Pictures are WebP, loaded only when you scroll to them. -->
+<style>
+  :root { --bg: #121417; --bar: #171a1e; --surface: #16191c; --surface2: #1b1e22; --widget: #1f2328;
+          --border: #2a2f35; --border2: #343a41; --text: #e8eaed; --text2: #c3cad3; --text3: #a3aab3;
+          --dim: #8a929c; --accent: #f5a524; --accent-soft: #f5c26b; --accent-bg: #2b2416; --accent-border: #6b5220; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  body { margin: 0; background: var(--bg); color: var(--text2); font: 16px/1.6 Inter, system-ui, -apple-system,
+         "Segoe UI", sans-serif; }
+  a { color: var(--accent-soft); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 28px; background: var(--bar);
+           border-bottom: 1px solid var(--border); }
+  header svg { width: 36px; height: 36px; flex: none; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; color: var(--text); }
+  header .back { margin-left: auto; font-size: 14px; }
+  .wrap { display: flex; gap: 40px; max-width: 1180px; margin: 0 auto; padding: 0 28px 80px; }
+  nav { flex: 0 0 200px; position: sticky; top: 0; align-self: flex-start; max-height: 100vh; overflow-y: auto;
+        padding: 28px 0 20px; font-size: 14px; }
+  nav .title { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 8px; }
+  nav a { display: block; padding: 4px 10px; margin-left: -10px; border-left: 2px solid transparent; color: var(--text3); }
+  nav a:hover { color: var(--text); text-decoration: none; background: var(--surface2); }
+  nav a.here { color: var(--accent-soft); border-left-color: var(--accent); }
+  main { flex: 1; min-width: 0; max-width: 880px; padding-top: 12px; }
+  section { padding-top: 22px; }
+  h2 { margin: 18px 0 10px; font-size: 24px; font-weight: 600; color: var(--text); }
+  h3 { margin: 22px 0 6px; font-size: 16px; font-weight: 600; color: var(--text); }
+  p { margin: 8px 0; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  li::marker { color: var(--dim); }
+  strong { color: var(--text); font-weight: 600; }
+  .lead { font-size: 17px; color: var(--text2); }
+  .note { color: var(--text3); font-size: 14px; }
+  .tip { margin: 14px 0; padding: 10px 14px; background: var(--accent-bg); border: 1px solid var(--accent-border);
+         border-radius: 8px; color: var(--text2); }
+  .tip strong { color: var(--accent-soft); }
+  kbd { display: inline-block; min-width: 1.6em; padding: 0 6px; font: 13px/1.6 "JetBrains Mono", ui-monospace,
+        monospace; text-align: center; color: var(--accent-soft); background: var(--widget);
+        border: 1px solid var(--border2); border-bottom-width: 2px; border-radius: 5px; white-space: nowrap; }
+  code { padding: 1px 6px; font: 14px "JetBrains Mono", ui-monospace, monospace; color: var(--text);
+         background: var(--widget); border-radius: 4px; white-space: nowrap; }
+  .ui { color: var(--text); font-weight: 500; white-space: nowrap; }
+  figure { margin: 14px 0 18px; }
+  figure img { display: block; max-width: 100%; height: auto; border: 1px solid var(--border2); border-radius: 8px;
+               background: var(--surface); }
+  figcaption { margin-top: 6px; font-size: 14px; color: var(--dim); }
+  .row { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+  .row figure { flex: 0 1 auto; margin-top: 8px; }
+  .row > div { flex: 1; min-width: 260px; }
+  /* The screen with numbers (positions in % of the 1280×800 picture). */
+  .shot { position: relative; max-width: 100%; margin-top: 26px; }
+  .shot img { width: 100%; }
+  .shot b { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%;
+            font: 700 13px/24px system-ui, sans-serif; text-align: center; color: #121417; background: var(--accent);
+            box-shadow: 0 0 0 2px #121417, 0 2px 6px #000c; }
+  .shot b.up { top: 0; transform: translate(-50%, -85%); }  /* above the top bar, pointing at its part */
+  ol.legend { columns: 2; column-gap: 32px; padding-left: 24px; }
+  ol.legend li { break-inside: avoid; }
+  ol.legend li::marker { color: var(--accent); font-weight: 700; }
+  table.keys { border-collapse: collapse; width: 100%; font-size: 15px; }
+  table.keys td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+  table.keys td:first-child { width: 42%; white-space: nowrap; }
+  @media (max-width: 900px) {
+    nav { display: none; }
+    .wrap { padding: 0 16px 60px; }
+    ol.legend { columns: 1; }
+    table.keys td:first-child { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 64 64" aria-hidden="true">
+    <rect x="2" y="2" width="60" height="60" rx="12" fill="#1d2127"/>
+    <g stroke="#5b6573" stroke-width="2"><line x1="12" y1="14" x2="12" y2="50"/><line x1="32" y1="14" x2="32" y2="50"/><line x1="52" y1="14" x2="52" y2="50"/></g>
+    <g stroke="#3a414b" stroke-width="1.5"><line x1="17" y1="22" x2="17" y2="50"/><line x1="22" y1="22" x2="22" y2="50"/><line x1="27" y1="22" x2="27" y2="50"/><line x1="37" y1="22" x2="37" y2="50"/><line x1="42" y1="22" x2="42" y2="50"/><line x1="47" y1="22" x2="47" y2="50"/></g>
+    <rect x="22" y="28" width="20" height="10" rx="2" fill="#f5a524" opacity=".85"/>
+    <line x1="30" y1="10" x2="30" y2="54" stroke="#f5a524" stroke-width="2.5"/>
+  </svg>
+  <h1>Maatwerk: zo werkt het</h1>
+  <a class="back" id="terug" href="../">Terug naar Maatwerk</a>
+</header>
+
+<div class="wrap">
+<nav aria-label="Inhoud">
+  <p class="title">Inhoud</p>
+  <a href="#starten">Starten</a>
+  <a href="#scherm">Het scherm</a>
+  <a href="#afspelen">Afspelen en springen</a>
+  <a href="#loops">Loops</a>
+  <a href="#snelheid">Trager, hoger, lager</a>
+  <a href="#mengtafel">De mengtafel</a>
+  <a href="#klavier">Het klavier</a>
+  <a href="#notities">Notities en secties</a>
+  <a href="#link">Een link naar een maat</a>
+  <a href="#gegevens">Je gegevens</a>
+  <a href="#melden">Probleem of idee</a>
+  <a href="#tips">Als iets niet lukt</a>
+  <a href="#sneltoetsen">Sneltoetsen</a>
+</nav>
+
+<main>
+<p class="lead">Maatwerk speelt de nummers van de revue zoals jij ze wil horen: elk instrument apart, trager zonder
+dat de toon verandert, en een stuk zo vaak opnieuw als je wil. Wat je aanpast, wordt vanzelf bewaard.</p>
+<p class="note">Liever eerst rondkijken in de app zelf? Er is een korte rondleiding (☰ → <span class="ui">Rondleiding</span>). Deze pagina opende in een apart tabblad: Maatwerk blijft gewoon open in het andere.</p>
+
+<section id="starten">
+<h2>Starten</h2>
+<p>Je logt in met je Google-account. Daarna zie je het <strong>startscherm</strong>: een korte groet, de grote knop
+<span class="ui">Verder met …</span> (het nummer en de maat waar je de vorige keer stopte, ook als dat op een andere
+laptop was; de allereerste keer <span class="ui">Begin met …</span>), wat er nieuw is sinds je vorige bezoek (welke nummers bijgewerkt werden), en de lijst met alle nummers van de show.
+Klik op die knop of druk <kbd>Enter</kbd>, of kies een ander nummer.</p>
+<figure><img loading="lazy" decoding="async" src="start.webp" alt="Het startscherm van Maatwerk" width="1280" height="800"></figure>
+<p>Maatwerk werkt in een recente Chrome, Edge, Firefox of Safari (17 of nieuwer) op een laptop of computer. Gebruik een koptelefoon of goede boxen:
+met de luidsprekers van een laptop hoor je de bas nauwelijks.</p>
+</section>
+
+<section id="scherm">
+<h2>Het scherm in één oogopslag</h2>
+<figure>
+  <div class="shot">
+    <img loading="lazy" decoding="async" src="scherm.webp" alt="Maatwerk met Rosanna open, een loop over maat 25 tot 32" width="1280" height="800">
+    <b class="up" style="left:2.8%">1</b>
+    <b class="up" style="left:9.4%">2</b>
+    <b class="up" style="left:23.4%">3</b>
+    <b class="up" style="left:39%">4</b>
+    <b class="up" style="left:53%">5</b>
+    <b class="up" style="left:67.6%">6</b>
+    <b class="up" style="left:93.7%">7</b>
+    <b class="side" style="left:0;top:13%">8</b>
+    <b class="side" style="left:0;top:37.5%">9</b>
+    <b class="side" style="left:0;top:80%">10</b>
+    <b class="side" style="left:100%;top:80%">11</b>
+  </div>
+</figure>
+<ol class="legend">
+  <li><strong>Menu ☰</strong>: loops, sporen, notities, EQ, klavier, sneltoetsen, instellingen, een probleem melden.</li>
+  <li><strong>Het nummer</strong>: klik op de titel (▾) voor de lijst met nummers.</li>
+  <li><strong>Afspelen</strong>: naar het begin, een maat terug, afspelen/pauze, een maat vooruit.</li>
+  <li><strong>Loop</strong> aan/uit, de loop-opties (▾) en de metronoom (<span class="ui">Klik</span>).</li>
+  <li><strong>Snelheid</strong> (− 100 % +) en <strong>toonhoogte</strong> (<span class="ui">Toon</span>).</li>
+  <li><strong>Opdracht</strong>: typ een maat (<code>63</code>), een loop (<code>63-66</code>), een sectie of een
+    snelheid.</li>
+  <li><strong>Waar je bent</strong>: maat en tel, de sectie en de tijd.</li>
+  <li><strong>Overzicht</strong> van het hele nummer: de secties en per instrument een lint (waar zingt de zang,
+    waar zwijgt de bas?). Het witte kader is wat je eronder ziet.</li>
+  <li><strong>De tijdlijn</strong>: je bewaarde loops, de maatnummers, de secties en markers. De oranje lijn is waar
+    je bent.</li>
+  <li><strong>De mengtafel</strong>: per instrument dempen, solo, volume en EQ; de klik en het totaal.</li>
+  <li><strong>Notities en markers</strong> bij dit nummer.</li>
+</ol>
+</section>
+
+<section id="afspelen">
+<h2>Afspelen en springen</h2>
+<figure><img loading="lazy" decoding="async" src="bovenbalk.webp" alt="De balk bovenaan: menu, nummer, afspelen, loop, klik, snelheid, toon, opdracht en de maat" width="1280" height="66"></figure>
+<ul>
+  <li><kbd>Spatie</kbd> speelt af of pauzeert. <kbd>Enter</kbd> begint opnieuw vanaf het begin van de loop (of
+    vanaf waar je de vorige keer startte).</li>
+  <li><strong>Klik</strong> in de tijdlijn of in het overzicht om daarheen te springen. Klik op een sectie om naar
+    haar begin te gaan.</li>
+  <li><kbd>←</kbd> <kbd>→</kbd> een maat terug of vooruit, met <kbd>Shift</kbd> een tel, met <kbd>Ctrl</kbd> de
+    vorige of volgende sectie. <kbd>Home</kbd> = naar het begin.</li>
+  <li><strong>Typ gewoon een maatnummer</strong>, bv. <code>63</code>, en druk <kbd>Enter</kbd>: je staat op maat
+    63. Typen opent vanzelf het opdrachtveld. Ook <code>chorus 2</code> springt naar die sectie.</li>
+  <li>Inzoomen: <strong>scrollen</strong> boven de tijdlijn. Slepen in het onderste deel van de tijdlijn schuift ze
+    opzij; <span class="ui">Hele nummer</span> toont alles. <kbd>Shift</kbd> + slepen = <strong>scrubben</strong>:
+    je hoort de plek onder de muis.</li>
+</ul>
+<figure><img loading="lazy" decoding="async" src="tijdlijn.webp" alt="Het overzicht en de tijdlijn met de strook LOOPS, de maatnummers, de secties en een marker" width="1280" height="420"></figure>
+</section>
+
+<section id="loops">
+<h2>Loops: een stuk blijven herhalen</h2>
+<p><strong>Sleep in de maatnummers</strong> van de ene maat naar de andere: dat stuk speelt telkens opnieuw. De loop
+klikt vast op de tellen (<span class="ui">Snap</span>: maat, tel, 8ste of uit).</p>
+<figure><img loading="lazy" decoding="async" src="loop-maken.webp" alt="Een loop maken door in de maatnummers te slepen" width="1280" height="194">
+<figcaption>Slepen van maat 7 naar maat 11: een loop over de maten 7 tot en met 10.</figcaption></figure>
+<ul>
+  <li>Of <strong>typ</strong> <code>25-32</code> en <kbd>Enter</kbd>. Of <strong>dubbelklik op een sectie</strong>;
+    <kbd>Shift</kbd> + <kbd>L</kbd> loopt de sectie waar je nu bent.</li>
+  <li><kbd>L</kbd> zet de loop aan en uit.</li>
+  <li><kbd>[</kbd> en <kbd>]</kbd> schuiven de loop een maat op, met <kbd>Shift</kbd> een hele looplengte: zo
+    werk je stuk per stuk door een nummer. <kbd>Ctrl</kbd> + <kbd>[</kbd> / <kbd>]</kbd> maakt hem een maat korter
+    of langer. Of versleep de randen van de loop.</li>
+  <li><strong>Bewaren</strong>: <kbd>Ctrl</kbd> + <kbd>L</kbd>, of typ <code>bewaar chorus</code>. Je bewaarde
+    loops staan in de strook <span class="ui">LOOPS</span> boven de maatnummers: klik = die loop terug,
+    rechtsklik = hernoemen, vervangen of wissen. Ze staan ook in ☰ → <span class="ui">Loops…</span>.</li>
+</ul>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="loop-opties.webp" alt="De loop-opties: voorloop, count-in, pauze tussen herhalingen" width="352" height="202"></figure>
+  <div>
+    <p>Het pijltje <span class="ui">▾</span> naast <span class="ui">Loop</span> heeft de <strong>loop-opties</strong>:</p>
+    <ul>
+      <li><strong>Voorloop</strong>: een of twee maten vroeger beginnen, om erin te komen.</li>
+      <li><strong>Count-in</strong>: eerst een maat klikken, zoals een drummer aftelt.</li>
+      <li><strong>Pauze</strong> tussen de herhalingen: tijd om je vingers te zetten.</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section id="snelheid">
+<h2>Trager, sneller, hoger, lager</h2>
+<figure><img loading="lazy" decoding="async" src="trager.webp" alt="Viermaal pijl omlaag: van 100 naar 80 procent; dan Ctrl en pijl omhoog: Toon +2" width="882" height="150"></figure>
+<ul>
+  <li><kbd>↓</kbd> en <kbd>↑</kbd> = 5 % trager of sneller (met <kbd>Shift</kbd> 1 %). Of klik op − en +, of typ
+    <code>70%</code>. <strong>De toonhoogte blijft dezelfde</strong>, ook heel traag.</li>
+  <li><strong>Toon</strong>: <kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> = een halve toon hoger of lager (met
+    <kbd>Shift</kbd> 10 cent), of typ <code>+2st</code> of <code>-30c</code>. Dubbelklik op
+    <span class="ui">Toon</span> = terug naar 0. Handig als je een nummer in een andere toonaard speelt, of als de
+    opname net iets hoger of lager staat dan je instrument.</li>
+  <li><strong>Klik</strong> (<kbd>K</kbd>): een metronoom op de tellen van het nummer, ook als het trager speelt.
+    <kbd>Shift</kbd> + <kbd>K</kbd> zet er 8sten, triolen of 16den tussen. Het volume regel je in de mengtafel.</li>
+</ul>
+<p class="tip"><strong>Tip:</strong> oefen een moeilijk stuk eerst op 70 % in een loop, en ga telkens 5 % sneller als
+het lukt.</p>
+</section>
+
+<section id="mengtafel">
+<h2>De mengtafel: je eigen partij weg, of net alleen</h2>
+<p>Elk nummer heeft aparte sporen: <strong>Zang</strong>, <strong>Drums</strong>, <strong>Bas</strong> en
+<strong>Rest</strong> (gitaren, toetsen, blazers…). Een computer heeft ze uit de opname gehaald: soms hoor je nog
+een restje van een ander instrument.</p>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="dempen.webp" alt="Zang dempen met M, Bas solo met S, en weer terug" width="528" height="300">
+  <figcaption>M dempt de zang, S zet de bas solo;<br>nog eens klikken zet ze terug.</figcaption></figure>
+  <div>
+    <ul>
+      <li><strong>M</strong> (mute) dempt een spoor. Speel je bas? Demp <span class="ui">Bas</span> en speel zelf
+        mee.</li>
+      <li><strong>S</strong> (solo): je hoort enkel dat spoor (meerdere tegelijk kan). <kbd>Alt</kbd> + <kbd>0</kbd>
+        = alles terug aan. Met de toetsen: <kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>4</kbd> dempt, <kbd>Alt</kbd> +
+        <kbd>1</kbd>…<kbd>4</kbd> zet solo.</li>
+      <li>De <strong>schuif</strong> is het volume. <span class="ui">stereo ▾</span> kiest hoe het spoor klinkt:
+        mono, enkel links of rechts, of het <em>zijkanaal</em> (enkel wat links en rechts verschilt: wat in het
+        midden staat, verdwijnt).</li>
+      <li>Het <strong>origineel</strong>, de opname zoals ze is: ☰ → <span class="ui">Sporen…</span> →
+        <span class="ui">Origineel tonen in de mengtafel</span>. Daarna wisselt <kbd>O</kbd> tussen origineel en
+        sporen.</li>
+    </ul>
+  </div>
+</div>
+<h3>EQ: de klank bijsturen</h3>
+<p>Klik op het <span class="ui">EQ</span>-knopje van een spoor (of druk <kbd>E</kbd>). <strong>Dubbelklik</strong>
+in de grafiek = een filter toevoegen; slepen = welke tonen en hoeveel; scrollen = hoe breed; rechtsklik = weg.
+Hou <kbd>B</kbd> ingedrukt om enkel dat stukje klank te horen. <span class="ui">Bewaar als…</span> bewaart je
+instelling voor een ander nummer.</p>
+<figure><img loading="lazy" decoding="async" src="eq.webp" alt="Het EQ-paneel van de zang met een filter voor de lage tonen en een kleine piek rond 2,5 kHz" width="1264" height="400"></figure>
+</section>
+
+<section id="klavier">
+<h2>Het klavier: welke noot is dat?</h2>
+<p><kbd>P</kbd> opent het klavier. <strong>Klik op een toets</strong> en je hoort die noot, om te vergelijken met wat
+er speelt.</p>
+<figure><img loading="lazy" decoding="async" src="klavier.webp" alt="Het klavier met de bas solo: boven de toetsen lichten de gespeelde noten op" width="1250" height="206"></figure>
+<ul>
+  <li>De <strong>balkjes boven de toetsen</strong> tonen welke tonen er klinken in één spoor. Kies het spoor bovenaan
+    (<span class="ui">auto</span> = het spoor dat solo staat). De sterkste tonen zijn oranje, met hun naam.</li>
+  <li><span class="ui">live</span> = wat je net hoorde, <span class="ui">maat</span> = de maat waar je bent,
+    <span class="ui">loop</span> = de hele loop. Het werkt het best op één spoor (bas, zang) en een korte loop.</li>
+  <li><span class="ui">opgekuist</span> (standaard) toont vooral de grondtonen; zet het uit om alles te zien.</li>
+  <li>Verschoof je de toonhoogte, dan schuift het klavier mee (uit te zetten in ☰ →
+    <span class="ui">Instellingen…</span>).</li>
+</ul>
+<p class="note">Het is een hulp, geen orakel: een luide boventoon kan een noot laten oplichten die niemand speelt.
+Vertrouw op je oren.</p>
+</section>
+
+<section id="notities">
+<h2>Notities, markers en secties</h2>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="notities.webp" alt="Notities en markers rechtsonder" width="466" height="290"></figure>
+  <div>
+    <ul>
+      <li><strong>Notities</strong> (rechtsonder): vrije tekst bij het nummer, voor jezelf.</li>
+      <li><strong>Markers</strong>: <span class="ui">+ marker hier</span> of <kbd>Shift</kbd> + <kbd>M</kbd>, ook
+        tijdens het spelen; typ meteen je tekst en <kbd>Enter</kbd>. In de lijst: klik = erheen, dubbelklik = tekst
+        wijzigen, × = weg.</li>
+    </ul>
+  </div>
+</div>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="sectie-menu.webp" alt="Het menu van een sectie: hernoemen, loop deze sectie, kleur, verwijderen" width="330" height="230"></figure>
+  <div>
+    <ul>
+      <li>De <strong>secties</strong> (Intro, Verse, Chorus…) komen van de band. <strong>Rechtsklik</strong> op een
+        sectie: hernoemen, loopen, een kleur, verwijderen. Slepen verplaatst ze.</li>
+      <li><kbd>M</kbd> zet een nieuwe sectie op de maat waar je bent.</li>
+      <li>Wat je aan de secties verandert, is enkel voor jou. <kbd>Ctrl</kbd> + <kbd>Z</kbd> maakt ongedaan.</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section id="link">
+<h2>Een link naar een nummer en maat</h2>
+<p>Wil je de band naar een bepaalde plek sturen ("luister eens naar maat 25 tot 32")? Kies ☰ →
+<span class="ui">Link kopiëren…</span> (of rechtsklik op een loop of een maatnummer), vink aan wat mee moet (de maat of de loop,
+de snelheid, welke sporen gedempt of solo staan) en plak de link in een bericht.</p>
+<p>Wie de link opent, komt meteen in dat nummer, op die maat of met die loop. Zette de link de snelheid of de sporen
+anders, dan zegt Maatwerk dat bovenaan (bv. "Deze link zette: zang gedempt, 80 %") met
+<span class="ui">Terugzetten</span>: je eigen instellingen gaan niet verloren.</p>
+<figure><img loading="lazy" decoding="async" src="link.webp" alt="Maatwerk geopend via een link naar Rosanna, maat 25 tot 32" width="1280" height="360"></figure>
+</section>
+
+<section id="gegevens">
+<h2>Je gegevens en privacy</h2>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="menu.webp" alt="Het menu met Mijn gegevens, Privacy en Uitloggen" width="360" height="560"></figure>
+  <div>
+    <ul>
+      <li>Wat je aanpast (loops, secties, notities, markers, de mengtafel, EQ, snelheid, je sneltoetsen, waar je was)
+        <strong>wordt vanzelf bewaard</strong>: in je browser én op de server. Zo ga je op een andere laptop verder
+        waar je was. Lukt het even niet, dan staat er klein "wijzigingen nog niet op de server bewaard" onder de
+        titel; ze gaan alsnog zodra het weer kan.</li>
+      <li>☰ → <span class="ui">Mijn gegevens</span>: zien wat Maatwerk over jou bewaart, alles downloaden of wissen.
+        ☰ → <span class="ui">Privacy</span>: wat er bewaard wordt en hoe lang (opent in een nieuw tabblad). ☰ →
+        <span class="ui">Uitloggen</span>.</li>
+      <li>Maatwerk telt <strong>anoniem</strong> hoe lang en welke functies het gebruikt wordt, en of het geluid
+        hapert. Nooit wie je bent, nooit je notities.</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section id="melden">
+<h2>Iets loopt mis, of je hebt een idee</h2>
+<div class="row">
+  <figure><img loading="lazy" decoding="async" src="melding.webp" alt="Het venster Probleem melden" width="576" height="600"></figure>
+  <div>
+    <ul>
+      <li>☰ → <span class="ui">Probleem melden…</span>: schrijf wat er misliep, en wat je net deed. Eronder staat in
+        gewone woorden wat er meegaat (de versie, je browser, het nummer en de plek, metingen van het geluid);
+        <span class="ui">Toon alles</span> toont precies wat. Je notities gaan nooit mee.</li>
+      <li>Een schermafbeelding meesturen mag (staat standaard uit).</li>
+      <li>Er vertrekt niets tot je op <span class="ui">Versturen</span> klikt.</li>
+      <li>☰ → <span class="ui">Idee voorstellen…</span>: een titel en je idee. Alles is welkom.</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section id="tips">
+<h2>Als iets niet lukt</h2>
+<ul>
+  <li><strong>Toetsen doen niets?</strong> Klik eerst ergens in Maatwerk buiten een tekstvak: in een tekstvak typ je
+    gewoon tekst.</li>
+  <li><strong>Het geluid hapert</strong>: sluit zware tabbladen en programma's; een laptop aan de lader doet het vaak
+    beter. Gebeurt het vaak, meld het dan: de metingen gaan mee.</li>
+  <li><strong>De oranje lijn loopt voor of achter op de muziek</strong> (bv. met een bluetooth-koptelefoon): ☰ →
+    <span class="ui">Instellingen…</span> → <span class="ui">Kalibreren…</span>.</li>
+  <li><strong>"Maatwerk is al open in een ander tabblad"</strong>: Maatwerk werkt in één tabblad tegelijk. Klik
+    <span class="ui">Hier verder</span> om in dit tabblad verder te gaan.</li>
+  <li><strong>"Er is een nieuwe versie van Maatwerk"</strong>: klik <span class="ui">Herladen</span>; je werk is
+    eerst bewaard.</li>
+</ul>
+</section>
+
+<section id="sneltoetsen">
+<h2>Sneltoetsen</h2>
+<p>Met <kbd>?</kbd> zie je ze altijd in Maatwerk zelf, met een zoekveld. Daar kan je ze ook veranderen
+(<span class="ui">Aanpassen…</span>); dit zijn de standaardtoetsen.</p>
+<!-- sneltoetsen -->
+<h3>Meest gebruikt</h3>
+<table class="keys">
+<tr><td><kbd>Spatie</kbd></td><td>Afspelen / pauze</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Terug naar begin loop (of startpunt) en spelen</td></tr>
+<tr><td><kbd>Home</kbd></td><td>Naar het begin</td></tr>
+<tr><td><kbd>←</kbd></td><td>Maat terug</td></tr>
+<tr><td><kbd>→</kbd></td><td>Maat vooruit</td></tr>
+<tr><td><kbd>L</kbd></td><td>Loop aan / uit</td></tr>
+<tr><td><kbd>↑</kbd></td><td>5 % sneller</td></tr>
+<tr><td><kbd>↓</kbd></td><td>5 % trager</td></tr>
+<tr><td><kbd>K</kbd></td><td>Metronoomklik aan / uit</td></tr>
+<tr><td><kbd>/</kbd> of <kbd>0</kbd> … <kbd>9</kbd> (typen)</td><td>Opdrachtveld: 63 · 63-66 · chorus 2 · 70 %</td></tr>
+<tr><td><kbd>P</kbd></td><td>Klavier</td></tr>
+<tr><td><kbd>?</kbd></td><td>Overzicht sneltoetsen</td></tr>
+</table>
+<h3>Afspelen en springen</h3>
+<table class="keys">
+<tr><td><kbd>Shift</kbd> + <kbd>←</kbd></td><td>Tel terug</td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>→</kbd></td><td>Tel vooruit</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>←</kbd></td><td>Vorige sectie</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>→</kbd></td><td>Volgende sectie</td></tr>
+</table>
+<h3>Snelheid en toonhoogte</h3>
+<table class="keys">
+<tr><td><kbd>Shift</kbd> + <kbd>↑</kbd></td><td>1 % sneller</td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>↓</kbd></td><td>1 % trager</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>↑</kbd></td><td>Toonhoogte een halve toon hoger</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>↓</kbd></td><td>Toonhoogte een halve toon lager</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd></td><td>Toonhoogte 10 cent hoger</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>↓</kbd></td><td>Toonhoogte 10 cent lager</td></tr>
+</table>
+<h3>Loops</h3>
+<table class="keys">
+<tr><td><kbd>Shift</kbd> + <kbd>L</kbd></td><td>Loop = huidige sectie</td></tr>
+<tr><td><kbd>[</kbd> / <kbd>PageUp</kbd></td><td>Loop een maat terug</td></tr>
+<tr><td><kbd>]</kbd> / <kbd>PageDown</kbd></td><td>Loop een maat vooruit</td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>[</kbd> / <kbd>Shift</kbd> + <kbd>PageUp</kbd></td><td>Loop een looplengte terug</td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>]</kbd> / <kbd>Shift</kbd> + <kbd>PageDown</kbd></td><td>Loop een looplengte vooruit</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>[</kbd></td><td>Loop een maat korter</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>]</kbd></td><td>Loop een maat langer</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>L</kbd></td><td>Huidige loop bewaren</td></tr>
+</table>
+<h3>Mixer en klik</h3>
+<table class="keys">
+<tr><td><kbd>Shift</kbd> + <kbd>K</kbd></td><td>Klik-onderverdeling: geen, 8sten, triolen, 16den</td></tr>
+<tr><td><kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>9</kbd></td><td>Solo spoor 1–9 (mixervolgorde)</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>9</kbd></td><td>Spoor 1–9 dempen</td></tr>
+<tr><td><kbd>Alt</kbd> + <kbd>0</kbd></td><td>Alle sporen terug aan</td></tr>
+<tr><td><kbd>O</kbd></td><td>Origineel ↔ sporen</td></tr>
+</table>
+<h3>Secties, markers en rooster</h3>
+<table class="keys">
+<tr><td><kbd>M</kbd></td><td>Sectiemarker op de huidige maat</td></tr>
+<tr><td><kbd>Shift</kbd> + <kbd>M</kbd></td><td>Marker op de afspeelpositie</td></tr>
+</table>
+<h3>Panelen en beeld</h3>
+<table class="keys">
+<tr><td><kbd>E</kbd></td><td>EQ-paneel</td></tr>
+<tr><td><kbd>B</kbd></td><td>Gekozen EQ-band beluisteren (ingedrukt houden)</td></tr>
+</table>
+<h3>Overige</h3>
+<table class="keys">
+<tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Ongedaan maken</td></tr>
+<tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd></td><td>Opnieuw</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Sluiten / annuleren</td></tr>
+</table>
+<!-- /sneltoetsen -->
+</section>
+</main>
+</div>
+
+<script>
+  // "Terug naar Maatwerk": opened from the app (☰ → Help, a new tab), this tab closes and the app's tab is there
+  // again; opened on its own, the app's page (a second app tab would only meet the one-tab lock).
+  document.getElementById('terug').addEventListener('click', (e) => {
+    if (window.opener && !window.opener.closed) {
+      e.preventDefault();
+      window.close();
+    }
+  });
+  // The table of contents follows where you are: the last section whose heading passed the top third.
+  const links = [...document.querySelectorAll('nav a')];
+  const sections = [...document.querySelectorAll('main section')];
+  function here() {
+    let cur = sections[0];
+    for (const s of sections) if (s.getBoundingClientRect().top < innerHeight / 3) cur = s;
+    if (innerHeight + scrollY >= document.body.scrollHeight - 2) cur = sections[sections.length - 1];
+    links.forEach((a) => a.classList.toggle('here', a.getAttribute('href') === '#' + cur.id));
+  }
+  addEventListener('scroll', here, { passive: true });
+  addEventListener('resize', here);
+  here();
+</script>
+</body>
+</html>

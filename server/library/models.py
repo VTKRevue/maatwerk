@@ -12,6 +12,8 @@ class Show(models.Model):
     title = models.CharField("titel", max_length=200)
     current = models.ForeignKey("Package", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
                                 verbose_name="huidige versie")
+    #: The première (Beheer → Pakketten; data/index.json's `premiere`, for the start screen's "nog 9 dagen").
+    premiere = models.DateField("première", null=True, blank=True)
 
     class Meta:
         ordering = ["title"]
@@ -49,6 +51,18 @@ class Package(models.Model):
     error = models.TextField("fout", blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     served_bytes = models.BigIntegerField("grootte voor de browser", default=0)
+    #: A package "zonder audio" (pakket.json `show.package.zonder_audio`): for the server only, the desktop app
+    #: refuses it.
+    no_audio = models.BooleanField("zonder audio", default=False)
+    #: While uploading: the file's modification time as the browser gives it (a resumed upload is of the same file).
+    upload_key = models.CharField(max_length=40, blank=True)
+    #: Times the worker started processing it (processing.MAX_ATTEMPTS).
+    attempts = models.PositiveSmallIntegerField(default=0)
+    #: Per song what the changes are compared on (processing.summarise; `{"fout": …}` when the original could not
+    #: be read), and what changed against the show's package before it (processing.compare: data/index.json's
+    #: `wijzigingen`). Both None until computed.
+    summary = models.JSONField(null=True, blank=True)
+    changes = models.JSONField("wijzigingen", null=True, blank=True)
 
     class Meta:
         ordering = ["-uploaded_at"]

@@ -97,6 +97,9 @@ pub struct Settings {
     /// Look for a newer version on GitHub at most once a day (phase 4a step 4; only in a build with
     /// `MAATWERK_REPO`).
     pub update_check: bool,
+    /// The rondleiding was offered (answered either way) or run (web extras phase E): not offered again. The browser
+    /// version keeps this in the synced `oefenen.json` instead (`settings.toml` is per device there).
+    pub rondleiding: bool,
 }
 
 /// `k2_source`: what the spectrum above the piano covers (K2).
@@ -229,6 +232,7 @@ impl Default for Settings {
             k2_speed: K2Speed::default(),
             k2_clean: true,
             update_check: true,
+            rondleiding: false,
         }
     }
 }
@@ -352,7 +356,7 @@ struct Field {
 }
 
 /// Every key of `settings.toml`, in the order a new file gets them.
-const FIELDS: [Field; 13] = [
+const FIELDS: [Field; 14] = [
     Field {
         key: "output_latency_ms",
         kind: Kind::Number(OUTPUT_LATENCY_MS),
@@ -442,6 +446,12 @@ const FIELDS: [Field; 13] = [
         kind: Kind::Bool,
         get: |s| Val::Bool(s.update_check),
         set: |s, v| s.update_check = v.bool(),
+    },
+    Field {
+        key: "rondleiding",
+        kind: Kind::Bool,
+        get: |s| Val::Bool(s.rondleiding),
+        set: |s, v| s.rondleiding = v.bool(),
     },
 ];
 
@@ -740,6 +750,7 @@ mod tests {
             k2_speed: K2Speed::Precise,
             k2_clean: false,
             update_check: false,
+            rondleiding: true,
         };
         s.save(d.path()).unwrap();
         assert_eq!(
@@ -749,7 +760,7 @@ mod tests {
              separation_model = \"htdemucs\"\ncache_max_gb = 4.5\n\
              k2_source = \"loop\"\nk2_speed = \"nauwkeurig\"\nk2_clean = false\n\
              musescore = [\"flatpak\", \"run\", \"org.musescore.MuseScore\"]\n\
-             soundfont = \"/muziek/gm.sf2\"\nupdate_check = false\n\n[later]\nx = 1\n"
+             soundfont = \"/muziek/gm.sf2\"\nupdate_check = false\nrondleiding = true\n\n[later]\nx = 1\n"
         );
         assert_eq!(Settings::load(d.path()), (s.clone(), vec![]));
         // No command any more: its line goes.

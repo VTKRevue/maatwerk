@@ -191,6 +191,25 @@ impl StepEngine {
         );
     }
 
+    /// Adds stored tracks to the loaded ones without stopping (web extras phase B: a song's original fetched when it
+    /// is shown): appended after them, rendered from the next epoch on, or at once when the mix makes one audible
+    /// (one epoch restart). An error (nothing loaded, an id already there, too many, longer than the song) changes
+    /// nothing.
+    pub fn add_tracks_stored(&mut self, tracks: Vec<StoredTrack>) -> Result<(), String> {
+        let now = self.now();
+        self.cond.tick(now);
+        self.cond.add_tracks(
+            tracks
+                .into_iter()
+                .map(|t| TrackSrc::Stored {
+                    id: t.id,
+                    role: t.role,
+                    store: t.store,
+                })
+                .collect(),
+        )
+    }
+
     /// RT blocks until the ring holds its target fill. Returns the number of blocks.
     pub fn mix(&mut self, ring: &mut dyn OutputRing) -> u32 {
         let mut n = 0;
@@ -564,6 +583,110 @@ mod tests {
             outs.push(ring.out);
         }
         assert_eq!(outs[0], outs[1]);
+    }
+
+    fn stored(rate: u32, only: &[&str]) -> Vec<StoredTrack> {
+        tracks(rate)
+            .into_iter()
+            .filter(|t| only.contains(&t.id.as_str()))
+            .map(|t| StoredTrack {
+                id: t.id,
+                role: t.role,
+                store: Arc::new(TrackStore::from_f32(&t.pcm, rate)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_track_added_while_playing_joins_without_a_break() {
+        // Three engines on the same commands: `full` has all four tracks from the start, `three` never gets the
+        // vocals, `added` gets them while playing, listed in the mix but silent (the original shown, not heard).
+        let three_ids = ["drums", "bass", "other"];
+        let mut rings: Vec<SimRing> = (0..3).map(|_| SimRing::new(2048)).collect();
+        let mut engines: Vec<StepEngine> = (0..3)
+            .map(|k| {
+                let mut e = StepEngine::new(&StepConfig::default());
+                e.set_tracks_stored(stored(48_000, if k == 0 { &IDS } else { &three_ids }));
+                e.send(EngineCommand::SetMix(mix(&IDS, &["vocals"])));
+                e.render(&mut rings[k], Duration::from_millis(50));
+                e.send(EngineCommand::Play);
+                e
+            })
+            .collect();
+        let step = |engines: &mut Vec<StepEngine>, rings: &mut Vec<SimRing>, secs: f64| {
+            for (e, r) in engines.iter_mut().zip(rings.iter_mut()) {
+                run(e, r, secs, 512, Duration::from_millis(20));
+            }
+        };
+        step(&mut engines, &mut rings, 0.5);
+        let epoch = engines[2].status().epoch;
+        engines[2].add_tracks_stored(stored(48_000, &["vocals"])).unwrap();
+        let st = engines[2].status();
+        assert_eq!(
+            (st.track_count, st.transport, st.epoch),
+            (4, Transport::Playing, epoch)
+        );
+        step(&mut engines, &mut rings, 1.0);
+        // Not heard: the song goes on exactly as without it (no restart, no gap).
+        assert_eq!(rings[2].out, rings[1].out);
+        assert_eq!(engines[2].status().epoch, epoch);
+        // Heard now: one restart (it was not rendered, as unmuting such a track does), then the same audio as the
+        // engine that had it all along, a few ms off at most (the restart's 5 ms fade).
+        let written = rings[0].out.len() / 2 + rings[0].queued();
+        for e in &mut engines {
+            e.send(EngineCommand::SetMix(mix(&IDS, &[])));
+        }
+        assert_eq!(engines[2].status().epoch, epoch + 1);
+        assert_eq!(engines[0].status().epoch, epoch);
+        step(&mut engines, &mut rings, 1.0);
+        // Left channel, 0.2–0.6 s after the command.
+        let left = |r: &SimRing, from: usize, n: usize| -> Vec<f32> {
+            (from..from + n).map(|f| r.out[2 * f]).collect()
+        };
+        let (from, n) = (written + 9600, 19200);
+        let full = left(&rings[0], from, n);
+        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        let (lag, best) = (-480i64..=480)
+            .map(|lag| {
+                (
+                    lag,
+                    diff(&left(&rings[2], (from as i64 + lag) as usize, n), &full),
+                )
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        assert!(best < 1e-4, "best match {best} at lag {lag}");
+        let three = left(&rings[1], (from as i64 + lag) as usize, n);
+        assert!(diff(&left(&rings[2], (from as i64 + lag) as usize, n), &three) > 0.05);
+        assert!(rings.iter().all(|r| r.underruns == 0));
+        assert!(engines.iter_mut().all(|e| e.status().xruns == 0));
+    }
+
+    #[test]
+    fn adding_a_track_is_refused_without_changing_anything() {
+        let mut ring = SimRing::new(2048);
+        let mut e = StepEngine::new(&StepConfig::default());
+        // Nothing loaded yet.
+        assert!(e.add_tracks_stored(stored(48_000, &["vocals"])).is_err());
+        e.set_tracks_stored(stored(48_000, &["drums", "bass"]));
+        e.render(&mut ring, Duration::from_millis(50));
+        // An id already loaded; a track longer than the song.
+        assert!(e.add_tracks_stored(stored(48_000, &["bass"])).is_err());
+        let long = StoredTrack {
+            id: TrackId::new("orig"),
+            role: Some("original".into()),
+            store: Arc::new(TrackStore::from_f32(&tone(9.0, 48_000, 100.0, 0.3), 48_000)),
+        };
+        assert!(e.add_tracks_stored(vec![long]).is_err());
+        assert_eq!(e.status().track_count, 2);
+        // A shorter one is fine (silence after its end), at another rate too (resampled).
+        let short = StoredTrack {
+            id: TrackId::new("orig"),
+            role: Some("original".into()),
+            store: Arc::new(TrackStore::from_f32(&tone(5.0, 44_100, 100.0, 0.3), 44_100)),
+        };
+        e.add_tracks_stored(vec![short]).unwrap();
+        assert_eq!(e.status().track_count, 3);
     }
 
     #[test]

@@ -341,3 +341,19 @@ fn closing_during_a_package_task_stops_it_and_closes_after() {
     t.frames(1);
     assert!(sent(&t, &egui::ViewportCommand::Close), "closed once it stopped");
 }
+
+/// Review (11 dec.): the update for the server ("Zonder audio") gets a name of its own, so it never takes the place
+/// of the band members' package in the same folder.
+#[test]
+fn a_package_without_audio_has_a_name_of_its_own() {
+    let f = fixture();
+    let mut c = ctrl(&f.dir.join("maker-ui"));
+    c.cache_root = Some(f.root.clone());
+    c.open_path(f.show_file.clone());
+    wait(&mut c);
+    let (dir, full) = c.package_dest(false).unwrap();
+    let (_, none) = c.package_dest(true).unwrap();
+    assert_eq!(dir, f.show_file.parent().unwrap());
+    assert_eq!(full, "Revue 2027.maatwerkpakket");
+    assert_eq!(none, "Revue 2027 (zonder audio).maatwerkpakket");
+}

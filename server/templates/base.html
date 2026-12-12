@@ -4,29 +4,37 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Maatwerk{% endblock %}</title>
+<link rel="icon" href="{% static 'img/maatwerk.svg' %}" type="image/svg+xml">
 <link rel="stylesheet" href="{% static 'css/maatwerk.css' %}">
 {% block head %}{% endblock %}
 </head>
-<body>
+<body{% block body_class %}{% endblock %}>
 {% block header %}
 <header>
-  <a class="brand" href="{% url 'app' %}">Maatwerk</a>
+  <a class="brand" href="{% url 'app' %}"><img src="{% static 'img/maatwerk.svg' %}" alt="" width="22" height="22">Maatwerk</a>
   {% if is_beheerder %}
   <nav>
     <a href="{% url 'beheer_packages' %}" {% if tab == 'pakketten' %}class="on"{% endif %}>Pakketten</a>
     <a href="{% url 'beheer_access' %}" {% if tab == 'toegang' %}class="on"{% endif %}>Toegang</a>
     <a href="{% url 'beheer_log' %}" {% if tab == 'logboek' %}class="on"{% endif %}>Logboek</a>
+    <a href="{% url 'beheer_status' %}" {% if tab == 'status' %}class="on"{% endif %}>Status</a>
+    <a href="{% url 'beheer_meldingen' %}" {% if tab == 'meldingen' %}class="on"{% endif %}>Meldingen{% if new_meldingen %} <span class="chip">{{ new_meldingen }} nieuw</span>{% endif %}</a>
+    <a href="{% url 'beheer_stats' %}" {% if tab == 'statistieken' %}class="on"{% endif %}>Statistieken</a>
   </nav>
   {% endif %}
   {% if user.is_authenticated %}
+  {% if not is_beheerder %}<nav></nav>{% endif %}
+  <a href="{% url 'mijn_gegevens' %}" class="me{% if tab == 'mijn' %} on{% endif %}">Mijn gegevens</a>
   <span class="muted">{{ user.full_name }}</span>
   <form class="inline" method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="small">Uitloggen</button></form>
   {% endif %}
 </header>
 {% endblock %}
+{% block main %}
 <main>
 {% if messages %}<ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>{% endif %}
 {% block content %}{% endblock %}
 </main>
+{% endblock %}
 </body>
 </html>

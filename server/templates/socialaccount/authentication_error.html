@@ -1,0 +1,9 @@
+{% extends "entrance.html" %}
+{% block title %}Inloggen mislukt · Maatwerk{% endblock %}
+{% block entrance %}
+<div class="refusal" role="alert">
+  <p>Inloggen met Google is niet gelukt.</p>
+  <p class="sub">Probeer het opnieuw. Lukt het blijvend niet, laat het dan weten aan een beheerder.</p>
+</div>
+<a class="btn primary wide" href="{% url 'login' %}">Opnieuw inloggen</a>
+{% endblock %}

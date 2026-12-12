@@ -164,6 +164,7 @@ pub fn title(app: &mut MaatwerkApp, ui: &mut Ui, compact: bool) {
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    app.tour.mark(super::tour::Spot::SongList, r.rect);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
     let popup = egui::Popup::menu(&r)
         .id(Id::unique("nummerlijst"))
@@ -258,10 +259,12 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
     if let Some(o) = &app.ctrl.show {
         above = true;
         let title = o.show.title.clone();
+        // The browser version's word is "show" (the desktop's own files are projects).
+        let word = if app.ctrl.is_web() { "SHOW" } else { "PROJECT" };
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             ui.label(
-                RichText::new(format!("PROJECT · {}", title.to_uppercase()))
+                RichText::new(format!("{word} · {}", title.to_uppercase()))
                     .size(10.5)
                     .color(theme::TEXT_DIM),
             );

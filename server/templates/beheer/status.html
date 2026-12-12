@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Status · Maatwerk{% endblock %}
+{% block content %}
+<h1>Status</h1>
+<div class="card">
+<dl class="facts" style="row-gap:.7rem">
+  <dt>Schijf</dt>
+  <dd><span class="{% if disk.low %}status-mislukt{% else %}status-ok{% endif %}">{{ disk.free|filesizeformat }} vrij</span>
+      <span class="muted">van {{ disk.total|filesizeformat }}; {{ disk.reserve|filesizeformat }} blijft altijd vrij (reserve){% if disk.low %}: verwijder oude pakketten{% endif %}</span></dd>
+
+  <dt>Verwerking</dt>
+  <dd>{% if queue.busy %}{% for p in queue.busy %}<span class="status-bezig">bezig: {{ p.name }}</span>{% if p.progress %} <span class="muted">{{ p.progress }}</span>{% endif %}<br>{% endfor %}{% endif %}
+      {% if queue.waiting %}<span class="status-wachtend">{{ queue.waiting }} wacht{{ queue.waiting|pluralize:",en" }}</span>{% elif not queue.busy %}<span class="status-ok">niets te doen</span>{% endif %}
+      {% if queue.uploading %}<span class="muted">· {{ queue.uploading }} upload{{ queue.uploading|pluralize:"s" }} niet afgewerkt</span>{% endif %}
+      {% if queue.failed %}<br><span class="status-mislukt">{{ queue.failed }} mislukt</span>
+        {% for p in queue.failed_last %}<br><span class="muted">{{ p.uploaded_at|date:"j M H:i" }} · {{ p.name }}{% if p.error %}: {{ p.error|truncatechars:140 }}{% endif %}</span>{% endfor %}
+        <br><a href="{% url 'beheer_packages' %}">Naar Pakketten</a>{% endif %}</dd>
+
+  <dt>Shiften</dt>
+  <dd><span class="{% if shiften.ok %}status-ok{% else %}status-mislukt{% endif %}">{{ shiften.text }}</span>{% if shiften.ms is not None %} <span class="muted">in {{ shiften.ms }} ms</span>{% endif %}</dd>
+
+  <dt>Back-up</dt>
+  <dd>{% if backup %}<span class="{% if backup.late %}status-mislukt{% else %}status-ok{% endif %}">{{ backup.at|date:"j M Y H:i" }}</span>
+      <span class="muted">({{ backup.at|timesince }} geleden; {{ backup.name }}, {{ backup.size|filesizeformat }}; {{ backup.count }} bewaard){% if backup.late %}: de nachtelijke back-up is te laat, kijk in het logboek hieronder{% endif %}</span>
+      {% else %}<span class="status-mislukt">nog geen nachtelijke back-up</span> <span class="muted">(de worker maakt er een na 03:00)</span>{% endif %}</dd>
+
+  <dt>Gebruik</dt>
+  <dd>{{ usage.now }} <span class="muted">in de laatste 5 minuten</span> · {{ usage.today }} <span class="muted">vandaag</span> · {{ usage.week }} <span class="muted">de laatste 7 dagen</span>
+      <br><span class="muted">Aantal mensen, niet wie.</span></dd>
+
+  <dt>Versie</dt>
+  <dd>{{ version|default:"onbekend" }}{% if commit %} <span class="muted">({{ commit }})</span>{% endif %}
+      <br><span class="muted">draait sinds {{ started|date:"j M Y H:i" }} ({{ started|timesince }})</span></dd>
+</dl>
+</div>
+
+<h2>Laatste problemen</h2>
+<table>
+  {% for e in problems %}
+  <tr><td class="muted" style="white-space:nowrap">{{ e.at|date:"j M H:i" }}</td><td>{{ e.text }}</td></tr>
+  {% empty %}
+  <tr><td class="muted">Geen problemen met Shiften, de back-up of de verwerking.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

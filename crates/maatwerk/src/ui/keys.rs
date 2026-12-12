@@ -29,6 +29,13 @@ pub struct KeyEdit {
     pub reset_all_asked: Option<f64>,
     /// Pending scroll of the list (points; arrow keys, PageUp/PageDown), taken by the next frame.
     pub scroll: f32,
+    /// The overlay's search field: only rows whose label or keys contain it (case ignored), every group open.
+    pub search: String,
+    /// The overlay was drawn before (since it opened): its first frame focuses the search field and folds the
+    /// groups as they start.
+    pub shown: bool,
+    /// The groups were forced open (searching, editing) in the previous frame: when that ends they fold back.
+    pub forced: bool,
 }
 
 /// Seconds within which "Alles standaard" needs its second click.

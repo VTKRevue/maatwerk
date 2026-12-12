@@ -9,7 +9,9 @@ pub mod analysis;
 #[cfg(unix)]
 mod control;
 pub mod diag;
+pub mod greet;
 mod midi;
+pub mod oefenen;
 mod package;
 pub mod project_io;
 mod score;
@@ -19,7 +21,9 @@ pub mod settings;
 pub mod show;
 pub mod store;
 mod support;
+pub mod sync;
 pub mod ui;
+pub mod usage;
 pub mod web;
 
 // Debug test builds: the RT audio callback runs under `assert_no_alloc`, which only bites with this allocator (the

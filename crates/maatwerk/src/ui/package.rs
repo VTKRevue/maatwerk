@@ -20,6 +20,7 @@ pub const MARKERS: &str = "Markers";
 pub const LOOPS: &str = "Loops";
 pub const MIXER: &str = "Mixer-instellingen (volume, EQ, mute/solo)";
 pub const SCORES: &str = "Partituren";
+pub const NO_AUDIO: &str = "Zonder audio: enkel om de server bij te werken (rooster, secties, notities)";
 /// The make dialog's button that asks where to save.
 pub const SAVE_AS: &str = "Bewaren als…";
 /// The progress window's button.
@@ -49,6 +50,13 @@ pub struct PackageView {
     pending: Option<(HashSet<String>, Extras)>,
     /// The frame the unpack or update dialog first showed in: an Enter of that frame is not for it.
     since: Option<u64>,
+}
+
+impl PackageView {
+    /// The package the save dialog chooses a place for is "Zonder audio" (its default name says so).
+    pub fn pending_no_audio(&self) -> bool {
+        self.pending.as_ref().is_some_and(|(_, extras)| extras.no_audio)
+    }
 }
 
 /// A package dialog is open: the app's shortcuts wait (Enter and Esc are the dialog's).
@@ -127,16 +135,20 @@ fn song_status(s: &SongPlan) -> String {
 }
 
 /// The warning under a song without stems or grid: the others have to make them with their own analysis.
-fn song_warning(s: &SongPlan) -> Option<&'static str> {
+fn song_warnings(s: &SongPlan) -> Vec<&'static str> {
     if s.problem.is_some() {
-        return None;
+        return Vec::new();
     }
-    match (s.stems, s.grid != GridStatus::None) {
-        (false, false) => Some("zonder sporen en rooster: de anderen moeten die zelf laten maken (analyse)"),
-        (false, true) => Some("zonder sporen: de anderen moeten die zelf laten maken (analyse)"),
-        (true, false) => Some("zonder rooster: de anderen moeten dat zelf laten maken (analyse)"),
-        (true, true) => None,
+    let mut w: Vec<&'static str> = match (s.stems, s.grid != GridStatus::None) {
+        (false, false) => vec!["zonder sporen en rooster: de anderen moeten die zelf laten maken (analyse)"],
+        (false, true) => vec!["zonder sporen: de anderen moeten die zelf laten maken (analyse)"],
+        (true, false) => vec!["zonder rooster: de anderen moeten dat zelf laten maken (analyse)"],
+        (true, true) => Vec::new(),
+    };
+    if s.stems_folder {
+        w.push("map met sporen: opent niet in de browserversie (op de server)");
     }
+    w
 }
 
 fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
@@ -170,10 +182,10 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     let ok = s.problem.is_none();
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            let color = match (ok, song_warning(s)) {
+                            let color = match (ok, song_warnings(s).is_empty()) {
                                 (false, _) => theme::ERROR,
-                                (true, Some(_)) => theme::ACCENT_SOFT,
-                                (true, None) => theme::TEXT_DIM,
+                                (true, false) => theme::ACCENT_SOFT,
+                                (true, true) => theme::TEXT_DIM,
                             };
                             ui.label(RichText::new(song_status(s)).size(11.5).color(color));
                             // The label takes what is left, truncated (a long title never runs into the status).
@@ -189,7 +201,7 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
                             });
                         });
                     });
-                    if let Some(w) = song_warning(s) {
+                    for w in song_warnings(s) {
                         ui.label(RichText::new(format!("      {w}")).size(11.5).color(theme::ACCENT_SOFT));
                     }
                 }
@@ -215,9 +227,11 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     },
                 );
             });
+            ui.checkbox(&mut d.extras.no_audio, NO_AUDIO)
+                .on_hover_text("De Maatwerk-server neemt de audio over van de versie die hij al heeft. Een bandlid kan zo'n pakket niet openen in de desktop-app.");
             ui.add_space(6.0);
             let n = d.songs.iter().filter(|s| s.problem.is_none() && d.checked.contains(&s.id)).count();
-            let size = crate::package::estimate(&d.songs, &d.checked, d.extras.scores);
+            let size = crate::package::estimate(&d.songs, &d.checked, d.extras);
             let what = if n == 1 { "nummer" } else { "nummers" };
             ui.label(RichText::new(format!("Grootte: ±{} ({n} {what})", fmt_size(size))).color(theme::TEXT2));
             ui.add_space(10.0);

@@ -143,6 +143,11 @@ pub fn panel(app: &mut MaatwerkApp, ui: &mut Ui, h: f32) {
     app.notes.panel_shown = true;
     let w = ui.available_width().min(PANEL_MAX_W);
     ui.add_space(ui.available_width() - w);
+    let at = ui.cursor().min;
+    app.tour.mark(
+        super::tour::Spot::Notes,
+        egui::Rect::from_min_size(at, vec2(w, h)),
+    );
     ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
         Frame::new()
             .fill(theme::SURFACE2)

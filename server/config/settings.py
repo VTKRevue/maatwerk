@@ -55,6 +55,7 @@ CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", f"{_site.scheme}://{_sit
 # revue.vtk.be also serves the website and Shiften: our cookies only go to our own path, under our own names.
 SESSION_COOKIE_NAME = "maatwerk_sessionid"
 CSRF_COOKIE_NAME = "maatwerk_csrftoken"
+CSRF_FAILURE_VIEW = "core.views.csrf_failure"  # JSON for api/…
 SESSION_COOKIE_PATH = CSRF_COOKIE_PATH = FORCE_SCRIPT_NAME or "/"
 # Log in once: a year without a visit logs out (browsers keep a cookie 400 days at most).
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 400
@@ -83,6 +84,9 @@ INSTALLED_APPS = [
     "core",
     "accounts",
     "library",
+    "eigen",
+    "meldingen",
+    "stats",
 ]
 
 MIDDLEWARE = [
@@ -122,7 +126,7 @@ WSGI_APPLICATION = "config.wsgi.application"
 # The database, the packages and their unpacked shows (library.processing).
 DATA_DIR = Path(env("DATA_DIR", str(BASE_DIR / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-# Uploads larger than this go to a temporary file in the data folder (not into memory, not into the container).
+# Beheer uploads in chunks of UPLOAD_CHUNK (library.beheer); a larger form upload would go to the data folder.
 FILE_UPLOAD_MAX_MEMORY_SIZE = 4 * 1024 * 1024
 FILE_UPLOAD_TEMP_DIR = DATA_DIR / "upload-tmp"
 FILE_UPLOAD_TEMP_DIR.mkdir(exist_ok=True)
@@ -140,6 +144,12 @@ FFMPEG = env("FFMPEG", "ffmpeg")
 OPUS_BITRATE = env("OPUS_BITRATE", "160k")
 # ffmpeg processes at once while a package is processed (the server is shared: keep a core or two free).
 TRANSCODE_JOBS = int(env("TRANSCODE_JOBS", "2"))
+# ffmpeg per track at most this long (s): a hung conversion fails the package instead of stopping the queue.
+TRANSCODE_TIMEOUT = int(env("TRANSCODE_TIMEOUT", "1800"))
+# The worker's daily jobs (core.retention, then core.backup's nightly copy); the tests switch them off.
+WORKER_DAILY_JOBS = True
+# Kept free on the data disk (bytes) when accepting an upload or unpacking: the database is on the same disk.
+DISK_RESERVE = int(env("DISK_RESERVE_MB", "2000")) * 1024 * 1024
 
 GIT_COMMIT = env("GIT_COMMIT")
 
@@ -168,8 +178,10 @@ LOGOUT_REDIRECT_URL = "login"
 ALLOWED_EMAIL_DOMAINS = env_list("ALLOWED_EMAIL_DOMAINS", "vtk.be")
 # These addresses become beheerder at every start (comma-separated): they upload packages and manage access.
 INITIAL_BEHEERDERS = env_list("INITIAL_BEHEERDERS")
-# Who may in, besides the beheerders and the list in Beheer → Toegang: the members of these werkgroepen in Shiften
-# (asked at login through Shiften's /api/lid/, with the shared key MAATWERK_API_KEY in both .env files).
+# Who may in, besides the beheerders and the list in Beheer → Toegang: the members of Beheer → Toegang's werkgroepen
+# in Shiften (asked at login through Shiften's /api/lid/, with the shared key MAATWERK_API_KEY in both .env files;
+# Beheer's dropdown lists Shiften's /api/werkgroepen/). SHIFTEN_WERKGROEPEN is only the starting value: the
+# werkgroepen table is filled from it once, at the first migrate (accounts 0003); from then on Beheer decides.
 SHIFTEN_URL = env("SHIFTEN_URL", "https://revue.vtk.be/shiften").rstrip("/")
 SHIFTEN_API_KEY = env("SHIFTEN_API_KEY")
 SHIFTEN_WERKGROEPEN = env_list("SHIFTEN_WERKGROEPEN", "muziek")

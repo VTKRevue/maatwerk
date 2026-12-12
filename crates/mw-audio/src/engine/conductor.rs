@@ -646,6 +646,62 @@ impl Conductor {
         self.still_spectrum();
     }
 
+    /// Adds tracks to the loaded set without stopping (web extras phase B: the browser fetches a song's original
+    /// only when it is shown, maybe while the song plays). They are appended, so every loaded track keeps its index
+    /// (the slices in flight and RT's ramps stay right), and rendered from the next epoch on; at once (one epoch
+    /// restart, as `set_mix` does) when the mix makes one audible now. Refused, changing nothing, while no set is
+    /// ready, for an id already loaded, past [`MAX_TRACKS`] or for a track longer than the set.
+    pub(crate) fn add_tracks(&mut self, tracks: Vec<TrackSrc>) -> Result<(), String> {
+        let Some(set) = self.set.as_ref().filter(|_| self.load == LoadState::Ready) else {
+            return Err("er zijn geen sporen geladen".into());
+        };
+        let mut ids: Vec<TrackId> = set.ids.clone();
+        for t in &tracks {
+            let id = match t {
+                TrackSrc::Pcm(p) => &p.id,
+                TrackSrc::Stored { id, .. } => id,
+            };
+            if ids.contains(id) {
+                return Err(format!("spoor '{id}' is al geladen"));
+            }
+            ids.push(id.clone());
+        }
+        if ids.len() > MAX_TRACKS {
+            return Err(format!("hoogstens {MAX_TRACKS} sporen"));
+        }
+        let frames = set.frames;
+        let (new, _) = build_track_set(tracks, self.rate, &|_| {}, &|| false)?;
+        if new.frames > frames {
+            return Err(format!(
+                "{} frames, langer dan de andere sporen ({frames})",
+                new.frames
+            ));
+        }
+        let old = self.set.take().expect("checked");
+        let old = match Arc::try_unwrap(old) {
+            Ok(s) => s,
+            Err(old) => {
+                self.set = Some(old);
+                return Err("de sporen zijn in gebruik".into());
+            }
+        };
+        let mut renders = old.tracks.into_vec();
+        renders.extend(new.tracks.into_vec());
+        let mut roles = old.roles;
+        roles.extend(new.roles);
+        self.track_count = ids.len();
+        self.set = Some(Arc::new(TrackSet {
+            tracks: renders.into_boxed_slice(),
+            ids,
+            roles,
+            frames,
+            rate: old.rate,
+        }));
+        self.publish_params();
+        self.restart_if_unrendered();
+        Ok(())
+    }
+
     /// Runs the spectrum worker inline from the next tap on (W3a: no threads in the web worker); its frames are
     /// then computed by [`spectrum_frame_due`](Self::spectrum_frame_due).
     pub(crate) fn use_inline_spectrum(&mut self) {
@@ -1112,13 +1168,17 @@ impl Conductor {
                 p.mask = mask;
             }
         }
+        self.restart_if_unrendered();
+    }
+
+    /// An audible track is not being rendered: one epoch restart (DESIGN §4.3). Muted tracks that newly qualify for
+    /// rendering (e.g. another track was hidden) join at the next natural epoch instead of costing a dropout now
+    /// (review ENG-5).
+    fn restart_if_unrendered(&mut self) {
         if self.playing
             && let Some(p) = &self.plan
             && self.audible_mask() & !p.mask != 0
         {
-            // An audible track is not being rendered: one epoch restart (DESIGN §4.3). Muted tracks that newly
-            // qualify for rendering (e.g. another track was hidden) join at the next natural epoch instead of
-            // costing a dropout now (review ENG-5).
             let (pos, pass) = self.restart_point();
             self.start_epoch(pos, pass, false);
         }

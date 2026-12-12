@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Melding #{{ m.pk }} · Maatwerk{% endblock %}
+{% block content %}
+<p class="muted"><a href="{% url 'beheer_meldingen' %}">← Meldingen</a></p>
+<h1>#{{ m.pk }} {{ m.heading }}</h1>
+<div class="card">
+<dl class="facts">
+  <dt>Soort</dt><dd><span class="kind kind-{{ m.kind }}">{{ m.kind }}</span></dd>
+  <dt>Van</dt><dd>{% if m.user %}{{ m.user.full_name }} <span class="muted">{{ m.user.email }}</span>{% else %}<span class="muted">verwijderd account</span>{% endif %}</dd>
+  <dt>Wanneer</dt><dd>{{ m.created|date:"j F Y H:i" }}</dd>
+  <dt>Status</dt><dd><span class="{% if m.status == 'opgelost' %}status-ok{% else %}status-warn{% endif %}">{{ m.status }}</span>{% if m.resolved_at %} <span class="muted">{{ m.resolved_at|date:"j F Y H:i" }}{% if m.resolved_by %} door {{ m.resolved_by.full_name }}{% endif %}</span>{% endif %}</dd>
+</dl>
+</div>
+
+{% if m.title and m.kind != 'crash' %}<h2>{{ m.title }}</h2>{% else %}<h2>{% if m.kind == 'crash' %}Foutmelding{% else %}Tekst{% endif %}</h2>{% endif %}
+<pre class="text">{{ m.text }}</pre>
+
+{% if same %}
+<h2>Dezelfde crash</h2>
+<p>{{ same.count }} keer ({{ same.open }} open), bij {{ same.people }} {{ same.people|pluralize:"persoon,personen" }}; eerst {{ same.first|date:"j M Y H:i" }}, laatst {{ same.last|date:"j M Y H:i" }}.
+{% if same.others %}<br><span class="muted">Andere: {% for o in same.others %}<a href="{% url 'beheer_melding' o.pk %}">#{{ o.pk }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</span>{% endif %}</p>
+{% endif %}
+
+<h2>Wat meekwam</h2>
+{% if summary %}
+<div class="card">
+<dl class="facts">
+  {% for k, v in summary %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}
+</dl>
+</div>
+{% else %}<p class="muted">Niets.</p>{% endif %}
+<p><a class="btn" href="{% url 'beheer_melding_json' m.pk %}">Download alles (JSON)</a></p>
+
+{% if has_shot %}
+<h2>Schermafbeelding</h2>
+<a href="{% url 'beheer_melding_screenshot' m.pk %}" target="_blank"><img class="shot" src="{% url 'beheer_melding_screenshot' m.pk %}" alt="Schermafbeelding bij melding {{ m.pk }}"></a>
+{% endif %}
+
+<h2>Opvolging</h2>
+<form class="card" method="post" action="{% url 'beheer_melding_status' m.pk %}">
+  {% csrf_token %}
+  {% if m.status == 'open' %}<button class="primary">Opgelost{% if same and same.open > 1 %} (alle {{ same.open }} open){% endif %}</button>
+  {% else %}<button>Heropenen{% if same and same.count > 1 %} (allemaal){% endif %}</button>{% endif %}
+</form>
+<form class="card" method="post" action="{% url 'beheer_melding_note' m.pk %}" style="margin-top:1rem">
+  {% csrf_token %}
+  <label class="muted" for="note">Notitie (enkel voor beheerders)</label>
+  <textarea id="note" name="note" rows="3" maxlength="5000">{{ m.note }}</textarea>
+  <button>Notitie bewaren</button>
+</form>
+<form class="card" method="post" action="{% url 'beheer_melding_delete' m.pk %}" style="margin-top:1rem">
+  {% csrf_token %}
+  <label><input type="checkbox" name="bevestig" value="ja" required> Ja, verwijder deze melding{% if has_shot %} en de schermafbeelding{% endif %}</label>
+  <button class="danger">Verwijderen</button>
+</form>
+{% endblock %}

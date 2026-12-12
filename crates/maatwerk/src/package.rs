@@ -28,7 +28,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use mw_core::Track;
 use mw_core::project::{AudioSource, Project};
 use serde::{Deserialize, Serialize};
@@ -217,6 +217,8 @@ struct PackFile {
     /// Path inside the song's folder ('/' separators).
     name: String,
     size: u64,
+    /// The song's audio: its file, a stems folder's files, the analysis' stems (what "Zonder audio" leaves out).
+    audio: bool,
 }
 
 /// One song of the show as it would go into a package (the "Pakket maken" dialog and [`make`]).
@@ -232,12 +234,16 @@ pub struct SongPlan {
     pub problem: Option<String>,
     /// Stems are in its analysis (or it is a stems folder).
     pub stems: bool,
+    /// Its audio is a folder of stems ("map met sporen"): the browser version does not open it.
+    pub stems_folder: bool,
     /// Its grid.
     pub grid: GridStatus,
     /// Bytes of the song without its score.
     pub bytes: u64,
     /// Bytes of its linked score (0: none or not found).
     pub score_bytes: u64,
+    /// Of `bytes`, the audio (left out by "Zonder audio").
+    pub audio_bytes: u64,
     song_file: PathBuf,
     project: Option<Project>,
     files: Vec<PackFile>,
@@ -305,9 +311,11 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
         label: crate::ui::controller::clean_title(&crate::ui::controller::title_for(&song_file)),
         problem: None,
         stems: false,
+        stems_folder: false,
         grid: GridStatus::None,
         bytes: 0,
         score_bytes: 0,
+        audio_bytes: 0,
         song_file: song_file.clone(),
         project: None,
         files: Vec::new(),
@@ -334,6 +342,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
                     size: file_size(&a),
                     src: a,
                     name,
+                    audio: true,
                 });
             }
             _ => p.problem = Some("audiobestand niet gevonden".to_owned()),
@@ -343,6 +352,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
             match crate::analysis::folder::list_audio_files(&dir) {
                 Ok(files) if !files.is_empty() => {
                     p.stems = true;
+                    p.stems_folder = true;
                     let folder = safe_name(&project_io::file_name(&dir), "sporen");
                     let mut taken = HashSet::new();
                     for f in files {
@@ -352,6 +362,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
                             size: file_size(&src),
                             src,
                             name: format!("{folder}/{name}"),
+                            audio: true,
                         });
                     }
                 }
@@ -366,13 +377,16 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
     {
         let dir = root.join(&key);
         if let Ok(files) = entry_files(&dir) {
+            let mut stems = HashSet::new();
             if let Ok(Some(e)) = cache::CacheEntry::load(&root, &key) {
                 p.stems |= !e.manifest.stems.is_empty();
+                stems.extend(e.manifest.stems.into_iter().map(|s| s.path));
             }
             for (src, rel) in files {
                 p.files.push(PackFile {
                     size: file_size(&src),
                     src,
+                    audio: stems.contains(&rel),
                     name: format!("{ANALYSIS}/{key}/{rel}"),
                 });
             }
@@ -387,22 +401,31 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
                 size: p.score_bytes,
                 src,
                 name,
+                audio: false,
             });
         }
     }
     p.bytes = p.files.iter().map(|f| f.size).sum::<u64>() + 64 * 1024;
+    p.audio_bytes = (p.files.iter()).filter(|f| f.audio).map(|f| f.size).sum();
     p.project = Some(project);
     p
 }
 
-/// The size of a package of `songs` (the ids in `selected`), with or without the scores: the sum of the files
-/// (JSON is compressed a little; a few kB of zip headers per file).
-pub fn estimate(songs: &[SongPlan], selected: &HashSet<String>, scores: bool) -> u64 {
+/// The size of a package of `songs` (the ids in `selected`) with `extras` (the scores, or no audio): the sum of
+/// the files (JSON is compressed a little; a few kB of zip headers per file).
+pub fn estimate(songs: &[SongPlan], selected: &HashSet<String>, extras: Extras) -> u64 {
     (songs.iter())
         .filter(|s| s.problem.is_none() && selected.contains(&s.id))
-        .map(|s| s.bytes + if scores { s.score_bytes } else { 0 })
+        .map(|s| {
+            s.bytes + if extras.scores { s.score_bytes } else { 0 }
+                - if extras.no_audio { s.audio_bytes } else { 0 }
+        })
         .sum()
 }
+
+/// `pakket.json`'s mark of a package without audio (`show.package.zonder_audio`): for the server only, which takes
+/// the audio from the version it has; the desktop app does not unpack it.
+pub const NO_AUDIO_KEY: &str = "zonder_audio";
 
 // ------------------------------------------------------------------------------------------ make
 
@@ -431,6 +454,9 @@ pub struct Extras {
     pub mixer: bool,
     /// "Partituren": the linked score.
     pub scores: bool,
+    /// "Zonder audio": only the songs' files and their analysis (grid, sections, notes, …), no audio or stems: for
+    /// an update of the Maatwerk server, which takes the audio from the version online. Not for band members.
+    pub no_audio: bool,
 }
 
 /// Removes the maker's own state that is not in `extras` from a song going into a package (U6): always the
@@ -550,7 +576,10 @@ fn write_zip(
             .large_file(size >= 0xFFFF_0000)
     };
     let total: u64 = (songs.iter())
-        .map(|s| s.bytes + if req.extras.scores { s.score_bytes } else { 0 })
+        .map(|s| {
+            s.bytes + if req.extras.scores { s.score_bytes } else { 0 }
+                - if req.extras.no_audio { s.audio_bytes } else { 0 }
+        })
         .sum::<u64>()
         .max(1);
     let mut done = 0u64;
@@ -582,7 +611,17 @@ fn write_zip(
         };
         let folder = unique(&safe_name(&base, "nummer"), &mut taken);
         let score = (req.extras.scores).then_some(p.score.as_ref()).flatten();
-        let packaged = packaged_project(p, project, req.extras, score.map(|f| f.name.as_str()));
+        let mut packaged = packaged_project(p, project, req.extras, score.map(|f| f.name.as_str()));
+        // Without audio the server finds the song's audio online by its cache key, else by its hash: a song
+        // never opened since it was added has none yet.
+        if req.extras.no_audio
+            && let AudioSource::Single {
+                sha256: hash @ None, ..
+            } = &mut packaged.audio
+            && let Some(f) = p.files.first().filter(|f| f.audio)
+        {
+            *hash = Some(cache::sha256_file(&f.src)?);
+        }
         let song_name = match &packaged.audio {
             AudioSource::Single { path, .. } => {
                 project_io::file_name(&project_io::project_path_for_audio(Path::new(path)))
@@ -604,10 +643,14 @@ fn write_zip(
     if show.last_song.as_ref().is_some_and(|id| show.song(id).is_none()) {
         show.last_song = None;
     }
+    let mut info_extra = Map::new();
+    if req.extras.no_audio {
+        info_extra.insert(NO_AUDIO_KEY.to_owned(), Value::Bool(true));
+    }
     show.package = Some(PackageInfo {
         created: now_rfc3339(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        extra: Map::new(),
+        extra: info_extra,
     });
     let manifest = PackageManifest {
         format: FORMAT.to_owned(),
@@ -624,7 +667,9 @@ fn write_zip(
         let dir = format!("{SONGS}/{folder}");
         zip.start_file(format!("{dir}/{song_name}"), deflate)?;
         zip.write_all(packaged.to_json_string().as_bytes())?;
-        let files = p.files.iter().chain(score.iter().copied());
+        let files = (p.files.iter())
+            .filter(|f| !(req.extras.no_audio && f.audio))
+            .chain(score.iter().copied());
         for f in files {
             let json = f.name.ends_with(".json");
             let opts = if json { deflate } else { stored(f.size) };
@@ -730,6 +775,13 @@ pub fn inspect(pkg: &Path) -> anyhow::Result<Inspected> {
         "Pakketversie {version} wordt niet ondersteund (deze Maatwerk kent versie {VERSION}); werk Maatwerk bij."
     );
     let manifest: PackageManifest = serde_json::from_value(v).context("pakket.json is ongeldig")?;
+    let no_audio =
+        (manifest.show.package.as_ref()).and_then(|p| p.extra.get(NO_AUDIO_KEY)) == Some(&Value::Bool(true));
+    ensure!(
+        !no_audio,
+        "Dit pakket is zonder audio gemaakt, om de Maatwerk-server bij te werken: het kan niet uitgepakt worden. \
+         Vraag een volledig pakket."
+    );
     let mut ids = HashSet::new();
     for s in &manifest.show.songs {
         let parts: Vec<&str> = s.path.split('/').collect();

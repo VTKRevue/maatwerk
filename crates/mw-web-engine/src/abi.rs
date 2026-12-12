@@ -47,8 +47,6 @@ struct State {
     out: Vec<u8>,
     scratch: Vec<f32>,
     floats: Vec<f32>,
-    /// The last converted track's mono sum (`mwe_mono_ptr`), until `mwe_mono_free`.
-    mono: Vec<f32>,
     /// `[blocks, slices, more, worst slice ms, out epoch, out epoch frame, frames out]` of the last render.
     report: [f64; 7],
 }
@@ -83,7 +81,7 @@ fn inbox_str(s: &State, len: u32) -> Result<String, String> {
 /// ABI version; the worker checks it after instantiating.
 #[unsafe(no_mangle)]
 pub extern "C" fn mwe_version() -> u32 {
-    2
+    4
 }
 
 /// Creates the engine at `rate` with `lead_ms` of conductor lead (≤ 0: the default 250 ms).
@@ -202,7 +200,6 @@ pub extern "C" fn mwe_pcm_finish() -> i32 {
         match r {
             Ok(f) => {
                 s.floats = f.envelope;
-                s.mono = f.mono;
                 s.floats.len() as i32
             }
             Err(e) => answer(s, Err(e)),
@@ -210,22 +207,27 @@ pub extern "C" fn mwe_pcm_finish() -> i32 {
     })
 }
 
-/// The last converted track's mono sum (for the analysis worker, W3b): its samples …
+/// The last pass-0 chunk's part of the track's mono sum (for the analysis worker, W3b; `Worker::mono_chunk`): its
+/// samples (valid until the next call) …
 #[unsafe(no_mangle)]
 pub extern "C" fn mwe_mono_ptr() -> *const f32 {
-    with(|s| s.mono.as_ptr())
+    with(|s| {
+        s.worker
+            .as_ref()
+            .map_or(std::ptr::null(), |w| w.mono_chunk().1.as_ptr())
+    })
 }
 
-/// … and how many.
+/// … how many …
 #[unsafe(no_mangle)]
 pub extern "C" fn mwe_mono_len() -> u32 {
-    with(|s| s.mono.len() as u32)
+    with(|s| s.worker.as_ref().map_or(0, |w| w.mono_chunk().1.len() as u32))
 }
 
-/// Drops the mono sum (JS copied it out).
+/// … and the frame of the shifted track they start at.
 #[unsafe(no_mangle)]
-pub extern "C" fn mwe_mono_free() {
-    with(|s| s.mono = Vec::new())
+pub extern "C" fn mwe_mono_at() -> u32 {
+    with(|s| s.worker.as_ref().map_or(0, |w| w.mono_chunk().0 as u32))
 }
 
 /// `SetTracks` (`TracksMsg` JSON in the inbox); answers `Loaded` JSON.
@@ -236,6 +238,21 @@ pub extern "C" fn mwe_tracks(len: u32) -> i32 {
             let msg: TracksMsg = serde_json::from_str(&j).map_err(|e| e.to_string())?;
             let w = s.worker.as_mut().ok_or("engine niet gestart")?;
             let loaded = w.tracks(msg)?;
+            serde_json::to_string(&loaded).map_err(|e| e.to_string())
+        });
+        answer(s, r)
+    })
+}
+
+/// Tracks added to the playing song without stopping it (`TracksMsg` JSON in the inbox, web extras phase B);
+/// answers `Loaded` JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn mwe_add_tracks(len: u32) -> i32 {
+    with(|s| {
+        let r = inbox_str(s, len).and_then(|j| {
+            let msg: TracksMsg = serde_json::from_str(&j).map_err(|e| e.to_string())?;
+            let w = s.worker.as_mut().ok_or("engine niet gestart")?;
+            let loaded = w.add_tracks(msg)?;
             serde_json::to_string(&loaded).map_err(|e| e.to_string())
         });
         answer(s, r)

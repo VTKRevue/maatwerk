@@ -42,6 +42,44 @@ def test_the_page_and_its_files_are_cross_origin_isolated(client, make_user, web
     assert client.get("/index.html").status_code == 404
 
 
+def test_the_help_page_and_its_pictures(client, make_user, web):
+    """help/ (web extras phase E): its index and flat files; nothing outside the folder, nothing hidden."""
+    (web / "help").mkdir()
+    (web / "help" / "index.html").write_text("<!DOCTYPE html><title>hulp</title>")
+    (web / "help" / "scherm.webp").write_bytes(b"RIFF\0\0\0\0WEBP")
+    (web / "help" / ".verborgen.txt").write_text("nee")
+    (web / "help" / "sub").mkdir()
+    (web / "help" / "sub" / "x.webp").write_bytes(b"x")
+    (web.parent / "geheim.txt").write_text("nee")
+    assert client.get("/help/").status_code == 302  # the login first
+    client.force_login(make_user())
+    page = client.get("/help/")
+    assert page.status_code == 200 and page["Content-Type"].startswith("text/html")
+    assert page["Content-Length"] == str(len("<!DOCTYPE html><title>hulp</title>"))
+    assert page["Cross-Origin-Embedder-Policy"] == "require-corp"
+    shot = client.get("/help/scherm.webp")
+    assert shot.status_code == 200 and shot["Content-Type"] == "image/webp" and shot["Cache-Control"] == "no-cache"
+    assert client.get("/help").status_code == 301
+    for bad in ("/help/.verborgen.txt", "/help/sub/x.webp", "/help/../geheim.txt", "/help/..%2Fgeheim.txt",
+                "/help/%2E%2E/geheim.txt", "/help/geen.webp", "/help/index"):
+        assert client.get(bad).status_code == 404, bad
+
+
+def test_the_service_worker_and_the_app_shell_list_are_served(client, make_user, web):
+    """Web extras phase F (web/site/sw.js): the service worker comes from the bundle like the other files (a JS type,
+    the scope of the app's folder, behind the login), and so does version.json with the shell's files."""
+    (web / "sw.js").write_text("'use strict';")
+    (web / "version.json").write_text('{"version": "0.6.0", "build": "abc", "files": ["./", "main.js"]}')
+    assert client.get("/sw.js").status_code == 302
+    client.force_login(make_user())
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200 and sw["Content-Type"] == "text/javascript" and sw["Cache-Control"] == "no-cache"
+    assert sw["Cross-Origin-Embedder-Policy"] == "require-corp"
+    v = client.get("/version.json")
+    assert v.status_code == 200 and v["Content-Type"] == "application/json" and v["Cache-Control"] == "no-cache"
+    assert client.get("/api/ik").json()["versie"] == "0.6.0"
+
+
 def test_without_a_web_bundle_the_page_says_so(client, make_user, settings, tmp_path):
     settings.WEB_DIR = tmp_path / "leeg"
     client.force_login(make_user())
@@ -58,3 +96,62 @@ def test_beheer_without_its_slash_is_redirected(beheer_client, web):
     r = beheer_client.get("/beheer")
     assert r.status_code == 301 and r["Location"] == "/beheer/"
     assert beheer_client.get("/beheer/", follow=True).status_code == 200
+
+
+def test_no_model_change_without_its_migration(db):
+    """revue-login's abstract tables included: a new tag of it with a new field needs a migration here."""
+    import io
+
+    from django.core.management import call_command
+
+    out = io.StringIO()
+    call_command("makemigrations", "--check", "--dry-run", stdout=out)  # exits (SystemExit) when one is missing
+
+
+# --- The pages before you are in (templates/entrance.html; web-d.md) --------------------------------------------
+
+
+@pytest.fixture
+def google(settings):
+    providers = {**settings.SOCIALACCOUNT_PROVIDERS}
+    providers["google"] = {**providers["google"], "APPS": [{"client_id": "x", "secret": "y", "key": ""}]}
+    settings.SOCIALACCOUNT_PROVIDERS = providers
+
+
+def with_message(client, text):
+    """A message on the next page, as revue_login's refusal leaves it (messages' cookie)."""
+    from django.contrib.messages.storage.base import Message
+    from django.contrib.messages.storage.cookie import CookieStorage
+    from django.test import RequestFactory
+
+    client.cookies["messages"] = CookieStorage(RequestFactory().get("/"))._encode([Message(40, text)])
+
+
+def test_the_login_page_is_the_logo_one_button_and_privacy(client, db, google, settings):
+    settings.DEV_LOGIN = False
+    page = client.get("/login/?next=/%3Fnummer%3Drosanna%26maat%3D63").content.decode()
+    for text in ("img/maatwerk.svg", "Maatwerk", "oefenen met de nummers van de revue", "Inloggen met Google",
+                 "Met je VTK-account", "/privacy/",
+                 "img/revue.svg", 'name="next" value="/?nummer=rosanna&amp;maat=63"'):
+        assert text in page, text
+    assert page.count("<button") == 1 and "Ontwikkelaar" not in page and "refusal" not in page
+
+
+def test_a_refusal_shows_why_and_offers_to_try_again(client, db, google):
+    with_message(client, "lotte@vtk.be heeft geen toegang tot Maatwerk: het is voor de werkgroep Muziek.")
+    page = client.get("/login/").content.decode()
+    assert 'class="refusal" role="alert"' in page and "werkgroep Muziek" in page
+    assert "Opnieuw inloggen" in page and "Inloggen met Google" not in page
+
+
+def test_googles_own_pages_look_the_same(client, db):
+    for path, text in (("/accounts/3rdparty/login/cancelled/", "afgebroken"),
+                       ("/accounts/3rdparty/login/error/", "niet gelukt")):
+        page = client.get(path).content.decode()
+        assert text in page and "img/maatwerk.svg" in page and "Opnieuw inloggen" in page, path
+
+
+def test_beheer_says_it_is_for_beheerders(client, make_user):
+    client.force_login(make_user())
+    r = client.get("/beheer/pakketten/")
+    assert r.status_code == 403 and "enkel voor de beheerders" in r.content.decode()

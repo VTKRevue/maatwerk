@@ -9,6 +9,7 @@
 //! reports), [`keys`] (browser shortcuts to keep away from the browser) and [`ring`] (the audio ring's adaptive
 //! target fill).
 
+pub mod client;
 pub mod data;
 pub mod keys;
 pub mod playhead;

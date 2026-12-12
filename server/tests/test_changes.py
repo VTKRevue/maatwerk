@@ -1,0 +1,170 @@
+"""What changed per package (data/index.json's `pakketten`, Beheer → Pakketten) and the première (web-d.md)."""
+
+from datetime import timedelta
+
+from django.utils import timezone
+
+from library import processing
+from library.models import Package, Show
+from tests.conftest import package_bytes
+from tests.test_packages import rewrite, run_worker, upload, without_audio
+
+ROSANNA, PIANO, AFRICA = ("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel"), \
+    ("africa", "Africa", "Toto")
+
+
+def edit(song_key, **fields):
+    """A rewrite() change that sets `fields` in the song file of `song_key`."""
+    def change(name, j):
+        if name.endswith(f"/{song_key}.maatwerk.json"):
+            for k, v in fields.items():
+                if isinstance(v, dict) and isinstance(j.get(k), dict):
+                    j[k].update(v)
+                else:
+                    j[k] = v
+    return change
+
+
+def put_online(client, data):
+    upload(client, data)
+    run_worker()
+    p = Package.objects.latest("pk")
+    assert p.status == Package.Status.READY, p.error
+    return p
+
+
+def index_show(client):
+    [show] = client.get("/data/index.json").json()["shows"]
+    return show
+
+
+def test_each_package_says_what_changed_against_the_one_before(beheer_client):
+    first = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
+    assert first.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["nieuw"]},
+                             {"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]}]
+    # Sections and a marker in Rosanna, Piano Man gone, Africa new; the mixer and loops do not count.
+    second = put_online(beheer_client, rewrite(package_bytes(songs=(ROSANNA, AFRICA)), edit(
+        "rosanna", sections=[{"at": 12.4, "name": "Verse 1", "color": "#4a90d9"}],
+        markers=[{"at": 30.0, "text": "gitaar dubbel?"}], loops=[{"start": 1.0, "end": 2.0}],
+        tracks=[{"id": "bass", "role": "bass", "gain_db": 3.0}])))
+    assert second.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["secties", "notities"]},
+                              {"key": "africa", "titel": "Africa", "wat": ["nieuw"]},
+                              {"key": "piano-man", "titel": "Piano Man", "wat": ["weg"]}]
+    # Another title, the grid, a new separation; the sections as before.
+    third = put_online(beheer_client, rewrite(package_bytes(songs=(ROSANNA, AFRICA)), edit(
+        "rosanna", title="Rosanna (kort)", sections=[{"at": 12.4, "name": "Verse 1", "color": "#4a90d9"}],
+        markers=[{"at": 30.0, "text": "gitaar dubbel?"}], grid={"beats": [0.5, 1.0], "first_number": 1},
+        analysis={"stems_model": "htdemucs_6s"})))
+    assert third.changes == [{"key": "rosanna", "titel": "Rosanna (kort)", "wat": ["titel", "rooster", "audio"]}]
+
+    show = index_show(beheer_client)
+    assert [p["id"] for p in show["pakketten"]] == [third.pk, second.pk, first.pk]
+    assert show["pakketten"][0]["wijzigingen"] == third.changes
+    assert show["pakketten"][2]["klaar"] == first.finished_at.isoformat()
+    assert show["premiere"] is None
+
+    page = beheer_client.get("/beheer/pakketten/").content.decode()
+    for line in ("Nieuw: Rosanna, Piano Man", "Secties: Rosanna", "Nieuw: Africa", "Weg: Piano Man",
+                 "Andere titel: Rosanna (kort)", "Maatrooster: Rosanna (kort)", "Audio: Rosanna (kort)"):
+        assert line in page, line
+
+
+def test_a_package_without_audio_and_without_changes(beheer_client):
+    full = package_bytes(songs=(ROSANNA, PIANO))
+    put_online(beheer_client, full)
+    second = put_online(beheer_client, without_audio(full))
+    assert second.changes == []  # same checksums: the audio did not change
+    assert "Niets veranderd aan de nummers" in beheer_client.get("/beheer/pakketten/").content.decode()
+
+
+def test_packages_from_before_get_their_changes_once(beheer_client):
+    first = put_online(beheer_client, package_bytes(songs=(ROSANNA,)))
+    second = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
+    expected = second.changes
+    Package.objects.update(summary=None, changes=None)
+    assert processing.fill_changes() == 2
+    second.refresh_from_db()
+    assert second.changes == expected == [{"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]}]
+    assert processing.fill_changes() == 0  # once
+    # An original that is gone: nothing known about it, nor about what changed after it.
+    Package.objects.update(summary=None, changes=None)
+    first.original.unlink()
+    processing.fill_changes()
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert "fout" in first.summary and (first.changes, second.changes) == ([], [])
+    assert processing.fill_changes() == 0
+    # Not known yet (the worker did not run): an empty list, never an error.
+    Package.objects.update(summary=None, changes=None)
+    assert index_show(beheer_client)["pakketten"][0]["wijzigingen"] == []
+
+
+def test_the_index_has_the_last_five_packages(beheer_client):
+    show = Show.objects.create(key="revue-2027", title="Revue 2027")
+    now = timezone.now()
+    packages = [Package.objects.create(show=show, name=f"{i}", status=Package.Status.OLD,
+                                       finished_at=now - timedelta(hours=10 - i),
+                                       changes=[{"key": "x", "titel": "X", "wat": ["secties"]}]) for i in range(7)]
+    Package.objects.create(show=show, name="mislukt", status=Package.Status.FAILED, finished_at=now)
+    current = packages[-1]
+    current.status = Package.Status.READY
+    current.save()
+    show.current = current
+    show.save()
+    show_json = index_show(beheer_client)
+    assert [p["id"] for p in show_json["pakketten"]] == [p.pk for p in reversed(packages[2:])]
+    # The package before the oldest listed: a browser that saw an older one misses changes.
+    assert show_json["vorige"] == packages[1].pk
+    for p in packages[:2]:
+        p.delete()
+    assert index_show(beheer_client)["vorige"] is None  # the list goes back to the start
+
+
+def test_deleting_a_package_compares_the_next_one_with_the_one_before(beheer_client):
+    first = put_online(beheer_client, package_bytes(songs=(ROSANNA,)))
+    middle = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
+    last = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO, AFRICA)))
+    assert last.changes == [{"key": "africa", "titel": "Africa", "wat": ["nieuw"]}]
+    assert index_show(beheer_client)["vorige"] is None
+    beheer_client.post(f"/beheer/pakketten/{middle.pk}/verwijderen/")
+    assert not Package.objects.filter(pk=middle.pk).exists()
+    last.refresh_from_db()
+    assert last.changes == [{"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]},
+                            {"key": "africa", "titel": "Africa", "wat": ["nieuw"]}]
+    # The oldest gone: the next one has none before it, every song is new.
+    beheer_client.post(f"/beheer/pakketten/{first.pk}/verwijderen/")
+    last.refresh_from_db()
+    assert [c["wat"] for c in last.changes] == [["nieuw"]] * 3
+
+
+def test_the_premiere_is_set_in_beheer(beheer_client, client, make_user):
+    put_online(beheer_client, package_bytes())
+    show = Show.objects.get()
+    day = timezone.localdate() + timedelta(days=90)
+    r = beheer_client.post(f"/beheer/shows/{show.pk}/premiere/", {"premiere": day.isoformat()})
+    assert r.status_code == 302
+    show.refresh_from_db()
+    assert show.premiere == day
+    assert index_show(beheer_client)["premiere"] == day.isoformat()
+    assert f'value="{day.isoformat()}"' in beheer_client.get("/beheer/pakketten/").content.decode()
+    # A wrong date changes nothing; empty clears it.
+    beheer_client.post(f"/beheer/shows/{show.pk}/premiere/", {"premiere": "14/03/2027"})
+    show.refresh_from_db()
+    assert show.premiere == day
+    beheer_client.post(f"/beheer/shows/{show.pk}/premiere/", {"premiere": ""})
+    show.refresh_from_db()
+    assert show.premiere is None and index_show(beheer_client)["premiere"] is None
+    # Beheerders only.
+    client.force_login(make_user())
+    assert client.post(f"/beheer/shows/{show.pk}/premiere/", {"premiere": "2027-03-14"}).status_code == 403
+    show.refresh_from_db()
+    assert show.premiere is None
+
+
+def test_compare_is_pure():
+    a = {"songs": [{"key": "a", "titel": "A", "secties": "1", "rooster": "1", "notities": "1", "audio": "1"}]}
+    assert processing.compare(a, a) == []
+    assert processing.compare(None, a) == [{"key": "a", "titel": "A", "wat": ["nieuw"]}]
+    b = {"songs": [{**a["songs"][0], "titel": "B", "audio": "2"}]}
+    assert processing.compare(a, b) == [{"key": "a", "titel": "B", "wat": ["titel", "audio"]}]
+    assert processing.compare(a, {"songs": []}) == [{"key": "a", "titel": "A", "wat": ["weg"]}]

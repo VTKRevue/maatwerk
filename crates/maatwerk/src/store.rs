@@ -20,10 +20,20 @@ pub trait Store {
     fn read(&self, key: &str) -> Option<String>;
     /// Stores `text` under `key` (replacing what was there). The error is Dutch-friendly text.
     fn write(&self, key: &str, text: &str) -> Result<(), String>;
+    /// Removes `key` (absent: nothing to do). Default: refused (a store that cannot remove).
+    fn remove(&self, key: &str) -> Result<(), String> {
+        Err(format!("{key}: kan niet verwijderen"))
+    }
     /// The keys that start with `prefix`, sorted (EQ presets). Default: none (a store that cannot list).
     fn keys(&self, prefix: &str) -> Vec<String> {
         let _ = prefix;
         Vec::new()
+    }
+    /// A local change of `key` waits to reach the server (the sync, [`crate::sync::SyncStore`]). Default: no (a
+    /// store without a server).
+    fn waiting(&self, key: &str) -> bool {
+        let _ = key;
+        false
     }
 }
 
@@ -104,6 +114,14 @@ impl Store for MemStore {
         Ok(())
     }
 
+    fn remove(&self, key: &str) -> Result<(), String> {
+        if let Some(e) = self.fail.borrow().clone() {
+            return Err(e);
+        }
+        self.map.borrow_mut().remove(key);
+        Ok(())
+    }
+
     fn keys(&self, prefix: &str) -> Vec<String> {
         (self.map.borrow().keys())
             .filter(|k| k.starts_with(prefix))
@@ -150,6 +168,12 @@ impl Store for LocalStorage {
         })
     }
 
+    fn remove(&self, key: &str) -> Result<(), String> {
+        self.0
+            .remove_item(key)
+            .map_err(|_| "de browser weigerde te verwijderen".to_owned())
+    }
+
     fn keys(&self, prefix: &str) -> Vec<String> {
         let n = self.0.length().unwrap_or(0);
         let mut out: Vec<String> = (0..n)
@@ -175,5 +199,9 @@ mod tests {
         *s.fail.borrow_mut() = Some("vol".into());
         assert_eq!(s.write(key::SETTINGS, "3"), Err("vol".into()));
         assert_eq!(s.read(key::SETTINGS).as_deref(), Some("2"));
+        *s.fail.borrow_mut() = None;
+        s.remove(key::SETTINGS).unwrap();
+        assert_eq!(s.read(key::SETTINGS), None);
+        s.remove(key::SETTINGS).unwrap();
     }
 }

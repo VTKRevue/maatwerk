@@ -36,6 +36,10 @@ const MAX_RATE: f32 = 48_000.0;
 pub(crate) const BLOCK: u32 = 128;
 /// Size of the control block shared by the worker and the worklet (`Int32Array`; layout in `engine-worker.js`).
 const CTRL_BYTES: u32 = 64;
+/// `ctrl` index of the worklet's render quanta (`engine-worker.js` `C.READS`).
+const READS: u32 = 5;
+/// A resume that has not settled after this long is given up (the next gesture tries again).
+const RESUME_TIMEOUT_MS: i32 = 4000;
 
 pub(crate) struct Audio {
     pub ctx: AudioContext,
@@ -51,17 +55,28 @@ pub(crate) struct Audio {
     latency_sent: Cell<f64>,
     /// The worker's underrun count at the last `stats`.
     underruns_seen: Cell<f64>,
+    /// The transport plays (the worker's status).
+    playing: Cell<bool>,
+    /// The worklet's render quanta (`ctrl[READS]`) and the page's clock (ms) at the last check.
+    reads_seen: Cell<(i32, f64)>,
+    /// Checks in a row that found the output standing still ([`Audio::check_output`]).
+    still: Cell<u32>,
+    /// "No sound" was said and not cleared yet.
+    silent: Cell<bool>,
 }
 
 impl Audio {
-    pub(crate) fn new(target: u32) -> Result<Audio, JsValue> {
+    pub(crate) async fn new(target: u32) -> Result<Audio, JsValue> {
         // Created before any gesture: it starts suspended (autoplay policy) but already decodes, and its rate
         // is known. `start` resumes it on the first click or key. The device's rate, unless that is above
-        // 48 kHz: then a context at 48 kHz (the browser resamples to the device).
+        // 48 kHz: then a context at 48 kHz (the browser resamples to the device), once the first one is closed
+        // (two audio backend operations at once are what hung Firefox in the laptop test).
         let mut ctx = AudioContext::new()?;
         let device = ctx.sample_rate();
         if device > MAX_RATE {
-            let _ = ctx.close();
+            if let Ok(p) = ctx.close() {
+                let _ = JsFuture::from(p).await;
+            }
             let opts = AudioContextOptions::new();
             opts.set_sample_rate(MAX_RATE);
             ctx = AudioContext::new_with_context_options(&opts)?;
@@ -80,7 +95,55 @@ impl Audio {
             target: RefCell::new(crate::ring::Target::new(target)),
             latency_sent: Cell::new(0.0),
             underruns_seen: Cell::new(0.0),
+            playing: Cell::new(false),
+            reads_seen: Cell::new((0, 0.0)),
+            still: Cell::new(0),
+            silent: Cell::new(false),
         })
+    }
+
+    /// Once a second (with the worker's `stats`): while the transport plays, the context must run and the worklet
+    /// must have read from the ring (review of the web client: Safari after sleep, a device change or a media key
+    /// before any gesture left the transport playing in silence). Two checks in a row that find it standing still:
+    /// a resume, and once a message. The worker's messages can arrive in a burst while the page is busy, so a
+    /// check needs half a second since the last one.
+    fn check_output(&self) {
+        let (now, reads) = (
+            super::now_ms(),
+            js_sys::Int32Array::new(&self.ctrl).get_index(READS),
+        );
+        let (seen, at) = self.reads_seen.get();
+        if now - at < 500.0 {
+            return;
+        }
+        self.reads_seen.set((reads, now));
+        let moved = reads != seen;
+        let running = self.ctx.state() == AudioContextState::Running;
+        if !self.playing.get() || (running && moved) {
+            self.still.set(0);
+            if self.silent.replace(false) {
+                log("mw-web: output runs again");
+            }
+            return;
+        }
+        let still = self.still.get() + 1;
+        self.still.set(still);
+        log(&format!(
+            "mw-web: playing without output (context {:?}, worklet {}, {still}×)",
+            self.ctx.state(),
+            if moved { "reads" } else { "stands still" }
+        ));
+        if still < 2 {
+            return;
+        }
+        resume();
+        if !self.silent.replace(true) {
+            super::emit(super::api::WebEvent::Notice(
+                "Er komt geen geluid uit de browser. Klik ergens in Maatwerk om het geluid weer te starten; \
+                 helpt dat niet, herlaad dan de pagina."
+                    .to_owned(),
+            ));
+        }
     }
 
     /// Posts a message to the worker.
@@ -182,6 +245,7 @@ impl Audio {
             ),
             |t| t.stats(min_fill_ms, new),
         );
+        self.check_output();
     }
 
     /// The ring's target now (frames).
@@ -212,6 +276,7 @@ impl Audio {
 
     /// The transport (from the worker's status).
     pub(crate) fn transport(&self, playing: bool) {
+        self.playing.set(playing);
         self.retarget(if playing { "playing" } else { "stopped" }, |t| {
             t.transport(playing)
         });
@@ -247,7 +312,7 @@ pub(crate) fn start(rt: &Rc<Runtime>, document: &web_sys::Document) -> Result<()
     a.worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     on_message.forget();
     let on_error = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(|ev: web_sys::ErrorEvent| {
-        loader::worker_failed(&format!("De audio-engine kon niet starten ({}).", ev.message()));
+        loader::engine_dead(&format!("engine-worker: {}", ev.message()));
     });
     a.worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
     on_error.forget();
@@ -264,7 +329,7 @@ pub(crate) fn start(rt: &Rc<Runtime>, document: &web_sys::Document) -> Result<()
     ]));
     wasm_bindgen_futures::spawn_local(async {
         if let Err(e) = start_worklet().await {
-            loader::worker_failed(&format!("De audio-uitgang kon niet starten ({}).", js_err(e)));
+            loader::engine_dead(&format!("output worklet: {}", js_err(e)));
         }
     });
 
@@ -337,6 +402,8 @@ async fn start_worklet() -> Result<(), JsValue> {
 thread_local! {
     /// A resume is under way (every gesture calls [`resume`]; the first one starts it, the rest wait for it).
     static RESUMING: Cell<bool> = const { Cell::new(false) };
+    /// Resumes started so far (the timeout ends only its own).
+    static RESUMES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Starts (resumes) the AudioContext if it is not running, then reads the real output latency for the worker,
@@ -355,6 +422,16 @@ pub(crate) fn resume() {
     if RESUMING.replace(true) {
         return;
     }
+    let attempt = RESUMES.get() + 1;
+    RESUMES.set(attempt);
+    // A `resume()` that never settles (seen with a device that went away) would block every later one.
+    wasm_bindgen_futures::spawn_local(async move {
+        super::selftest::sleep(RESUME_TIMEOUT_MS).await;
+        if RESUMES.get() == attempt && RESUMING.get() {
+            super::step("AudioContext starten hangt", "opgegeven");
+            RESUMING.set(false);
+        }
+    });
     super::step("AudioContext starten", "");
     let Ok(p) = rt.audio.ctx.resume() else {
         RESUMING.set(false);
@@ -374,7 +451,9 @@ pub(crate) fn resume() {
             super::selftest::sleep(500).await;
             super::media::start_silence();
         }
-        RESUMING.set(false);
+        if RESUMES.get() == attempt {
+            RESUMING.set(false);
+        }
     });
 }
 
@@ -399,6 +478,7 @@ fn on_message(data: &JsValue) {
         "env" => loader::on_env(data),
         "mono" => super::k2::forward_mono(data),
         "loaded" => engine::on_loaded(&field(data, "song").as_string().unwrap_or_default()),
+        "added" => loader::on_added(data, None),
         "spectrum" => {
             if let Some(f) = json_field(data, "f") {
                 engine::on_spectrum(&f);
@@ -410,7 +490,17 @@ fn on_message(data: &JsValue) {
             "[engine] {}",
             field(data, "text").as_string().unwrap_or_default()
         )),
-        "error" => loader::worker_failed(&field(data, "message").as_string().unwrap_or_default()),
+        "error" => {
+            let get = |k: &str| field(data, k).as_string().unwrap_or_default();
+            match get("kind").as_str() {
+                "fatal" => loader::engine_dead(&get("message")),
+                "load" => loader::track_failed(&get("song"), &get("id"), &get("message")),
+                "tracks" => loader::tracks_failed(&get("message")),
+                "add" => loader::on_added(data, Some(&get("message"))),
+                // A refused command (or an unknown message): the engine runs on, nothing to tell the user.
+                _ => log(&format!("mw-web: engine: {}", get("message"))),
+            }
+        }
         other => log(&format!("mw-web: unknown worker message '{other}'")),
     }
 }

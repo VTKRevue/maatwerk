@@ -10,11 +10,15 @@
 const B = 128;
 const C = { W: 0, R: 1, UNDER: 2, PLAYING: 3, UNDER_ANY: 4, READS: 5, RUNNING: 6, TARGET: 7, MIN_FILL: 8 };
 const CHUNK = 4096; // frames per conversion step of a decoded track (one pass over them ≈ 0.1 ms: a 5:35 track ≈ 0.6 s)
-const ABI = 2;
+const ABI = 4;
 
 let x = null, mem = null, ring = null, ctrl = null, cap = 0, target = 2048, rate = 48000;
 let budgetMs = 4, loadBudgetMs = 10, playLoadBudgetMs = 8, pumpMs = 2, idlePumpMs = 10;
 let probesOn = false; // command → heard latency probes (the page's ?debug=1)
+// The engine stopped for good (the module did not start, or it trapped: a Rust panic aborts, and a trap inside
+// `with()` leaves its RefCell borrowed, so every later call would trap again). One `{t:"error", kind:"fatal"}` went to
+// the page; nothing runs any more.
+let dead = false;
 const early = [];      // messages before the module is ready
 const jobs = [];       // decoded tracks waiting for conversion: { song, id, rate, frames, l, r }
 let job = null;        // the track being converted: + pass, done, t0
@@ -93,6 +97,10 @@ const ringImports = {
 
 // ---- strings across the ABI ----
 
+// An error the engine reported (an answer < 0): the engine itself is fine. Anything else thrown while calling it
+// (a WebAssembly.RuntimeError: a trap; a JS error in this file) is fatal.
+class EngineError extends Error {}
+
 function put(s) {
 	const b = enc.encode(s), p = x.mwe_inbox(b.length);
 	new Uint8Array(mem.buffer, p, b.length).set(b);
@@ -101,7 +109,7 @@ function put(s) {
 function out(n) { return dec.decode(new Uint8Array(mem.buffer, x.mwe_out_ptr(), n).slice()); }
 function call(fn, json) {
 	const n = fn(put(json));
-	if (n < 0) throw new Error(out(-n));
+	if (n < 0) throw new EngineError(out(-n));
 	return n ? out(n) : '';
 }
 
@@ -109,9 +117,10 @@ function call(fn, json) {
 
 onmessage = (ev) => {
 	const m = ev.data;
-	if (m.t === 'init') { init(m).catch(fatal); return; }
+	if (dead) return;
+	if (m.t === 'init') { init(m).catch(die); return; }
 	if (!x) { early.push(m); return; }
-	try { handle(m); } catch (e) { fatal(e); }
+	try { handle(m); } catch (e) { die(e); }
 };
 
 async function init(m) {
@@ -158,13 +167,15 @@ function handle(m) {
 	switch (m.t) {
 		case 'pcm': {
 			const frames = m.l.length;
-			jobs.push({ song: m.song, id: m.id, rate: m.rate || rate, frames, l: m.l, r: m.r || m.l, shift: m.shift || 0, len: m.len });
+			jobs.push({ song: m.song, id: m.id, rate: m.rate || rate, frames, l: m.l, r: m.r || m.l, shift: m.shift || 0, len: m.len ?? frames });
 			break;
 		}
 		// `tracks` waits for the conversions before it (the song's PCM); a command waits only behind a waiting
 		// `tracks` (it may be meant for that song: e.g. the seek to its saved position). Every other command acts
 		// at once, also while the next song converts (Space during a song switch).
+		// `addTracks` (web extras phase B: the original fetched when it is shown) waits like `tracks`.
 		case 'tracks':
+		case 'addTracks':
 			if (job || jobs.length || deferred.length) deferred.push(m);
 			else engineMsg(m);
 			break;
@@ -179,7 +190,7 @@ function handle(m) {
 			Atomics.store(ctrl, C.TARGET, t);
 			break;
 		}
-		default: postMessage({ t: 'error', message: `onbekend bericht ${m.t}` });
+		default: postMessage({ t: 'error', kind: 'cmd', message: `onbekend bericht ${m.t}` });
 	}
 }
 
@@ -190,7 +201,18 @@ function engineMsg(m) {
 			const r = JSON.parse(call(x.mwe_tracks, JSON.stringify({ song: m.song, tracks: m.tracks })));
 			postMessage({ t: 'loaded', song: m.song, ms: now() - t0, engineMs: r.ms, tracks: r.tracks });
 		} catch (e) {
-			postMessage({ t: 'error', message: `sporen van ${m.song}: ${e.message}` });
+			if (!(e instanceof EngineError)) throw e;
+			postMessage({ t: 'error', kind: 'tracks', song: m.song, message: `sporen van ${m.song}: ${e.message}` });
+		}
+	} else if (m.t === 'addTracks') {
+		// Added to the playing song without stopping it; refused (another song by now, already there) → that add fails.
+		const t0 = now();
+		try {
+			const r = JSON.parse(call(x.mwe_add_tracks, JSON.stringify({ song: m.song, tracks: m.tracks })));
+			postMessage({ t: 'added', song: m.song, ms: now() - t0, tracks: r.tracks, ids: m.tracks.map((t) => t.id) });
+		} catch (e) {
+			if (!(e instanceof EngineError)) throw e;
+			postMessage({ t: 'error', kind: 'add', song: m.song, ids: m.tracks.map((t) => t.id), message: e.message });
 		}
 	} else {
 		// `json`: the command as serde JSON text (what Rust's serde_json::to_string gives).
@@ -198,8 +220,9 @@ function engineMsg(m) {
 		try {
 			call(x.mwe_cmd, m.json);
 		} catch (e) {
-			// A command the engine does not understand is reported, not fatal.
-			postMessage({ t: 'error', message: `${e.message}: ${String(m.json).slice(0, 200)}` });
+			// A command the engine does not understand is reported (the page logs it), not fatal; it fails no load.
+			if (!(e instanceof EngineError)) throw e;
+			postMessage({ t: 'error', kind: 'cmd', message: `${e.message}: ${String(m.json).slice(0, 200)}` });
 			return;
 		}
 		if (probesOn) probe(JSON.parse(m.json), w, q);
@@ -249,6 +272,7 @@ function render() {
 }
 
 function pump() {
+	if (dead) return;
 	const t0 = now();
 	if (lastPump) maxGap = Math.max(maxGap, t0 - lastPump);
 	lastPump = t0;
@@ -261,8 +285,10 @@ function pump() {
 		postSpectrum();
 		if (now() - lastStats >= 1000) postStats();
 	} catch (e) {
-		// Report, drop the conversion that failed, and keep the ring running.
-		fatal(e);
+		if (!(e instanceof EngineError) || !job) { die(e); return; }
+		// The engine refused the track being converted: that load fails, the ring keeps running.
+		console.error(e);
+		postMessage({ t: 'error', kind: 'load', song: job.song, id: job.id, message: e.message });
 		job = null;
 	}
 	const dt = now() - t0;
@@ -289,7 +315,9 @@ function convert(t0) {
 		if (!job) {
 			job = jobs.shift();
 			if (!job) break;
-			Object.assign(job, { pass: 0, done: 0, t0: now() });
+			// The mono sum for the analysis worker (W3b), gathered here outside the module's memory (which never
+			// shrinks): the engine hands each pass-0 chunk's part over with its place; the rest is silence.
+			Object.assign(job, { pass: 0, done: 0, t0: now(), mono: new Float32Array(job.len) });
 			call(x.mwe_pcm_begin, JSON.stringify({ song: job.song, id: job.id, rate: job.rate, frames: job.frames, shift: job.shift, len: job.len }));
 			worstConv.begin = Math.max(worstConv.begin, now() - job.t0);
 		}
@@ -300,7 +328,11 @@ function convert(t0) {
 			f.set(job.l.subarray(job.done, job.done + n), 0);
 			f.set(job.r.subarray(job.done, job.done + n), n);
 			const e = x.mwe_pcm_chunk(n, job.pass);
-			if (e < 0) throw new Error(out(-e));
+			if (e < 0) throw new EngineError(out(-e));
+			if (job.pass === 0) {
+				const k = x.mwe_mono_len();
+				if (k > 0) job.mono.set(new Float32Array(mem.buffer, x.mwe_mono_ptr(), k), x.mwe_mono_at());
+			}
 			job.done += n;
 		}
 		const tm = now();
@@ -312,16 +344,11 @@ function convert(t0) {
 			const tf = now();
 			const len = x.mwe_pcm_finish();
 			worstConv.finish = Math.max(worstConv.finish, now() - tf);
-			if (len < 0) throw new Error(out(-len));
+			if (len < 0) throw new EngineError(out(-len));
 			const env = new Float32Array(mem.buffer, x.mwe_floats_ptr(), len).slice();
 			postMessage({ t: 'env', song: job.song, id: job.id, frames: job.frames, env, ms: now() - job.t0 }, [env.buffer]);
 			// The mono sum for the analysis worker of the spectrum above the piano (W3b; the page passes it on).
-			const n = x.mwe_mono_len();
-			if (n > 0) {
-				const mono = new Float32Array(mem.buffer, x.mwe_mono_ptr(), n).slice();
-				x.mwe_mono_free();
-				postMessage({ t: 'mono', song: job.song, id: job.id, rate, data: mono }, [mono.buffer]);
-			}
+			if (job.mono.length > 0) postMessage({ t: 'mono', song: job.song, id: job.id, rate, data: job.mono }, [job.mono.buffer]);
 			job = null;
 			if (!jobs.length) { for (const m of deferred.splice(0)) engineMsg(m); break; }
 		}
@@ -382,7 +409,13 @@ function postStats() {
 	lastStats = t;
 }
 
-function fatal(e) {
-	console.error(e);
-	postMessage({ t: 'error', message: `${e}\n${e && e.stack || ''}` });
+// The engine stops for good: one message to the page (the stack only on the console), the pump stops, the worklet
+// plays silence (the ring runs dry).
+function die(e) {
+	if (dead) return;
+	dead = true;
+	console.error('engine stopped:', e);
+	if (ctrl) Atomics.store(ctrl, C.RUNNING, 0);
+	jobs.length = 0; deferred.length = 0; early.length = 0; job = null;
+	postMessage({ t: 'error', kind: 'fatal', message: String(e && e.message || e) });
 }

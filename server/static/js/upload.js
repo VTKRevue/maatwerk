@@ -32,8 +32,8 @@
 		uploading = true;
 		button.disabled = input.disabled = true;
 		bar.hidden = false;
-		const start = await post(urls.start, JSON.stringify({ name: file.name, size: file.size }), 'application/json');
-		if (start.status !== 200) throw new Error(start.data.error || `De server antwoordde ${start.status}.`);
+		const start = await post(urls.start, JSON.stringify({ name: file.name, size: file.size, modified: file.lastModified }), 'application/json');
+		if (start.status !== 200) throw new Error(start.data.fout || `De server antwoordde ${start.status}.`);
 		let { id, received: offset, chunk } = start.data;
 		if (offset > 0) show(`Verder waar het was: ${mb(offset)} van ${mb(file.size)} MB.`);
 		const chunkUrl = urls.chunk.replace('/0/', `/${id}/`);
@@ -53,7 +53,7 @@
 			} else if (r.status === 413 && chunk > 256 * 1024) {
 				chunk = Math.floor(chunk / 4);  // a proxy with a small body limit
 			} else if (r.status === 403 || r.status === 404) {
-				throw new Error(r.data.error || 'De upload werd geweigerd (ingelogd als beheerder?).');
+				throw new Error(r.data.fout || 'De upload werd geweigerd (ingelogd als beheerder?).');
 			} else {
 				tries += 1;
 				if (tries > 8) throw new Error('De verbinding blijft wegvallen.');
@@ -69,7 +69,7 @@
 		}
 		show('Nakijken …');
 		const done = await post(urls.done.replace('/0/', `/${id}/`), '', 'application/json');
-		if (done.status !== 200) throw new Error(done.data.error || `De server antwoordde ${done.status}.`);
+		if (done.status !== 200) throw new Error(done.data.fout || `De server antwoordde ${done.status}.`);
 		uploading = false;
 		location.reload();
 	}

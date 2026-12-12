@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Statistieken · Maatwerk{% endblock %}
+{% block content %}
+<h1>Statistieken</h1>
+<p class="muted">Anoniem: per sessie (één keer de app openen), nooit wie. Enkel totalen en gemiddelden; een getal
+staat er pas als het op minstens {{ min }} sessies steunt, en wat over mensen gaat op minstens {{ min_people }}
+mensen (anders –). Sessies blijven {{ keep_days }} dagen, daarna
+enkel de maandtotalen.</p>
+
+{% for title, rows in tables %}
+<h2>{{ title }}</h2>
+<table>
+  <tr><th></th><th class="num">Sessies</th><th class="num">Mensen</th><th class="num">Per dag</th><th class="num">Actief per persoon</th><th class="num">Actief per sessie</th><th class="num">Spelen per sessie</th><th class="num">Spelen samen</th><th class="num">Met haperingen</th></tr>
+  {% for r in rows %}
+  <tr><td class="nowrap">{{ r.label }}</td><td class="num">{{ r.sessions }}</td><td class="num">{{ r.people }}</td><td class="num">{{ r.per_day }}</td><td class="num">{{ r.active_person }}</td><td class="num">{{ r.active_session }}</td><td class="num">{{ r.play_session }}</td><td class="num">{{ r.play_total }}</td><td class="num">{{ r.dropouts }}</td></tr>
+  {% endfor %}
+</table>
+{% endfor %}
+
+<h2 id="detail">Details van {{ chosen_label }}</h2>
+<form method="get" action="#detail">
+  <select name="periode" onchange="this.form.submit()">
+    {% for v, label in choices %}<option value="{{ v }}"{% if v == chosen %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <noscript><button>Toon</button></noscript>
+  <span class="muted">{{ detail.sessions }} sessie{{ detail.sessions|pluralize:"s" }}</span>
+</form>
+{% if not detail.ok %}
+<p class="muted">Te weinig sessies (minder dan {{ min }}) om iets te tonen.</p>
+{% else %}
+<div class="cols">
+<div>
+<h2>Functies <span class="muted">(deel van de sessies; hoe vaak in een sessie die ze gebruikte)</span></h2>
+<table>
+  {% for f in detail.features %}
+  <tr><td>{{ f.name }}</td><td><span class="bar"><span style="width:{{ f.share }}%"></span></span>{{ f.share }} %</td><td class="num">{{ f.avg }}×</td></tr>
+  {% empty %}
+  <tr><td class="muted">Nog geen functies geteld.</td></tr>
+  {% endfor %}
+</table>
+</div>
+<div>
+<h2>Haperingen per browser <span class="muted">(sessies met minstens één; samen {{ detail.dropouts }} %)</span></h2>
+<table>
+  {% for b in detail.browsers %}
+  <tr><td>{{ b.name }}</td>{% if b.ok %}<td><span class="bar"><span style="width:{{ b.dropout_share }}%"></span></span>{{ b.dropout_share }} %</td><td class="num muted">{{ b.dropouts }} van {{ b.sessions }}</td>{% else %}<td class="muted">–</td><td class="num muted">minder dan {{ min }}</td>{% endif %}</tr>
+  {% endfor %}
+</table>
+
+<h2>Laadtijden <span class="muted">(een nummer openen)</span></h2>
+<table>
+  <tr><td>Mediaan</td><td class="num">{% if detail.load_median is not None %}{{ detail.load_median|floatformat:"0" }} ms{% else %}–{% endif %}</td></tr>
+  <tr><td>90 % binnen</td><td class="num">{% if detail.load_p90 is not None %}{{ detail.load_p90|floatformat:"0" }} ms{% else %}–{% endif %}</td></tr>
+  <tr><td class="muted">Gemeten</td><td class="num muted">{{ detail.loads }} keer</td></tr>
+</table>
+</div>
+<div>
+<h2>Browsers</h2>
+<table>
+  {% for b in detail.browsers %}
+  <tr><td>{{ b.name }}</td>{% if b.ok %}<td><span class="bar"><span style="width:{{ b.share }}%"></span></span>{{ b.share }} %</td>{% else %}<td class="muted">minder dan {{ min }} sessies</td>{% endif %}</tr>
+  {% endfor %}
+</table>
+</div>
+<div>
+<h2>Systemen</h2>
+<table>
+  {% for b in detail.systems %}
+  <tr><td>{{ b.name }}</td>{% if b.ok %}<td><span class="bar"><span style="width:{{ b.share }}%"></span></span>{{ b.share }} %</td>{% else %}<td class="muted">minder dan {{ min }} sessies</td>{% endif %}</tr>
+  {% endfor %}
+</table>
+</div>
+</div>
+{% endif %}
+{% endblock %}

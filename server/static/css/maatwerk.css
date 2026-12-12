@@ -4,10 +4,11 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
 a { color: var(--accent); }
-header { display: flex; align-items: center; gap: 1.5rem; padding: .8rem 1.5rem; background: var(--bar);
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.5rem; padding: .8rem 1.5rem; background: var(--bar);
          border-bottom: 1px solid var(--line); }
-header .brand { font-weight: 700; color: var(--text); text-decoration: none; }
-header nav { display: flex; gap: .3rem; flex: 1; }
+header .brand { font-weight: 700; color: var(--text); text-decoration: none; display: flex; align-items: center;
+                gap: .5rem; }
+header nav { display: flex; flex-wrap: wrap; gap: .3rem; flex: 1; }
 header nav a { color: var(--dim); text-decoration: none; padding: .3rem .7rem; border-radius: 6px; }
 header nav a.on { color: var(--text); background: var(--card); }
 main { max-width: 64rem; margin: 0 auto; padding: 1.5rem; }
@@ -33,9 +34,58 @@ input[type=file] { color: var(--dim); }
 .status-klaar { color: var(--ok); } .status-mislukt { color: var(--error); }
 .status-bezig, .status-wachtend { color: var(--accent); }
 .chip { font-size: .75rem; padding: .1rem .5rem; border-radius: 99px; background: var(--accent-bg); color: var(--accent); }
-.center { min-height: 90dvh; display: grid; place-items: center; }
-.login { width: min(26rem, 92vw); display: flex; flex-direction: column; gap: 1rem; text-align: center; }
-.login .brand { font-size: 2rem; font-weight: 700; }
-.login button, .login .btn { width: 100%; padding: .8rem; }
 .status-uploaden { color: var(--accent); }
 progress { accent-color: var(--accent); height: .7rem; }
+header a.me { color: var(--dim); text-decoration: none; padding: .3rem .7rem; border-radius: 6px; }
+header a.me.on, header a.me:hover { color: var(--text); background: var(--card); }
+.danger { color: var(--error); border-color: var(--error); }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1.2rem; margin: 0; }
+dl.facts dt { color: var(--dim); } dl.facts dd { margin: 0; }
+.prose { max-width: 44rem; } .prose h2 { color: var(--text); } .prose li { margin-bottom: .3rem; }
+input[type=date], select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: .45rem .6rem; font: inherit; color-scheme: dark; }
+tr.expired td { opacity: .45; }
+code { font-size: .9em; background: var(--bg); padding: .05rem .3rem; border-radius: 4px; }
+.status-ok { color: var(--ok); } .status-warn { color: var(--accent); }
+nav.filter { display: flex; gap: .3rem; margin: 0 0 1rem; flex-wrap: wrap; }
+nav.filter a { color: var(--dim); text-decoration: none; padding: .3rem .7rem; border-radius: 6px; border: 1px solid var(--line); }
+nav.filter a.on { color: var(--text); background: var(--card); border-color: var(--dim); }
+.kind { font-size: .8rem; padding: .1rem .5rem; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
+.kind-probleem { color: var(--error); border-color: var(--error); } .kind-idee { color: var(--ok); border-color: var(--ok); }
+pre.text { white-space: pre-wrap; word-break: break-word; font: inherit; background: var(--card); border: 1px solid var(--line);
+           border-radius: 10px; padding: 1rem 1.2rem; margin: 0; }
+img.shot { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
+textarea { display: block; width: 100%; margin: .4rem 0 .6rem; background: var(--bg); color: var(--text);
+           border: 1px solid var(--line); border-radius: 6px; padding: .45rem .6rem; font: inherit; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; } td.num, td.nowrap { white-space: nowrap; }
+.bar { display: inline-block; width: 8rem; height: .6rem; background: var(--bg); border-radius: 3px; vertical-align: middle;
+       margin-right: .5rem; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0 2rem; }
+ul.changes { list-style: none; margin: .4rem 0 0; padding: 0; color: var(--dim); font-size: .85rem; }
+ul.changes li { margin: .1rem 0; }
+
+/* The pages before you are in (templates/entrance.html): logo, name, one action; calm and centred. */
+main.entrance { max-width: none; min-height: 100dvh; padding: 2rem 1.25rem 1.25rem; display: flex;
+                flex-direction: column; align-items: center; }
+.entrance-col { flex: 1; width: min(24rem, 100%); display: flex; flex-direction: column; align-items: center;
+                justify-content: center; text-align: center; padding-bottom: 6vh; }
+.entrance-logo { display: block; width: 80px; height: 80px; margin-bottom: 1.5rem; }
+.entrance-name { margin: 0; font-size: .95rem; font-weight: 600; letter-spacing: .38em; text-transform: uppercase;
+                 color: #c3cad3; padding-left: .38em; }
+.entrance-tagline { margin: .45rem 0 2.6rem; color: var(--dim); font-size: .92rem; }
+.entrance-hint { margin: .9rem 0 0; color: var(--dim); font-size: .85rem; }
+.entrance-note { margin: 0 0 1.4rem; color: var(--text); }
+.entrance-dev { margin-top: 1.6rem; color: var(--dim); font-size: .85rem; }
+.entrance form { width: 100%; }
+.entrance .wide, .entrance button.google { width: 100%; padding: .75rem 1rem; text-align: center; }
+button.google { display: flex; align-items: center; justify-content: center; gap: .7rem; background: var(--accent);
+                color: #1b1b1b; border-color: var(--accent); font-weight: 600; border-radius: 8px; }
+button.google:hover, .entrance .primary:hover { background: #f7b445; border-color: #f7b445; }
+button.google .g { flex: none; background: #fff; border-radius: 50%; padding: 3px; width: 24px; height: 24px; }
+.refusal { width: 100%; margin: 0 0 1.4rem; padding: .8rem 1rem; text-align: left; border-radius: 8px;
+           background: #3a1c20; border: 1px solid #4d252b; color: #f2d4d4; font-size: .92rem; line-height: 1.45; }
+.refusal p { margin: 0; } .refusal p + p { margin-top: .4rem; } .refusal .sub { color: #cdb5b8; }
+.entrance-foot { display: flex; align-items: center; gap: 1.2rem; color: var(--dim); font-size: .85rem; }
+.entrance-foot img { height: 16px; width: auto; opacity: .85; }
+.entrance-foot a { color: var(--dim); text-decoration: none; } .entrance-foot a:hover { color: var(--text); }

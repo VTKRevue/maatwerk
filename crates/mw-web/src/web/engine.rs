@@ -23,6 +23,8 @@ pub(crate) struct SongTracks {
 
 /// `stats` messages the `?debug=1` report keeps (one per second: an hour).
 const STATS_KEPT: usize = 3600;
+/// Otherwise the last 10 minutes (a problem report sends them; web extras phase C).
+const STATS_KEPT_REPORT: usize = super::report::AUDIO_S;
 
 /// The worker's side as the page last heard it.
 #[derive(Default)]
@@ -32,8 +34,8 @@ pub(crate) struct Mirror {
     spectrum: Option<SpectrumFrame>,
     /// The last `stats` message (underruns, busy %, …; B's fields), as JSON.
     pub stats: Option<serde_json::Value>,
-    /// Every `stats` message so far (once per second), for the self-test (`?auto=1`) and the overlay's report
-    /// (`?debug=1`: the last [`STATS_KEPT`]).
+    /// Every `stats` message so far (once per second), for the self-test (`?auto=1`), the overlay's report
+    /// (`?debug=1`: the last [`STATS_KEPT`]) and a problem report (else the last [`STATS_KEPT_REPORT`]).
     pub stats_log: Vec<serde_json::Value>,
     pub song: Option<SongTracks>,
     /// `SetTracks` sent for this song at this time (ms); cleared by `loaded`.
@@ -262,13 +264,17 @@ pub(crate) fn on_stats(data: &JsValue) {
         super::loader::overlay(&rt, Some(&v));
     }
     let mut m = rt.engine.borrow_mut();
-    if rt.params.auto || rt.params.debug {
-        // The overlay's report keeps the last hour; the self-test keeps everything (it indexes the log).
-        if !rt.params.auto && m.stats_log.len() >= STATS_KEPT {
-            m.stats_log.remove(0);
-        }
-        m.stats_log.push(v.clone());
+    // The overlay's report keeps the last hour, a problem report the last 10 minutes; the self-test keeps
+    // everything (it indexes the log).
+    let keep = match (rt.params.auto, rt.params.debug) {
+        (true, _) => usize::MAX,
+        (false, true) => STATS_KEPT,
+        (false, false) => STATS_KEPT_REPORT,
+    };
+    if m.stats_log.len() >= keep {
+        m.stats_log.remove(0);
     }
+    m.stats_log.push(v.clone());
     m.stats = Some(v);
 }
 

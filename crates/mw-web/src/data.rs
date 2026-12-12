@@ -46,6 +46,38 @@ pub struct IndexShow {
     pub last_song: Option<String>,
     /// The songs in show order, with what the song list shows (copied from the song files).
     pub songs: Vec<IndexSong>,
+    /// The show's last packages, newest first, each with what changed against the one before (web extras
+    /// phase D; the server's `packages_json`).
+    #[serde(default)]
+    pub pakketten: Vec<IndexPackage>,
+    /// The première (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub premiere: Option<String>,
+    /// The id of the package before the oldest one in `pakketten` (`null`: none; review fix of server item 2).
+    #[serde(default)]
+    pub vorige: Option<u64>,
+}
+
+/// One package of [`IndexShow::pakketten`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IndexPackage {
+    pub id: u64,
+    /// When it was ready (ISO 8601).
+    #[serde(default)]
+    pub klaar: String,
+    #[serde(default)]
+    pub wijzigingen: Vec<IndexChange>,
+}
+
+/// A song that changed in a package.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IndexChange {
+    pub key: String,
+    #[serde(default)]
+    pub titel: String,
+    /// "nieuw", "weg", "secties", "rooster", "notities", "audio", "titel".
+    #[serde(default)]
+    pub wat: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -111,6 +143,16 @@ pub struct Manifest {
     pub stems: Vec<ManifestStem>,
     #[serde(default)]
     pub alignment: Option<ManifestAlignment>,
+    /// The original as the analysis decoded it.
+    #[serde(default)]
+    pub canonical: Option<ManifestCanonical>,
+}
+
+/// `canonical` of a manifest: the decoded original's length.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ManifestCanonical {
+    pub sr: u32,
+    pub frames: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -223,6 +265,45 @@ pub fn plan_tracks(
         .collect())
 }
 
+/// The song's length in frames at `rate` as the package records it, without decoding the original (web extras
+/// phase B): the song file's `audio.duration_s` (the desktop writes it from the original's decode at every open,
+/// `session.rs`; the UI's song end is it), else the analysis manifest's `canonical` (the same decode at the
+/// analysis). `None` when neither says (then the original's decode sets it, as on the desktop).
+pub fn recorded_frames(project: &Project, manifest: Option<&Manifest>, rate: u32) -> Option<u64> {
+    let rate = f64::from(rate);
+    let duration = project
+        .audio
+        .duration_s()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| (d * rate).round() as u64);
+    duration.or_else(|| {
+        let c = manifest?.canonical.as_ref()?;
+        ((8_000..=384_000).contains(&c.sr) && c.frames > 0)
+            .then(|| (c.frames as f64 * rate / f64::from(c.sr)).round() as u64)
+    })
+}
+
+/// Splits a song's plan into the tracks to load now and the original to fetch only when it is shown (web extras
+/// phase B: most people never listen to it, and it is ±20 % of a song's bytes). The original is left out when the
+/// project hides it (`Track::visible`; it is heard only through the A/B, which needs it shown), the song has stems
+/// to play and its length is known without it (`length_known`, [`recorded_frames`]).
+pub fn split_original(
+    project: &Project,
+    plan: Vec<PlannedTrack>,
+    length_known: bool,
+) -> (Vec<PlannedTrack>, Option<PlannedTrack>) {
+    let hidden = |t: &PlannedTrack| (project.tracks.iter()).any(|p| p.id == t.id && !p.visible);
+    let stems = plan.iter().any(|t| !t.original);
+    match plan.iter().position(|t| t.original) {
+        Some(i) if length_known && stems && hidden(&plan[i]) => {
+            let mut plan = plan;
+            let original = plan.remove(i);
+            (plan, Some(original))
+        }
+        _ => (plan, None),
+    }
+}
+
 /// A shift at [`CANONICAL_SR`] in frames at `rate` (the browser decodes at the AudioContext's rate).
 pub fn shift_at_rate(shift: i64, rate: u32) -> i64 {
     if rate == CANONICAL_SR {
@@ -275,6 +356,7 @@ mod tests {
                 shift_frames,
                 sample_rate,
             }),
+            canonical: None,
         }
     }
 
@@ -341,6 +423,56 @@ mod tests {
     }
 
     #[test]
+    fn the_length_comes_from_the_song_file_else_the_manifest() {
+        let mut p = rosanna();
+        let mut m = manifest(None);
+        // Neither: unknown (the original's decode decides).
+        assert_eq!(recorded_frames(&p, Some(&m), 48_000), None);
+        m.canonical = Some(ManifestCanonical {
+            sr: 44_100,
+            frames: 14_770_560,
+        });
+        // Rosanna's analysis: 14 770 560 frames at 44.1 kHz = 16 076 800 at 48 kHz (what Chromium decodes).
+        assert_eq!(recorded_frames(&p, Some(&m), 48_000), Some(16_076_800));
+        assert_eq!(recorded_frames(&p, Some(&m), 44_100), Some(14_770_560));
+        // The song file's duration first (the desktop's last decode; the UI's song end).
+        if let AudioSource::Single { duration_s, .. } = &mut p.audio {
+            *duration_s = Some(334.933_333_333_333_34);
+        }
+        assert_eq!(recorded_frames(&p, None, 48_000), Some(16_076_800));
+        if let AudioSource::Single { duration_s, .. } = &mut p.audio {
+            *duration_s = Some(f64::NAN);
+        }
+        m.canonical = Some(ManifestCanonical { sr: 0, frames: 10 });
+        assert_eq!(recorded_frames(&p, Some(&m), 48_000), None);
+    }
+
+    #[test]
+    fn the_original_waits_while_it_is_hidden_and_the_song_has_stems() {
+        let p = rosanna();
+        let plan = || plan_tracks(SONG, &p, Some(&manifest(None))).unwrap();
+        let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
+        // Hidden, stems, length known: left out.
+        let (now, later) = split_original(&p, plan(), true);
+        assert_eq!(ids(&now), ["vocals", "drums"]);
+        assert_eq!(
+            later.map(|t| t.path),
+            Some("nummers/01 Rosanna/rosanna.mp3".to_owned())
+        );
+        // Length unknown: its decode sets it.
+        assert_eq!(split_original(&p, plan(), false).1, None);
+        // Shown in the mixer: loaded with the song.
+        let mut shown = p.clone();
+        shown.tracks[0].visible = true;
+        let plan_shown = plan_tracks(SONG, &shown, Some(&manifest(None))).unwrap();
+        assert_eq!(split_original(&shown, plan_shown, true).1, None);
+        // No stems: the original is what plays.
+        let only = plan_tracks(SONG, &p, None).unwrap();
+        let (now, later) = split_original(&p, only, true);
+        assert_eq!((ids(&now), later), (vec!["orig".to_owned()], None));
+    }
+
+    #[test]
     fn urls_are_encoded_per_segment() {
         let show = IndexShow {
             id: "x".into(),
@@ -348,6 +480,9 @@ mod tests {
             dir: "revue test".into(),
             last_song: None,
             songs: Vec::new(),
+            pakketten: Vec::new(),
+            premiere: None,
+            vorige: None,
         };
         assert_eq!(
             show.url("nummers/01.  Piano Man/01.  Piano Man#1.flac"),
@@ -366,6 +501,18 @@ mod tests {
             Some("Toto")
         );
         assert!(Index::parse(&text.replace("maatwerk-web-index", "x")).is_err());
+        assert!(index.shows[0].pakketten.is_empty() && index.shows[0].premiere.is_none());
+        // Web extras phase D: the packages and the première, as the server's index.json has them.
+        let text = r#"{"format":"maatwerk-web-index","version":1,"shows":[{"id":"t","title":"Revue test",
+            "dir":"p3","songs":[],"premiere":"2027-03-12","pakketten":[{"id":3,"klaar":"2026-12-12T10:00:00+00:00",
+            "wijzigingen":[{"key":"r","titel":"Rosanna","wat":["secties","rooster"]}]},
+            {"id":2,"klaar":"2026-12-01T10:00:00+00:00","wijzigingen":[]}],"vorige":1}]}"#;
+        let show = &Index::parse(text).unwrap().shows[0];
+        assert_eq!(show.premiere.as_deref(), Some("2027-03-12"));
+        assert_eq!(show.vorige, Some(1));
+        assert_eq!(show.pakketten[0].id, 3);
+        assert_eq!(show.pakketten[0].wijzigingen[0].wat, ["secties", "rooster"]);
+        assert!(show.pakketten[1].wijzigingen.is_empty());
     }
 
     #[test]

@@ -7,4 +7,6 @@ server/data
 server/.env
 server/web
 server/staticfiles
+server/.venv
+server/.pytest_cache
 **/__pycache__

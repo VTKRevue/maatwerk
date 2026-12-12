@@ -102,14 +102,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps
-          key: deps-web-${{ hashFiles('third_party/*/pin.env') }}-wasi-sdk-34
+          key: deps-web-${{ hashFiles('third_party/*/pin.env') }}
       - name: Pinned sources (Bungee) and wasi-sdk 34 (the worker's C++, scripts/wasi-env.sh)
         run: |
           third_party/bungee/fetch.sh
-          if [[ ! -d "$MW_DEPS/wasi-sdk-34.0-x86_64-linux" ]]; then
-            curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz \
-              | tar -xz -C "$MW_DEPS"
-          fi
+          third_party/wasi-sdk/fetch.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: web

@@ -34,6 +34,8 @@ pub const MEASURES: bool = cfg!(target_os = "linux");
 pub const HISTORY: usize = 15 * 60;
 /// Warnings and errors kept.
 pub const LOG_LINES: usize = 100;
+/// Log lines of every level from info up kept for the browser version's problem report (web extras phase C).
+pub const RECENT_LINES: usize = 200;
 /// Finished analysis jobs kept.
 pub const JOB_LINES: usize = 50;
 /// Frame times kept per second for the percentile (more frames still count for avg/max).
@@ -86,6 +88,7 @@ pub struct Diag {
     frames: Mutex<FrameAcc>,
     engine: Mutex<Option<Arc<dyn EngineStatsSource>>>,
     log: Mutex<VecDeque<String>>,
+    recent: Mutex<VecDeque<String>>,
     jobs: Mutex<VecDeque<String>>,
     started: Instant,
     sampler: AtomicBool,
@@ -110,6 +113,7 @@ impl Diag {
             frames: Mutex::new(FrameAcc::default()),
             engine: Mutex::new(None),
             log: Mutex::new(VecDeque::with_capacity(LOG_LINES)),
+            recent: Mutex::new(VecDeque::new()),
             jobs: Mutex::new(VecDeque::with_capacity(JOB_LINES)),
             started: Instant::now(),
             sampler: AtomicBool::new(false),
@@ -194,6 +198,17 @@ impl Diag {
         lock(&self.log).iter().cloned().collect()
     }
 
+    /// Keeps one line of the browser version's log ring (the last [`RECENT_LINES`]; [`RecentLayer`], the
+    /// page's start-up steps and JS errors). Sent only in a problem report.
+    pub fn push_recent(&self, line: String) {
+        push_bounded(&mut lock(&self.recent), line, RECENT_LINES);
+    }
+
+    /// The log ring, oldest first.
+    pub fn recent_lines(&self) -> Vec<String> {
+        lock(&self.recent).iter().cloned().collect()
+    }
+
     /// Records a finished analysis job for the report ("beats 34f02379: 41.2 s, ok, …"); the last [`JOB_LINES`]
     /// are kept. Called by `analysis::orchestrator::run_jobs` for every job.
     pub fn record_job(&self, line: impl Into<String>) {
@@ -274,6 +289,48 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogLayer {
         let target = msg.log_target.as_deref().unwrap_or(meta.target());
         global().push_log(format!("{t} {} {target}:{}", meta.level(), msg.text));
     }
+}
+
+/// Tracing layer of the browser version: every event from info up into [`global`]'s log ring
+/// ([`Diag::push_recent`]), as `HH:MM:SS LEVEL target: message`; `echo` also gets the line (the browser's console).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RecentLayer {
+    pub echo: Option<fn(&str)>,
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RecentLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let meta = event.metadata();
+        if *meta.level() > tracing::Level::INFO {
+            return;
+        }
+        let mut msg = Fields::default();
+        event.record(&mut msg);
+        let target = msg.log_target.as_deref().unwrap_or(meta.target());
+        let line = format!(
+            "{} {} {target}:{}",
+            clock_time(unix_now()),
+            meta.level(),
+            msg.text
+        );
+        if let Some(echo) = self.echo {
+            echo(&line);
+        }
+        global().push_recent(line);
+    }
+}
+
+/// The browser version's subscriber: [`RecentLayer`] at info and above (once; later calls do nothing).
+pub fn install_recent_log(echo: Option<fn(&str)>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::{Layer, filter::LevelFilter};
+    let subscriber = tracing_subscriber::registry().with(RecentLayer { echo }.with_filter(LevelFilter::INFO));
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
+/// One line of the log ring from outside tracing (`level` "INFO", "WARN", "ERROR"; `source` e.g. "mw-web").
+pub fn recent(level: &str, source: &str, text: &str) {
+    global().push_recent(format!("{} {level} {source}: {text}", clock_time(unix_now())));
 }
 
 /// Formats an event's fields: the message first, then `key=value`. The `log.*` fields of bridged `log` records

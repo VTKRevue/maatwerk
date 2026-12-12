@@ -11,7 +11,7 @@
 use maatwerk::web::WebApp;
 use mw_audio::facade::{EngineHandle, LoadState, Transport};
 use mw_core::Action;
-use mw_core::command::{EqCmd, LoopCmd, MixerCmd, TransportCmd};
+use mw_core::command::{EqCmd, LoopCmd, MarkerCmd, MixerCmd, TransportCmd};
 use mw_core::mixer::{EqBand, EqTarget};
 use mw_core::time::SourceTime;
 use serde_json::{Value, json};
@@ -19,10 +19,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use super::api::WebHost as _;
 use super::engine::{WebEngine, reported_status};
-use super::loader::{Host, requests};
-use super::{audio, log, now_ms, repaint, rt};
+use super::loader::{request_song, requests};
+use super::{audio, log, now_ms, repaint, rt, sync};
 
 pub(crate) async fn sleep(ms: i32) {
     let p = js_sys::Promise::new(&mut |resolve, _| {
@@ -49,6 +48,21 @@ async fn post(url: &str, body: &str) {
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_body(&JsValue::from_str(body));
+    if let Some(w) = web_sys::window() {
+        let _ = JsFuture::from(w.fetch_with_str_and_init(url, &init)).await;
+    }
+}
+
+/// A test-only POST to serve.py's API, with the CSRF token.
+async fn post_api(url: &str, body: &str) {
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&JsValue::from_str(body));
+    let headers = web_sys::Headers::new().ok();
+    if let Some(h) = &headers {
+        let _ = h.set("X-CSRFToken", &sync::csrf().unwrap_or_default());
+        init.set_headers(h);
+    }
     if let Some(w) = web_sys::window() {
         let _ = JsFuture::from(w.fetch_with_str_and_init(url, &init)).await;
     }
@@ -269,9 +283,35 @@ async fn sample(ms: f64) -> Result<Value, String> {
 }
 
 pub(crate) async fn run() {
-    clear_store();
     let mut report = json!({ "query": web_sys::window().and_then(|w| w.location().search().ok()) });
     let t0 = now_ms();
+    if rt().params.synccheck {
+        let r = sync_check().await.unwrap_or_else(|e| json!({ "error": e }));
+        report["synccheck"] = r;
+        report["store_keys"] = json!(store_keys());
+        log(&format!("mw-web self-test (sync check): {report}"));
+        post("report", &report.to_string()).await;
+        return;
+    }
+    if rt().params.offline {
+        if let Err(e) = offline_step(&mut report).await {
+            report["error"] = Value::String(e);
+            // Offline, `/report` is out of reach: the test reads it here.
+            leave_for_test(&report);
+        }
+        report["worker_all"] = stats_since(0);
+        report["loads"] = serde_json::to_value(&rt().loader.borrow().loads).unwrap_or_default();
+        report["toasts"] = json!(try_app(|a| a
+            .app
+            .ctrl
+            .toasts
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()));
+        log(&format!("mw-web self-test (offline): {report}"));
+        post("report", &report.to_string()).await;
+        return;
+    }
     if let Err(e) = steps(&mut report).await {
         log(&format!("mw-web self-test failed: {e}"));
         report["error"] = Value::String(e);
@@ -330,10 +370,14 @@ fn store_keys() -> Vec<String> {
     (0..n).filter_map(|i| s.key(i).ok().flatten()).collect()
 }
 
-/// The test profile starts without the user's songs and settings.
-fn clear_store() {
+/// The test profile starts without the user's songs and settings, and without sync state (`maatwerk-sync/`):
+/// before the app and the sync start read them.
+pub(crate) fn clear_store() {
     if let Some(s) = local_storage() {
-        for k in store_keys().into_iter().filter(|k| k.starts_with("maatwerk/")) {
+        for k in store_keys()
+            .into_iter()
+            .filter(|k| k.starts_with("maatwerk/") || k.starts_with("maatwerk-sync/"))
+        {
             let _ = s.remove_item(&k);
         }
     }
@@ -363,9 +407,14 @@ async fn steps(report: &mut Value) -> Result<(), String> {
     let index = rt.loader.borrow().index.clone().ok_or("index unreadable")?;
     report["index_ms"] = json!(now_ms() - t0);
     let show = index.shows.first().ok_or("no show")?;
-    // The app opens the show's first song itself (the store is empty); ask only if it did not.
-    if !wait(3000.0, || requests() > 0).await {
-        Host.request_song(&show.id, &show.songs.first().ok_or("no song")?.key);
+    // Web extras phase D: the start screen (or a link's song) first; "Verder" opens the song.
+    let linked = rt.params.pairs.iter().any(|(k, _)| k == "nummer");
+    report["start"] = start_step(linked).await?;
+    if rt.params.short && !linked {
+        return phase_d_step(report).await;
+    }
+    if !linked && !wait(3000.0, || requests() > 0).await {
+        request_song(&show.id, &show.songs.first().ok_or("no song")?.key);
         report["asked_first_song_itself"] = json!(true);
     }
     let ready = |n: usize| rt.engine.borrow().ready.len() >= n;
@@ -376,7 +425,26 @@ async fn steps(report: &mut Value) -> Result<(), String> {
     report["first_song"] = json!(first);
     report["first_song_ms"] = json!(now_ms() - t0);
     sleep(500).await;
+    // Web extras phase E: the question "Korte rondleiding?" shows by itself (the test profile is a first visit);
+    // the tour runs while the song plays. A link's run says no (its screenshots are the link's).
+    if linked {
+        let asked = wait(3000.0, || try_app(|a| a.app.tour.asking).unwrap_or(false)).await;
+        report["rondleiding_asked"] = json!(asked);
+        app(|a| maatwerk::ui::tour::answer(&mut a.app, false)).await?;
+        sleep(200).await;
+    } else {
+        report["rondleiding"] = tour_step().await?;
+        if rt.params.tour_only {
+            return Ok(());
+        }
+    }
     screenshot("1-geladen").await;
+    if linked {
+        report["link"] = link_step().await?;
+        if rt.params.short {
+            return phase_d_step(report).await;
+        }
+    }
 
     audio::resume();
     if !wait(5_000.0, || reported_status().load == LoadState::Ready).await {
@@ -495,6 +563,11 @@ async fn steps(report: &mut Value) -> Result<(), String> {
     screenshot("7b-klavier").await;
     app(|a| a.app.ctrl.run_action(Action::PanelPiano)).await?;
 
+    // The original (web extras phase B): the song opened without it (hidden); shown while the song plays it is
+    // fetched once and added without stopping; the A/B then plays it; hidden and shown again it is not fetched
+    // again.
+    phases.insert("original".into(), original_step().await?);
+
     // Another song while this one plays (stretched: the worker's hardest case): it plays on while the next one
     // loads.
     exec(TransportCmd::SetSpeed { speed: 0.7 }).await?;
@@ -549,6 +622,772 @@ async fn steps(report: &mut Value) -> Result<(), String> {
         .and_then(|s| s.get_item("maatwerk/sessie.json").ok().flatten())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
+    // Web extras phase D: the practice counts of this run (playing time, loop passes).
+    report["oefenen"] = local_storage()
+        .and_then(|s| s.get_item(maatwerk::oefenen::KEY).ok().flatten())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    // The user's own layer on the server (web extras phase A), when the page has one.
+    report["sync_mode"] = json!(format!("{:?}", sync::mode()));
+    if sync::mode() == sync::Mode::On {
+        let s0 = stats_len();
+        let mut r = sync_step().await.unwrap_or_else(|e| json!({ "error": e }));
+        r["worker"] = stats_since(s0);
+        report["sync"] = r;
+        // Web extras phase C: a problem and an idea sent while the song plays, and the session summary.
+        let s0 = stats_len();
+        let mut r = melding_step().await.unwrap_or_else(|e| json!({ "error": e }));
+        r["worker"] = stats_since(s0);
+        report["meldingen"] = r;
+    }
     sleep(1200).await; // one more stats message
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------- phase E
+
+/// The rondleiding: the question (screenshot), "Ja, graag", then every step while the song plays: a screenshot
+/// each (`0-rondleiding-<n>-<id>`) and a sample of the frames, the UI's time and the worker (underruns) per step.
+/// Ends with the last step's "Klaar"; playback is paused again; `oefenen.json` remembers it.
+async fn tour_step() -> Result<Value, String> {
+    use maatwerk::ui::tour;
+    if !wait(5000.0, || try_app(|a| a.app.tour.asking).unwrap_or(false)).await {
+        return Err("no rondleiding question 5 s after the song opened".into());
+    }
+    sleep(300).await;
+    screenshot("0-rondleiding-vraag").await;
+    audio::resume();
+    if !wait(5_000.0, || reported_status().load == LoadState::Ready).await {
+        return Err(format!("load state not Ready: {:?}", reported_status().load));
+    }
+    let playing = || reported_status().transport == Transport::Playing;
+    app(|a| a.app.ctrl.seek(SourceTime(30.0))).await?;
+    // A frame first: the idle page drew none while the question waited, and Play from a stale controller clock
+    // would be taken back by the next frame (the engine's status not yet "playing" after the grace time).
+    sleep(100).await;
+    app(|a| a.app.ctrl.play_pause()).await?;
+    if !wait(3_000.0, || {
+        playing() && try_app(|a| a.app.ctrl.playing()).unwrap_or(false)
+    })
+    .await
+    {
+        return Err("not playing 3 s after Play".into());
+    }
+    // The question over the playing song (the whole window dimmed).
+    let question = sample(2000.0).await?;
+    app(|a| tour::answer(&mut a.app, true)).await?;
+    let s0 = stats_len();
+    let mut steps = Vec::new();
+    let mut n = 0;
+    for _ in 0..40 {
+        sleep(150).await;
+        let Some((id, spot, area)) = try_app(|a| {
+            let i = a.app.tour.step?;
+            let (spot, r) = a.app.tour.area(i)?;
+            Some((
+                tour::STEPS[i].id,
+                format!("{spot:?}"),
+                [r.left(), r.top(), r.width(), r.height()],
+            ))
+        })
+        .flatten() else {
+            if try_app(|a| a.app.tour.active()).unwrap_or(true) {
+                // The piano step is still opening its drawer.
+                sleep(100).await;
+                continue;
+            }
+            break;
+        };
+        n += 1;
+        screenshot(&format!("0-rondleiding-{n}-{id}")).await;
+        let mut s = sample(1500.0).await?;
+        s["id"] = json!(id);
+        s["spot"] = json!(spot);
+        s["area"] = json!(area);
+        steps.push(s);
+        app(|a| tour::next(&mut a.app)).await?;
+    }
+    let tour_worker = stats_since(s0);
+    let still_playing = try_app(|a| a.app.ctrl.playing()).unwrap_or(false) && playing();
+    let after = sample(2000.0).await?;
+    let (shown, active) = app(|a| (a.app.tour.shown.clone(), a.app.tour.active())).await?;
+    app(|a| a.app.ctrl.play_pause()).await?;
+    wait(2000.0, || !playing()).await;
+    let remembered = local_storage()
+        .and_then(|s| s.get_item(maatwerk::oefenen::KEY).ok().flatten())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("rondleiding").cloned());
+    Ok(json!({
+        "question": question,
+        "steps": steps,
+        "shown": shown,
+        "ended": !active,
+        "played_throughout": still_playing,
+        "worker_during_tour": tour_worker,
+        "after": after,
+        "remembered": remembered,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------------- phase D
+
+/// The start screen: decided once `api/ik` answered (or there is no server), no song asked for by itself; a
+/// screenshot, then "Verder". With a link: no start screen, the link's song is asked for.
+async fn start_step(linked: bool) -> Result<Value, String> {
+    let now = maatwerk::diag::unix_now();
+    let decided = |a: &mut WebApp| a.app.ctrl.web_start(now).cloned();
+    if linked {
+        let shown = try_app(decided).flatten();
+        return Ok(json!({ "start_screen": shown.is_some(), "asked": requests() }));
+    }
+    if !wait(8000.0, || try_app(decided).flatten().is_some()).await {
+        return Err("no start screen after 8 s".into());
+    }
+    sleep(400).await;
+    let info = app(decided).await?.ok_or("no start screen")?;
+    let asked = requests();
+    screenshot("0-startscherm").await;
+    if !rt().params.short {
+        app(|a| a.app.ctrl.web_continue()).await?;
+    }
+    Ok(json!({
+        "greeting": info.greeting,
+        "go": info.go.map(|g| g.label),
+        "changes": info.changes.map(|c| json!({ "header": c.header, "lines": c.lines })),
+        "meldingen": info.meldingen.map(|m| m.nieuw),
+        "asked_before_verder": asked,
+    }))
+}
+
+/// A link's song is open: its loop, speed and mix, the notice; "Terugzetten" puts the user's own back.
+async fn link_step() -> Result<Value, String> {
+    sleep(300).await;
+    let state = || {
+        try_app(|a| {
+            let c = &a.app.ctrl;
+            let lp = (c.state.active_loop.as_ref())
+                .filter(|_| c.state.loop_enabled)
+                .map(|l| maatwerk::ui::topbar::loop_label(&c.state, l.start, l.end));
+            let muted: Vec<String> = (c.state.project.tracks.iter())
+                .filter(|t| t.mute)
+                .map(|t| t.id.as_str().to_owned())
+                .collect();
+            let solo: Vec<String> = (c.state.project.tracks.iter())
+                .filter(|t| t.solo)
+                .map(|t| t.id.as_str().to_owned())
+                .collect();
+            json!({
+                "loop": lp,
+                "speed": c.state.project.playback.speed,
+                "muted": muted,
+                "solo": solo,
+                "notice": c.web_link_notice(),
+                "toasts": c.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .unwrap_or_default()
+    };
+    let applied = state();
+    screenshot("0-link").await;
+    app(|a| a.app.ctrl.web_link_restore()).await?;
+    sleep(300).await;
+    let restored = state();
+    screenshot("0-link-teruggezet").await;
+    Ok(json!({ "applied": applied, "restored": restored }))
+}
+
+/// The "Link kopiëren" window, the ☰ menu and the new-version bar (screenshots for the short run).
+async fn phase_d_step(report: &mut Value) -> Result<(), String> {
+    let mut r = serde_json::Map::new();
+    if open_song().is_some() {
+        // A link with everything: the loop, 80 % and the vocals muted (the test profile's copy).
+        exec(TransportCmd::SetSpeed { speed: 0.8 }).await?;
+        let vocals = app(|a| {
+            (a.app.ctrl.state.project.tracks.iter())
+                .find(|t| t.role == mw_core::mixer::TrackRole::Vocals)
+                .map(|t| t.id.clone())
+        })
+        .await?;
+        if let Some(track) = vocals {
+            exec(MixerCmd::ToggleMute { track }).await?;
+        }
+        app(|a| {
+            let c = &a.app.ctrl;
+            let at = match c.state.active_loop.as_ref().filter(|_| c.state.loop_enabled) {
+                Some(l) => maatwerk::ui::link_dialog::At::Loop(l.start, l.end),
+                None => maatwerk::ui::link_dialog::At::Bar(c.playhead()),
+            };
+            maatwerk::ui::link_dialog::open(&mut a.app, at);
+            if let Some(d) = a.app.link_dialog.as_mut() {
+                d.with_speed = true;
+                d.with_mix = true;
+            }
+        })
+        .await?;
+        sleep(400).await;
+        r.insert(
+            "link_dialog".into(),
+            json!(try_app(|a| a.app.link_dialog.as_ref().map(|d| d.url())).flatten()),
+        );
+        screenshot("0-kopieer-link").await;
+        app(|a| a.app.link_dialog = None).await?;
+    }
+    app(|a| a.app.tools.open_menu = true).await?;
+    sleep(400).await;
+    screenshot("0-menu").await;
+    if let Some(ctx) = rt().egui.borrow().as_ref() {
+        eframe::egui::Popup::close_all(ctx);
+    }
+    if sync::mode() == sync::Mode::On {
+        // The test server says it has a newer version (`POST api/_ik`); the next `api/ik` shows the bar.
+        post_api("api/_ik", r#"{"versie":"99.0.0"}"#).await;
+        sync::poll_ik().await;
+        let shown = wait(3000.0, || {
+            try_app(|a| a.app.ctrl.web_newer_version().is_some()).unwrap_or(false)
+        })
+        .await;
+        sleep(300).await;
+        r.insert("version_bar".into(), json!(shown));
+        screenshot("0-nieuwe-versie").await;
+        post_api("api/_ik", r#"{"versie":null}"#).await;
+    }
+    report["phase_d"] = Value::Object(r);
+    Ok(())
+}
+
+/// How often the page fetched a URL containing `part` (the browser's resource timing).
+fn fetched(part: &str) -> usize {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map(|p| p.get_entries_by_type("resource"))
+        .map_or(0, |entries| {
+            entries
+                .iter()
+                .filter_map(|e| js_sys::Reflect::get(&e, &"name".into()).ok()?.as_string())
+                .filter(|n| n.contains(part))
+                .count()
+        })
+}
+
+/// The open song's original: its id, its file name as it appears in a URL, its index in the engine's tracks.
+fn original_of_open_song() -> Option<(mw_core::TrackId, String, Option<usize>)> {
+    try_app(|a| {
+        let c = &a.app.ctrl;
+        let t = c.state.project.tracks.iter().find(|t| t.is_original())?;
+        let mw_core::project::AudioSource::Single { path, .. } = &c.state.project.audio else {
+            return None;
+        };
+        let file = path.rsplit('/').next().unwrap_or(path).replace(' ', "%20");
+        let k = c.loaded_tracks.iter().position(|x| *x == t.id);
+        Some((t.id.clone(), file, k))
+    })
+    .flatten()
+}
+
+/// The original shown while the song plays (see `steps`).
+async fn original_step() -> Result<Value, String> {
+    let (id, file, k) = original_of_open_song().ok_or("no original")?;
+    let mut out = json!({
+        "file": file,
+        "in_engine_at_open": k.is_some(),
+        "fetched_at_open": fetched(&file),
+    });
+    let playing = || reported_status().transport == Transport::Playing;
+    let epoch = reported_status().epoch;
+    let s0 = stats_len();
+    let t1 = now_ms();
+    let set_visible = |on: bool| {
+        let id = id.clone();
+        app(move |a| {
+            a.app.ctrl.mixer(MixerCmd::SetVisible {
+                track: id.clone(),
+                on,
+            })
+        })
+    };
+    set_visible(true).await?;
+    let mut playing_polls = (0, 0);
+    let added = loop {
+        if original_of_open_song().is_some_and(|(_, _, k)| k.is_some()) {
+            break true;
+        }
+        if now_ms() - t1 > 60_000.0 {
+            break false;
+        }
+        playing_polls.1 += 1;
+        playing_polls.0 += usize::from(playing());
+        sleep(50).await;
+    };
+    out["added"] = json!(added);
+    out["ms"] = json!(now_ms() - t1);
+    out["playing_while_loading"] = json!(format!("{}/{}", playing_polls.0, playing_polls.1));
+    out["epoch_kept"] = json!(reported_status().epoch == epoch);
+    out["worker_while_loading"] = stats_since(s0);
+    out["load"] = serde_json::to_value(rt().loader.borrow().loads.last()).unwrap_or_default();
+    out["after"] = sample(2000.0).await?;
+    // The A/B: only the original is heard.
+    app(|a| a.app.ctrl.run_action(Action::OriginalAb)).await?;
+    sleep(1500).await;
+    let k = original_of_open_song().and_then(|(_, _, k)| k);
+    let st = reported_status();
+    out["ab"] = json!({
+        "listen": try_app(|a| format!("{:?}", a.app.ctrl.state.listen)),
+        "original_rms": k.map(|k| st.track_meters[k].rms),
+        "track_count": st.track_count,
+    });
+    out["ab_sample"] = sample(1500.0).await?;
+    app(|a| a.app.ctrl.run_action(Action::OriginalAb)).await?;
+    // Hidden and shown again: not fetched again.
+    set_visible(false).await?;
+    sleep(300).await;
+    set_visible(true).await?;
+    sleep(1000).await;
+    out["fetched_total"] = json!(fetched(&file));
+    set_visible(false).await?;
+    Ok(out)
+}
+
+/// The open song's markers contain one with text `text`.
+fn has_marker(text: &str) -> bool {
+    try_app(|a| a.app.ctrl.state.project.markers.iter().any(|m| m.text == text)).unwrap_or(false)
+}
+
+/// The number of toasts whose text contains `part`.
+fn toasts_with(part: &str) -> usize {
+    try_app(|a| a.app.ctrl.toasts.iter().filter(|t| t.text.contains(part)).count()).unwrap_or(0)
+}
+
+/// A project JSON with one marker more (what another device would save).
+fn with_marker(text: &str, marker: &str) -> Result<String, String> {
+    let mut p = mw_core::project::Project::from_json_str(text).map_err(|e| e.to_string())?;
+    p.markers
+        .push(mw_core::anchors::Marker::new(SourceTime(30.0), marker));
+    Ok(p.to_json_string())
+}
+
+/// The sync step (the song is paused): a change reaches the server; another device's change comes in with a poll
+/// (the open song is loaded again, with the notice); another device saves first and this page's change gets a 409
+/// (the server's version wins, with the notice). The self-test plays "another device" with direct API requests.
+/// Its markers carry this run's time: a real server keeps the user's copy, so a marker of an earlier run would be
+/// there before the reload (the poll's `notice` was then checked before the reload came in). Those of earlier runs
+/// are removed first.
+async fn sync_step() -> Result<Value, String> {
+    const NOTICE: &str = "werd op een ander toestel of tabblad gewijzigd; die versie is geladen";
+    let run = now_ms() as u64;
+    let marker = |name: &str| format!("sync-{name}-{run}");
+    let mut out = json!({});
+    let song = open_song().ok_or("no song open")?;
+    let show = try_app(|a| a.app.ctrl.show.as_ref().map(|o| o.show.id.clone()))
+        .flatten()
+        .ok_or("no show")?;
+    let key = maatwerk::store::key::song(&show, &song);
+    out["key"] = json!(key);
+    // 0. The markers of earlier runs removed (a real server keeps them; the second browser's `?synccheck=1` then
+    // sees this run's); they reach the server with step 1.
+    let ours = |t: &str| t.starts_with("sync-hier-") || t.starts_with("sync-daar-");
+    let mut earlier = 0;
+    while let Some(index) =
+        app(|a| (a.app.ctrl.state.project.markers.iter()).rposition(|m| ours(&m.text))).await?
+    {
+        exec(MarkerCmd::Remove { index }).await?;
+        earlier += 1;
+    }
+    out["earlier_markers_removed"] = json!(earlier);
+    // 1. A change reaches the server.
+    exec(MarkerCmd::Add {
+        at: SourceTime(12.0),
+        text: marker("hier-1"),
+    })
+    .await?;
+    app(|a| a.flush_save()).await?;
+    let t = now_ms();
+    out["uploaded"] = json!(sync::flush_now(10_000.0).await);
+    out["upload_ms"] = json!(now_ms() - t);
+    let (status, text, versie) = sync::raw("GET", &key, None, &[]).await?;
+    out["on_server"] = json!(status == 200 && text.contains(&marker("hier-1")));
+    out["versie"] = json!(versie);
+    let (csrf, generatie) = sync::credentials().ok_or("no sync credentials")?;
+    let headers = |v: u64| {
+        vec![
+            ("X-CSRFToken", csrf.clone()),
+            ("X-Maatwerk-Generatie", generatie.clone()),
+            ("If-Match", format!("\"{v}\"")),
+        ]
+    };
+    // 2. Another device changes it; the next poll brings it in. (Toasts cleared: the app shows the same text
+    // once.)
+    app(|a| a.app.ctrl.toasts.clear()).await?;
+    let other = with_marker(&text, &marker("daar-1"))?;
+    let (status, _, _) = sync::raw("PUT", &key, Some(&other), &headers(versie.ok_or("no ETag")?)).await?;
+    let t = now_ms();
+    sync::poll_now().await;
+    let reloaded = wait(3000.0, || has_marker(&marker("daar-1"))).await;
+    out["poll"] = json!({
+        "other_put": status,
+        "reloaded": reloaded,
+        "ms": now_ms() - t,
+        "kept_own": has_marker(&marker("hier-1")),
+        "notice": toasts_with(NOTICE) > 0,
+        "toasts": try_app(|a| a.app.ctrl.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()),
+    });
+    // 3. Another device saves first; this page's change meets a 409 and takes the server's version.
+    let (_, text, versie) = sync::raw("GET", &key, None, &[]).await?;
+    let other = with_marker(&text, &marker("daar-2"))?;
+    let (status, _, _) = sync::raw("PUT", &key, Some(&other), &headers(versie.unwrap_or(0))).await?;
+    app(|a| a.app.ctrl.toasts.clear()).await?;
+    exec(MarkerCmd::Add {
+        at: SourceTime(14.0),
+        text: marker("hier-2"),
+    })
+    .await?;
+    app(|a| a.flush_save()).await?;
+    let t = now_ms();
+    sync::flush_now(10_000.0).await;
+    let reloaded = wait(3000.0, || has_marker(&marker("daar-2"))).await;
+    let (_, server, _) = sync::raw("GET", &key, None, &[]).await?;
+    out["conflict"] = json!({
+        "other_put": status,
+        "reloaded": reloaded,
+        "ms": now_ms() - t,
+        "own_change_gone": !has_marker(&marker("hier-2")),
+        "server_kept_other": server.contains(&marker("daar-2")) && !server.contains(&marker("hier-2")),
+        "notice": toasts_with(NOTICE) > 0,
+    });
+    // 4. Another device changes the song while it plays: loaded at once, in place (no pause, no jump, no
+    // dropout: the playhead's steps and the worker's underruns over the reload).
+    app(|a| a.app.ctrl.seek(SourceTime(40.0))).await?;
+    app(|a| a.app.ctrl.play_pause()).await?;
+    let playing = || reported_status().transport == Transport::Playing;
+    if !wait(3000.0, playing).await {
+        return Err("not playing for the sync step".into());
+    }
+    sleep(500).await;
+    let (_, text, versie) = sync::raw("GET", &key, None, &[]).await?;
+    let other = with_marker(&text, &marker("daar-3"))?;
+    let (status, _, _) = sync::raw("PUT", &key, Some(&other), &headers(versie.unwrap_or(0))).await?;
+    app(|a| a.app.ctrl.toasts.clear()).await?;
+    let poll = async {
+        let t = now_ms();
+        sync::poll_now().await;
+        let reloaded = wait(3000.0, || has_marker(&marker("daar-3"))).await;
+        (reloaded, now_ms() - t)
+    };
+    let (sampled, (reloaded, ms)) = futures_util::future::join(sample(4000.0), poll).await;
+    let sampled = sampled?;
+    out["while_playing"] = json!({
+        "other_put": status,
+        "reloaded": reloaded,
+        "ms": ms,
+        "still_playing": playing(),
+        "notice": toasts_with(NOTICE) > 0,
+        "steps_back": sampled["steps_back"],
+        "max_step_s": sampled["max_step_s"],
+        "rate": sampled["rate"],
+        "underruns_new": sampled["worker"]["underruns_new"],
+    });
+    app(|a| a.app.ctrl.play_pause()).await?;
+    Ok(out)
+}
+
+/// Web extras phase C (the song plays): "Probleem melden…" with a screenshot and "Idee voorstellen…" through the
+/// app's window state (as the user fills it in), sent to `serve.py`'s in-memory `api/melding`, read back with
+/// `GET api/_meldingen` (the screenshot a PNG, no notes); then the session summary (`api/statistiek`) with the
+/// counters of what the self-test did. Screenshots of the windows: `10-probleem`, `11-toon-alles`, `12-bedankt`,
+/// `13-idee`.
+async fn melding_step() -> Result<Value, String> {
+    use maatwerk::ui::melding::{Kind, Phase, open};
+    const NOTE: &str = "geheime-notitie-zelftest";
+    let mut out = json!({});
+    app(|a| a.app.ctrl.set_song_notes(NOTE)).await?;
+    app(|a| a.app.ctrl.play_pause()).await?;
+    let playing = || reported_status().transport == Transport::Playing;
+    wait(3000.0, playing).await;
+    let phase = || try_app(|a| a.app.melding.as_ref().map(|m| m.phase.clone())).flatten();
+    let send = |kind: Kind| async move {
+        let t = now_ms();
+        app(|a| {
+            if let Some(m) = a.app.melding.as_mut() {
+                m.send();
+            }
+        })
+        .await?;
+        let done = wait(30_000.0, || {
+            matches!(phase(), Some(Phase::Sent(_) | Phase::Failed(_)))
+        })
+        .await;
+        let p = phase();
+        Ok::<_, String>(json!({
+            "soort": kind.soort(),
+            "sent": done,
+            "phase": format!("{p:?}"),
+            "ms": now_ms() - t,
+        }))
+    };
+
+    // The problem: the screenshot first (the window opens once it is taken).
+    let t = now_ms();
+    let s0 = stats_len();
+    app(|a| open(&mut a.app, Kind::Probleem)).await?;
+    let asked_ms = now_ms() - t;
+    let opened = wait(5000.0, || matches!(phase(), Some(Phase::Editing))).await;
+    let (shot, capture_ms) = try_app(|a| {
+        let m = a.app.melding.as_ref();
+        (
+            m.and_then(|m| m.shot.as_ref().map(|s| s.resolution())),
+            m.map(|m| (m.capture_ms, m.capture_frames)),
+        )
+    })
+    .unwrap_or_default();
+    out["probleem_open"] = json!({
+        "opened": opened, "ms": now_ms() - t, "open_call_ms": asked_ms, "capture_ms_frames": capture_ms, "shot": shot,
+    });
+    sleep(1100).await;
+    out["probleem_open"]["worker"] = stats_since(s0);
+    let s0 = stats_len();
+    app(|a| {
+        if let Some(m) = a.app.melding.as_mut() {
+            m.what = "Zelftest: het geluid haperde even bij de loop.".into();
+            m.doing = "Loop op 70 %, toonhoogte −1.".into();
+            m.include_shot = true;
+        }
+    })
+    .await?;
+    sleep(400).await;
+    screenshot("10-probleem").await;
+    app(|a| {
+        if let Some(m) = a.app.melding.as_mut() {
+            m.show_all = true;
+        }
+    })
+    .await?;
+    sleep(400).await;
+    screenshot("11-toon-alles").await;
+    sleep(1100).await;
+    out["probleem_preview_worker"] = stats_since(s0);
+    let s0 = stats_len();
+    out["probleem"] = send(Kind::Probleem).await?;
+    sleep(1100).await;
+    out["probleem"]["worker"] = stats_since(s0);
+    sleep(300).await;
+    screenshot("12-bedankt").await;
+    app(|a| a.app.melding = None).await?;
+
+    // The idea.
+    app(|a| open(&mut a.app, Kind::Idee)).await?;
+    app(|a| {
+        if let Some(m) = a.app.melding.as_mut() {
+            m.title = "Zelftest-idee".into();
+            m.text = "Een knop die de loop vijf keer speelt en dan stopt.".into();
+        }
+    })
+    .await?;
+    sleep(400).await;
+    screenshot("13-idee").await;
+    out["idee"] = send(Kind::Idee).await?;
+    app(|a| a.app.melding = None).await?;
+    out["played_through"] = json!(playing());
+    app(|a| a.app.ctrl.play_pause()).await?;
+
+    // What the server got.
+    let (status, text, _) = super::sync::raw_url("GET", "api/_meldingen").await?;
+    let got: Value = serde_json::from_str(&text).unwrap_or_default();
+    let list = got.as_array().cloned().unwrap_or_default();
+    let by = |kind: &str| list.iter().rev().find(|m| m["soort"] == kind).cloned();
+    if let (Some(p), Some(i)) = (by("probleem"), by("idee")) {
+        let env = &p["omgeving"];
+        let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
+        out["server"] = json!({
+            "status": status,
+            "probleem_png_bytes": p["png"],
+            "probleem_keys": keys(env),
+            "probleem_nummer": env["nummer"],
+            "probleem_audio_minutes": env["audio"]["per_minuut"].as_array().map(Vec::len),
+            "probleem_log_lines": env["log"].as_array().map(Vec::len),
+            "probleem_tekst": p["tekst"],
+            "notes_absent": !p.to_string().contains(NOTE),
+            "idee_keys": keys(&i["omgeving"]),
+            "idee_titel": i["titel"],
+        });
+    } else {
+        out["server"] = json!({ "status": status, "error": "not both received", "got": got });
+    }
+    // The session summary, as the 5-minute timer sends it.
+    out["statistiek_status"] = json!(super::stats::send_now().await);
+    out["statistiek_ticks"] = json!(super::stats::ticks());
+    let (_, text, _) = super::sync::raw_url("GET", "api/_statistiek").await?;
+    let all: Value = serde_json::from_str(&text).unwrap_or_default();
+    out["statistiek"] = all
+        .get(super::stats::session_id())
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(out)
+}
+
+/// A second browser (`?synccheck=1`, an empty profile): what it opens from the server after its start.
+async fn sync_check() -> Result<Value, String> {
+    let t0 = now_ms();
+    // Since phase D the app opens on the start screen: "Verder" opens the song the first browser left.
+    let now = maatwerk::diag::unix_now();
+    if wait(30_000.0, || {
+        try_app(|a| a.app.ctrl.web_start(now).is_some()).unwrap_or(false)
+    })
+    .await
+    {
+        app(|a| a.app.ctrl.web_continue()).await?;
+    }
+    if !wait(120_000.0, || open_song().is_some()).await {
+        return Err("no song open after 120 s".into());
+    }
+    let markers = try_app(|a| {
+        (a.app.ctrl.state.project.markers.iter())
+            .filter(|m| m.text.starts_with("sync-"))
+            .map(|m| m.text.clone())
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    // Web extras phase E: the rondleiding was answered in the first browser (synced `oefenen.json`): not asked here.
+    sleep(500).await;
+    let tour_asked = try_app(|a| a.app.tour.asking).unwrap_or(false);
+    Ok(json!({
+        "mode": format!("{:?}", sync::mode()),
+        "open_song": open_song(),
+        "rondleiding_asked": tour_asked,
+        "markers": markers,
+        "ms": now_ms() - t0,
+    }))
+}
+
+/// Hands the offline step's first part to the test (`window.__mwOffline`): without a network nothing reaches
+/// `/report`.
+fn leave_for_test(part: &Value) {
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(&w, &"__mwOffline".into(), &part.to_string().into());
+    }
+}
+
+/// Web extras phase F (`web/run-chromium.py --offline`, after a first visit that played the first song): the page
+/// was opened without a network, from what `sw.js` and `localStorage` keep. The start screen says so; the first
+/// song opens and plays (underruns counted); a marker is added (kept in the browser); the second song, never
+/// opened, says it is not on this device while the first plays on. Then (the test puts the network back) the
+/// marker reaches the server.
+async fn offline_step(report: &mut Value) -> Result<(), String> {
+    const NOT_KEPT: &str = "nog niet op dit toestel bewaard";
+    let rt = rt();
+    let t0 = now_ms();
+    let mut out = json!({ "mode_at_start": format!("{:?}", sync::mode()) });
+    if !wait(30_000.0, || {
+        rt.loader.borrow().index.is_some() || rt.loader.borrow().index_error.is_some()
+    })
+    .await
+    {
+        return Err("no index after 30 s".into());
+    }
+    out["index_ms"] = json!(now_ms() - t0);
+    out["index_error"] = json!(rt.loader.borrow().index_error.clone());
+    let index = rt.loader.borrow().index.clone().ok_or("index unreadable")?;
+    let show = index.shows.first().ok_or("no show")?.clone();
+    let now = maatwerk::diag::unix_now();
+    if !wait(10_000.0, || {
+        try_app(|a| a.app.ctrl.web_start(now).is_some()).unwrap_or(false)
+    })
+    .await
+    {
+        return Err("no start screen after 10 s".into());
+    }
+    out["start_screen_offline_line"] = json!(try_app(|a| a.app.ctrl.web_offline()));
+    out["go"] = json!(
+        try_app(|a| a
+            .app
+            .ctrl
+            .web_start(now)
+            .and_then(|i| i.go.as_ref().map(|g| g.label.clone())))
+        .flatten()
+    );
+    let t = now_ms();
+    app(|a| a.app.ctrl.web_continue()).await?;
+    if !wait(60_000.0, || {
+        !rt.engine.borrow().ready.is_empty() && open_song().is_some()
+    })
+    .await
+    {
+        return Err("the first song did not open offline within 60 s".into());
+    }
+    let first = open_song().unwrap_or_default();
+    out["first_song"] = json!(first);
+    out["first_song_ms"] = json!(now_ms() - t);
+    sleep(300).await;
+    let asked = try_app(|a| a.app.tour.asking).unwrap_or(false);
+    out["tour_asked"] = json!(asked);
+    if asked {
+        app(|a| maatwerk::ui::tour::answer(&mut a.app, false)).await?;
+    }
+    audio::resume();
+    if !wait(5_000.0, || reported_status().load == LoadState::Ready).await {
+        return Err(format!("load state not Ready: {:?}", reported_status().load));
+    }
+    app(|a| a.app.ctrl.seek(SourceTime(30.0))).await?;
+    app(|a| a.app.ctrl.play_pause()).await?;
+    if !wait(3_000.0, || reported_status().transport == Transport::Playing).await {
+        return Err("not playing 3 s after Play".into());
+    }
+    out["play"] = sample(10_000.0).await?;
+    // A change, kept in this browser until the server is back.
+    exec(MarkerCmd::Add {
+        at: SourceTime(40.0),
+        text: "offline-1".into(),
+    })
+    .await?;
+    app(|a| a.flush_save()).await?;
+    let key = maatwerk::store::key::song(&show.id, &first);
+    out["marker_in_browser"] = json!(
+        local_storage()
+            .and_then(|s| s.get_item(&key).ok().flatten())
+            .is_some_and(|t| t.contains("offline-1"))
+    );
+    // A song this browser never opened: it says so, the first one plays on.
+    let other = (show.songs.iter())
+        .find(|s| s.key != first)
+        .map(|s| s.key.clone())
+        .ok_or("no second song")?;
+    let s0 = stats_len();
+    app(|a| a.app.ctrl.open_show_song(&other)).await?;
+    let said = wait(30_000.0, || toasts_with(NOT_KEPT) > 0).await;
+    let during = sample(2_000.0).await?;
+    out["uncached"] = json!({
+        "song": other,
+        "said": said,
+        "toast": try_app(|a| a.app.ctrl.toasts.iter().map(|t| t.text.clone()).find(|t| t.contains(NOT_KEPT))).flatten(),
+        "still_open": open_song(),
+        "still_playing": reported_status().transport == Transport::Playing,
+        "loading": try_app(|a| a.app.ctrl.loading()),
+        "worker": stats_since(s0),
+        "sample": during,
+    });
+    app(|a| a.app.ctrl.play_pause()).await?;
+    out["ms"] = json!(now_ms() - t0);
+    leave_for_test(&out);
+    // The test puts the network back: the sync catches up (the browser's `online` event, else its next try).
+    let t = now_ms();
+    let caught_up = wait(180_000.0, || {
+        sync::mode() == sync::Mode::On && sync::credentials().is_some() && !sync::waiting()
+    })
+    .await;
+    let ms = now_ms() - t;
+    // The app takes `Offline(false)` with its next frame.
+    let line_gone = wait(3_000.0, || {
+        try_app(|a| !a.app.ctrl.web_offline()).unwrap_or(false)
+    })
+    .await;
+    out["back_online"] = json!({
+        "caught_up": caught_up,
+        "ms": ms,
+        "mode": format!("{:?}", sync::mode()),
+        "offline_line_gone": line_gone,
+    });
+    if caught_up {
+        let (status, text, _) = sync::raw("GET", &key, None, &[]).await?;
+        out["back_online"]["marker_on_server"] = json!(status == 200 && text.contains("offline-1"));
+    }
+    report["offline"] = out;
     Ok(())
 }

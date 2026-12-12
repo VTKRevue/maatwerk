@@ -32,6 +32,8 @@ pub enum Action {
     PlayPause,
     /// `transport.restart`
     Restart,
+    /// `nav.song_start`
+    SongStart,
     /// `nav.bar_prev`
     BarPrev,
     /// `nav.bar_next`
@@ -136,13 +138,14 @@ pub enum ActionScope {
 #[error("Onbekende actie: {0}")]
 pub struct UnknownAction(pub String);
 
-const SIMPLE: [(Action, &str, &str); 43] = [
+const SIMPLE: [(Action, &str, &str); 44] = [
     (Action::PlayPause, "transport.play_pause", "Afspelen / pauze"),
     (
         Action::Restart,
         "transport.restart",
         "Terug naar begin loop (of startpunt) en spelen",
     ),
+    (Action::SongStart, "nav.song_start", "Naar het begin"),
     (Action::BarPrev, "nav.bar_prev", "Maat terug"),
     (Action::BarNext, "nav.bar_next", "Maat vooruit"),
     (Action::BeatPrev, "nav.beat_prev", "Tel terug"),
@@ -301,6 +304,7 @@ impl Action {
         match self {
             Action::PlayPause => vec![k(Space)],
             Action::Restart => vec![k(Enter)],
+            Action::SongStart => vec![k(Home)],
             Action::BarPrev => vec![k(ArrowLeft)],
             Action::BarNext => vec![k(ArrowRight)],
             Action::BeatPrev => vec![k(ArrowLeft).shift()],
@@ -868,6 +872,7 @@ impl ProjectState {
         Ok(match action {
             Action::PlayPause => ActionOutcome::one(TransportCmd::PlayPause { at: playhead }),
             Action::Restart => ActionOutcome::one(TransportCmd::Restart),
+            Action::SongStart => ActionOutcome::one(TransportCmd::Seek { to: SourceTime::ZERO }),
             Action::BarPrev => seek(Nav::BarPrev)?,
             Action::BarNext => seek(Nav::BarNext)?,
             Action::BeatPrev => seek(Nav::BeatPrev)?,
@@ -1003,6 +1008,7 @@ mod tests {
             "edit.undo",
             "edit.redo",
             "help.shortcuts",
+            "nav.song_start",
         ];
         let all = Action::all();
         assert_eq!(all.len(), expected.len() + 18);

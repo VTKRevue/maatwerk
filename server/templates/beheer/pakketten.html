@@ -4,7 +4,7 @@
 {% block head %}<script src="{% static 'js/upload.js' %}" defer></script>{% endblock %}
 {% block content %}
 <h1>Pakketten</h1>
-<form class="card" id="upload" method="post" enctype="multipart/form-data"
+<form class="card" id="upload"
       data-start="{% url 'beheer_upload_start' %}" data-chunk="{% url 'beheer_upload_chunk' 0 %}"
       data-done="{% url 'beheer_upload_done' 0 %}" data-busy="{{ busy|yesno:'1,0' }}">
   {% csrf_token %}
@@ -12,23 +12,42 @@
   show vervangt het vorige; wat elk bandlid zelf aanpaste, blijft.</p>
   <input type="file" name="pakket" accept=".maatwerkpakket,.zip" required>
   <button class="primary">Uploaden</button>
+  <noscript><p class="status-mislukt">Uploaden vraagt JavaScript.</p></noscript>
   <progress id="upload-bar" max="1" value="0" hidden style="width:100%;margin-top:.8rem"></progress>
   <p id="upload-text" class="muted" style="margin-bottom:0"></p>
+  <p class="muted" style="margin-bottom:0">Vrij op de server: {{ free|filesizeformat }}.</p>
 </form>
+
+{% if shows %}
+<h2>Shows</h2>
+<table>
+  <tr><th>Show</th><th>Online</th><th title="Voor het aftellen op het startscherm">Première</th></tr>
+  {% for show in shows %}
+  <tr>
+    <td>{{ show.title }}</td>
+    <td class="muted">{% if show.current %}{{ show.current.finished_at|date:"j M Y H:i" }}{% else %}–{% endif %}</td>
+    <td><form class="inline" method="post" action="{% url 'beheer_set_premiere' show.pk %}">{% csrf_token %}
+      <input type="date" name="premiere" value="{{ show.premiere|date:'Y-m-d' }}" aria-label="Première van {{ show.title }}">
+      <button class="small">Bewaar</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
 
 <h2>Geüpload</h2>
 <table>
   <tr><th>Pakket</th><th>Show</th><th>Status</th><th>Geüpload</th><th></th></tr>
   {% for p in packages %}
   <tr>
-    <td>{{ p.name }}<br><span class="muted">{{ p.size|filesizeformat }}{% if p.served_bytes %} → {{ p.served_bytes|filesizeformat }} in de browser{% endif %}</span></td>
+    <td>{{ p.name }}{% if p.no_audio %} <span class="chip">zonder audio</span>{% endif %}<br><span class="muted">{{ p.size|filesizeformat }}{% if p.served_bytes %} → {{ p.served_bytes|filesizeformat }} in de browser{% endif %}</span></td>
     <td>{% if p.show %}{{ p.show.title }} <span class="muted">· {{ p.songs.count }} nummers</span>{% else %}–{% endif %}
-        {% if p.pk in current %}<br><span class="chip">online</span>{% endif %}</td>
+        {% if p.pk in current %}<br><span class="chip">online</span>{% endif %}
+        {% if p.change_lines is not None %}<ul class="changes">{% for line in p.change_lines %}<li>{{ line }}</li>{% empty %}<li>Niets veranderd aan de nummers</li>{% endfor %}</ul>{% endif %}</td>
     <td class="status-{{ p.status }}">{{ p.get_status_display }}{% if p.status == 'uploaden' %}<br><span class="muted">{{ p.received|filesizeformat }} van {{ p.size|filesizeformat }}; kies het bestand opnieuw om verder te gaan</span>{% endif %}{% if p.progress %}<br><span class="muted">{{ p.progress }}</span>{% endif %}
         {% if p.error %}<br><span class="muted">{{ p.error }}</span>{% endif %}</td>
     <td>{{ p.uploaded_at|date:"j M Y H:i" }}<br><span class="muted">{{ p.uploaded_by.full_name }}</span></td>
     <td>
-      {% if p.status == 'klaar' or p.status == 'oud' %}<a class="btn small" href="{% url 'download_package' p.pk %}">Downloaden</a>{% endif %}
+      {% if p.status == 'klaar' or p.status == 'oud' %}{% if not p.no_audio %}<a class="btn small" href="{% url 'download_package' p.pk %}" title="Voor de desktop-app">Downloaden</a>{% endif %}{% endif %}
       {% if p.pk not in current and p.status != 'bezig' %}
       <form class="inline" method="post" action="{% url 'beheer_delete_package' p.pk %}">{% csrf_token %}<button class="small">Verwijderen</button></form>
       {% endif %}

@@ -2156,7 +2156,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "maatwerk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "approx",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "mw-audio"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "approx",
  "assert_no_alloc",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "mw-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "approx",
  "proptest",
@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "mw-stretch"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "approx",
  "cc",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "mw-web"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "console_error_panic_hook",
  "eframe",
@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "mw-web-engine"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "mw-audio",
  "mw-core",

@@ -110,6 +110,9 @@ pub enum Scene {
     EmptyScoreConfirm,
     /// The EQ panel with its "EQ-preset bewaren" dialog (0.4.1 R4).
     EqSave,
+    /// The tour (web extras phase E) on the main window playing, with notes and markers: 0 = the question
+    /// "Korte rondleiding?", n = step n (`rondleiding`, `rondleiding-3`).
+    Tour(u8),
 }
 
 impl Scene {
@@ -159,6 +162,10 @@ impl Scene {
             "naam-artiest" => Scene::NameDialog,
             "lege-partituur" => Scene::EmptyScoreConfirm,
             "eq-bewaren" => Scene::EqSave,
+            "rondleiding" => Scene::Tour(0),
+            s if s.starts_with("rondleiding-") => {
+                Scene::Tour(s["rondleiding-".len()..].parse().unwrap_or(1).max(1))
+            }
             _ => Scene::Plain,
         }
     }

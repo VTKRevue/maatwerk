@@ -68,9 +68,12 @@ struct Job {
     meta: PcmMeta,
     store: PlanarStoreBuilder,
     env: ShiftedEnvelope,
-    /// `(L + R) / 2` of the shifted track (as the store has it), for the analysis worker of the spectrum above the
-    /// piano (W3b; it resamples it to 11 kHz there).
+    /// The last pass-0 chunk's part of `(L + R) / 2` of the shifted track (as the store has it), for the analysis
+    /// worker of the spectrum above the piano (W3b; it resamples it to 11 kHz there), and where it goes in that
+    /// track ([`Worker::mono_chunk`]). Per chunk: JS gathers the track outside this module's memory, which never
+    /// shrinks (review of the web client: a full-rate copy per track here set the worker's memory peak).
     mono: Vec<f32>,
+    mono_at: usize,
     scanned: usize,
     pushed: usize,
 }
@@ -132,8 +135,6 @@ pub struct Finished {
     pub id: String,
     pub frames: usize,
     pub envelope: Vec<f32>,
-    /// `(L + R) / 2` at the PCM rate, shifted and cut/padded like the store.
-    pub mono: Vec<f32>,
 }
 
 /// Everything the worker module keeps.
@@ -154,7 +155,7 @@ impl Worker {
             engine: StepEngine::new(&StepConfig {
                 sample_rate: rate,
                 lead_ms,
-                device_name: "Browser (AudioWorklet)".into(),
+                device_name: "Browser".into(),
                 ..StepConfig::default()
             }),
             song: None,
@@ -181,7 +182,8 @@ impl Worker {
         self.job = Some(Job {
             store: PlanarStoreBuilder::shifted(meta.len, meta.rate, meta.shift),
             env: ShiftedEnvelope::new(meta.rate, meta.shift, meta.len),
-            mono: vec![0.0; meta.len],
+            mono: Vec::new(),
+            mono_at: 0,
             meta,
             scanned: 0,
             pushed: 0,
@@ -197,27 +199,38 @@ impl Worker {
             job.env.push(job.scanned, l, r);
             // Source frame s plays at s − shift (kept within 0..len), as in the store and the envelope.
             let n = l.len().min(r.len());
-            let (from, shift, len) = (job.scanned as i64, job.meta.shift, job.mono.len() as i64);
+            let (from, shift, len) = (job.scanned as i64, job.meta.shift, job.meta.len as i64);
             let lo = (shift - from).clamp(0, n as i64) as usize;
             let hi = (shift + len - from).clamp(lo as i64, n as i64) as usize;
+            job.mono.clear();
+            job.mono_at = 0;
             if hi > lo {
-                let at = (from + lo as i64 - shift) as usize;
-                let out = &mut job.mono[at..at + (hi - lo)];
-                for (o, (a, b)) in out.iter_mut().zip(l[lo..hi].iter().zip(&r[lo..hi])) {
+                job.mono_at = (from + lo as i64 - shift) as usize;
+                job.mono.extend(l[lo..hi].iter().zip(&r[lo..hi]).map(|(a, b)| {
                     let s = 0.5 * (a + b);
-                    *o = if s.is_finite() { s } else { 0.0 };
-                }
+                    if s.is_finite() { s } else { 0.0 }
+                }));
             }
             job.scanned += n;
         } else {
+            job.mono.clear();
             job.store.push(l, r);
             job.pushed += l.len().min(r.len());
         }
         Ok(())
     }
 
-    /// Ends the conversion: keeps the store, returns `(song, id, frames, envelope, mono)`; the envelope and the mono
-    /// sum are of the track as shifted and cut/padded by the `pcm` message's `shift` and `len`.
+    /// The last pass-0 chunk's mono sum and the frame of the shifted track (`0..len`) it starts at; empty when that
+    /// chunk fell outside the shifted track (or after a pass-1 chunk). The frames of `len` no chunk covers are
+    /// silence.
+    pub fn mono_chunk(&self) -> (usize, &[f32]) {
+        self.job
+            .as_ref()
+            .map_or((0, &[][..]), |j| (j.mono_at, &j.mono[..]))
+    }
+
+    /// Ends the conversion: keeps the store, returns `(song, id, frames, envelope)`; the envelope is of the track as
+    /// shifted and cut/padded by the `pcm` message's `shift` and `len`.
     pub fn pcm_finish(&mut self) -> Result<Finished, String> {
         let job = self.job.take().ok_or("geen spoor in conversie")?;
         let frames = job.pushed;
@@ -240,13 +253,11 @@ impl Worker {
             id: job.meta.id,
             frames,
             envelope: env,
-            mono: job.mono,
         })
     }
 
-    /// `{t:"tracks"}`: sends `SetTracks` with the stores (no copy: they were shifted while converting).
-    pub fn tracks(&mut self, msg: TracksMsg) -> Result<Loaded, String> {
-        let t0 = Instant::now();
+    /// The held stores of the tracks of `msg` (its song's, with the shifts their PCM came with).
+    fn stored(&self, msg: &TracksMsg) -> Result<Vec<StoredTrack>, String> {
         if self.song.as_deref() != Some(msg.song.as_str()) {
             return Err(format!("sporen van '{}' zijn niet geladen", msg.song));
         }
@@ -268,9 +279,32 @@ impl Worker {
                 store: h.store.clone(),
             });
         }
+        Ok(out)
+    }
+
+    /// `{t:"tracks"}`: sends `SetTracks` with the stores (no copy: they were shifted while converting).
+    pub fn tracks(&mut self, msg: TracksMsg) -> Result<Loaded, String> {
+        let t0 = Instant::now();
+        let out = self.stored(&msg)?;
         let n = out.len();
         self.playing = out.iter().map(|t| t.store.clone()).collect();
         self.engine.set_tracks_stored(out);
+        Ok(Loaded {
+            song: msg.song,
+            ms: t0.elapsed().as_secs_f64() * 1000.0,
+            tracks: n,
+        })
+    }
+
+    /// `{t:"addTracks", song, tracks}` (web extras phase B): adds converted tracks of the song the engine plays to
+    /// it without stopping (`StepEngine::add_tracks_stored`; the song's original, fetched when it is shown).
+    pub fn add_tracks(&mut self, msg: TracksMsg) -> Result<Loaded, String> {
+        let t0 = Instant::now();
+        let out = self.stored(&msg)?;
+        let n = out.len();
+        let stores: Vec<_> = out.iter().map(|t| t.store.clone()).collect();
+        self.engine.add_tracks_stored(out)?;
+        self.playing.extend(stores);
         Ok(Loaded {
             song: msg.song,
             ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -500,6 +534,37 @@ mod tests {
         assert_eq!(w.held_bytes(), 4 * 30_000);
     }
 
+    /// The original fetched after its song opened (web extras phase B): converted like any track, then added to
+    /// the playing song without stopping it.
+    #[test]
+    fn a_track_converted_later_joins_the_playing_song() {
+        let mut w = Worker::new(48_000, 250.0);
+        let (l, r) = planar(48_000, 440.0);
+        send_pcm_shifted(&mut w, "rosanna", "vocals", &l, &r, 7, 48_000);
+        let msg = |json: &str| -> TracksMsg { serde_json::from_str(json).unwrap() };
+        w.tracks(msg(
+            r#"{"song":"rosanna","tracks":[{"id":"vocals","role":"vocals","shift":7}]}"#,
+        ))
+        .unwrap();
+        w.command(r#""Play""#).unwrap();
+        let mut ring = Ring { q: 0 };
+        w.render(&mut ring, Duration::from_millis(50));
+        let add = r#"{"song":"rosanna","tracks":[{"id":"orig","role":"original","shift":0}]}"#;
+        // Not converted yet: refused.
+        assert!(w.add_tracks(msg(add)).is_err());
+        send_pcm_shifted(&mut w, "rosanna", "orig", &l[..47_000], &r[..47_000], 0, 48_000);
+        assert_eq!(w.add_tracks(msg(add)).unwrap().tracks, 1);
+        let (st, playing, _) = w.status();
+        let st: EngineStatus = serde_json::from_str(&st).unwrap();
+        assert!(playing);
+        assert_eq!(st.track_count, 2);
+        assert_eq!(w.playing.len(), 2);
+        assert_eq!(w.held_bytes(), 2 * 4 * 48_000);
+        // Twice, or for another song: refused.
+        assert!(w.add_tracks(msg(add)).is_err());
+        assert!(w.add_tracks(msg(&add.replace("rosanna", "piano-man"))).is_err());
+    }
+
     /// After a pause the meters fall and then go dark: the worker sends its status at the playing rate only
     /// while they fall (laptop test W3a), not forever.
     #[test]
@@ -571,12 +636,17 @@ mod tests {
                 shift,
                 len,
             });
+            // As engine-worker.js gathers it: each pass-0 chunk's part at its place, silence elsewhere.
+            let mut mono = vec![0.0f32; len];
             for pass in 0..2 {
                 for (a, b) in l.chunks(3_000).zip(r.chunks(3_000)) {
                     w.pcm_chunk(a, b, pass).unwrap();
+                    let (at, part) = w.mono_chunk();
+                    assert!(pass == 0 || part.is_empty());
+                    mono[at..at + part.len()].copy_from_slice(part);
                 }
             }
-            let mono = w.pcm_finish().unwrap().mono;
+            w.pcm_finish().unwrap();
             let sum: Vec<f32> = l
                 .iter()
                 .zip(&r)

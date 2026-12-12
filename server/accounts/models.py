@@ -1,5 +1,8 @@
 """Who uses Maatwerk: a user per Google account, made at the first login (accounts.access decides who may in),
-the extra access list of Beheer → Toegang, and revue-login's tables."""
+the werkgroepen and the extra access list of Beheer → Toegang, and revue-login's tables."""
+
+import secrets
+from datetime import date
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
@@ -14,6 +17,11 @@ def names_from_email(email: str) -> tuple[str, str]:
     if not parts:
         return "", ""
     return parts[0].capitalize(), " ".join(p.capitalize() for p in parts[1:])
+
+
+def new_generation() -> str:
+    """An opaque id for a user's own data set (eigen): new when they wipe it."""
+    return secrets.token_hex(8)
 
 
 class UserManager(BaseUserManager):
@@ -59,7 +67,11 @@ class User(AbstractBaseUser, PermissionsMixin):
     date_joined = models.DateTimeField("eerste keer", default=timezone.now)
     # How the last login got in, and when that was checked (accounts.access).
     access_via = models.CharField("toegang via", max_length=12, choices=Via.choices, blank=True)
+    #: With access_via SHIFTEN: the slug of the werkgroep (Werkgroep) that let them in.
+    access_werkgroep = models.CharField("via werkgroep", max_length=50, blank=True)
     access_checked_at = models.DateTimeField("toegang nagekeken", null=True, blank=True)
+    #: Which set of own data (eigen.Item) the browser holds: a new value when the user wipes it (api/ik).
+    data_generation = models.CharField(max_length=32, default=new_generation, editable=False)
 
     objects = UserManager()
 
@@ -86,11 +98,40 @@ class User(AbstractBaseUser, PermissionsMixin):
         return self.first_name or self.email
 
 
+def is_expired(until: date | None, today: date | None = None) -> bool:
+    """Whether an end date ("tot en met": that day still counts) has passed."""
+    return until is not None and until < (today or timezone.localdate())
+
+
+class Werkgroep(models.Model):
+    """A werkgroep in Shiften whose members may use Maatwerk (Beheer → Toegang). The table starts from
+    settings.SHIFTEN_WERKGROEPEN once (migration 0003); from then on Beheer decides."""
+
+    slug = models.SlugField("slug in Shiften", max_length=50, unique=True)
+    name = models.CharField("naam", max_length=80)
+    until = models.DateField("tot en met", null=True, blank=True)
+    added_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    added_at = models.DateTimeField("toegevoegd op", auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "werkgroep"
+        verbose_name_plural = "werkgroepen"
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def expired(self) -> bool:
+        return is_expired(self.until)
+
+
 class Access(models.Model):
-    """An address that may use Maatwerk without being in the werkgroep in Shiften (Beheer → Toegang)."""
+    """An address that may use Maatwerk without being in a werkgroep in Shiften (Beheer → Toegang)."""
 
     email = models.EmailField("e-mailadres", unique=True)
     note = models.CharField("waarom", max_length=120, blank=True)
+    until = models.DateField("tot en met", null=True, blank=True)
     added_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     added_at = models.DateTimeField("toegevoegd op", auto_now_add=True)
 
@@ -101,6 +142,10 @@ class Access(models.Model):
 
     def __str__(self):
         return self.email
+
+    @property
+    def expired(self) -> bool:
+        return is_expired(self.until)
 
     def save(self, *args, **kwargs):
         self.email = self.email.strip().lower()

@@ -240,7 +240,9 @@ fn rebinding_refuses_conflicts_and_resets() {
     );
     t.press("Loop aan / uit: standaard");
     assert_eq!(t.app().keymap, Keymap::defaults());
-    // The second chord of an action; then all back.
+    // The second chord of an action (found with the search: the list is long in edit mode); then all back.
+    t.app_mut().key_edit.search = "loop een maat".into();
+    t.frames(2);
     t.press("Loop een maat terug: PageUp");
     t.key(egui::Key::Comma, Modifiers::NONE);
     assert_eq!(
@@ -426,6 +428,7 @@ fn folded_rows_show_own_keys_and_the_digits_once() {
             .set(Action::SoloSlot(3), vec![KeyChord::plain(Key::F3)]);
     });
     t.key(egui::Key::Questionmark, Modifiers::SHIFT);
+    t.press("Mixer en klik");
     t.h.get_by_label("eigen (keymap.toml)");
     t.h.get_by_label("Ctrl + 1 … 9");
     t.h.get_by_label("/  of  0 … 9 (typen)");

@@ -4,8 +4,8 @@
 
 use egui::{Event, Modifiers, MouseWheelUnit, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use mw_core::command::GridCmd;
-use mw_core::mixer::ChannelMode;
+use mw_core::command::{GridCmd, MixerCmd};
+use mw_core::mixer::{ChannelMode, ClickSubdivision};
 use mw_core::time::{Snap, SourceTime};
 
 use super::test_support::{T, demo, setup, setup_with, temp_dir};
@@ -462,14 +462,88 @@ fn shortcut_overlay_lists_actions() {
     let mut t = setup();
     t.key(egui::Key::Questionmark, Modifiers::SHIFT);
     assert!(t.app().ctrl.state.view.shortcuts_open);
+    // "Meest gebruikt" is open; the other groups are folded (user, 11 dec.: "overweldigend").
     t.h.get_by_label("Afspelen / pauze");
-    t.h.get_by_label("Solo spoor 1–9 (mixervolgorde)");
-    t.h.get_by_label("EQ-paneel");
     t.h.get_by_label("/  of  0 … 9 (typen)");
+    // Its row, and the top bar's button of the same name.
+    assert_eq!(t.h.query_all_by_label("Naar het begin").count(), 2);
+    assert!(t.h.query_by_label("Solo spoor 1–9 (mixervolgorde)").is_none());
+    // A group opens with a click.
+    t.press("Loops");
     t.h.get_by_label("[  /  PageUp");
     t.h.get_by_label("Shift + ]  /  Shift + PageDown");
+    // The search finds rows in folded groups, by label or by keys.
+    t.app_mut().key_edit.search = "solo".into();
+    t.frames(2);
+    t.h.get_by_label("Solo spoor 1–9 (mixervolgorde)");
+    assert!(t.h.query_by_label("Afspelen / pauze").is_none());
+    t.app_mut().key_edit.search = "eq".into();
+    t.frames(2);
+    t.h.get_by_label("EQ-paneel");
+    // An action without a key says so.
+    t.app_mut().key_edit.search = "terug naar 0".into();
+    t.frames(2);
+    t.h.get_by_label(super::overlay::NO_KEY);
+    t.app_mut().key_edit.search.clear();
+    t.frames(2);
+    // Once the search is empty the groups fold back (review, 11 dec.).
+    assert!(t.h.query_by_label("Solo spoor 1–9 (mixervolgorde)").is_none());
+    t.h.get_by_label("Afspelen / pauze");
     t.key(egui::Key::Escape, Modifiers::NONE);
     assert!(!t.app().ctrl.state.view.shortcuts_open);
+}
+
+/// Review (11 dec.): typing in the overlay goes to its search field, not to the song's shortcuts.
+#[test]
+fn typing_in_the_shortcut_overlay_searches() {
+    let mut t = demo(1600.0, 1000.0);
+    t.key(egui::Key::Questionmark, Modifiers::SHIFT);
+    assert!(t.app().ctrl.state.view.shortcuts_open);
+    let loop_before = t.app().ctrl.state.project.loops.clone();
+    for (key, ch) in [
+        (egui::Key::L, "l"),
+        (egui::Key::O, "o"),
+        (egui::Key::O, "o"),
+        (egui::Key::P, "p"),
+    ] {
+        t.h.event(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        t.h.event(Event::Text(ch.into()));
+        t.h.event(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        t.frames(1);
+    }
+    t.frames(1);
+    assert_eq!(t.app().key_edit.search, "loop");
+    assert_eq!(t.app().ctrl.state.project.loops, loop_before);
+    assert!(!t.app().ctrl.state.view.piano_open);
+    // Esc still closes it, and it opens again empty.
+    t.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(!t.app().ctrl.state.view.shortcuts_open);
+    t.key(egui::Key::Questionmark, Modifiers::SHIFT);
+    assert!(t.app().key_edit.search.is_empty());
+}
+
+/// Every action is in exactly one group of the overlay.
+#[test]
+fn every_shortcut_is_in_one_group() {
+    let keymap = mw_core::action::Keymap::defaults();
+    let rows = super::overlay::rows_for(&keymap, false);
+    let sections = super::overlay::sections_for(&keymap, false);
+    let grouped: usize = sections.iter().map(|s| s.rows.len()).sum();
+    assert_eq!(grouped, rows.len());
+    assert_eq!(sections[0].title, super::overlay::COMMON_TITLE);
+    assert_eq!(sections[0].rows.len(), super::overlay::COMMON.len());
 }
 
 #[test]
@@ -1062,17 +1136,19 @@ fn the_shortcut_overlay_fits_narrow_windows_and_scrolls_with_the_keys() {
         let later = t.h.get_by_label("Marker op de afspeelpositie").rect();
         (first, first.left() == later.left())
     };
+    // Edit mode opens every group (the whole list, as before the groups).
     let mut wide = demo(1600.0, 1000.0);
     wide.key(egui::Key::Questionmark, Modifiers::SHIFT);
+    wide.press("Aanpassen…");
     assert!(!column(&wide).1, "two columns");
     for (w, h) in [(960.0, 1080.0), (1280.0, 720.0)] {
         let mut t = demo(w, h);
         t.key(egui::Key::Questionmark, Modifiers::SHIFT);
+        t.press("Aanpassen…");
         let window = t.h.get_by_label("Sneltoetsen").rect();
         assert!(window.height() <= h - 140.0, "{window:?} at {w}×{h}");
         let (first, one) = column(&t);
         assert_eq!(one, w < super::overlay::ONE_COLUMN_W, "at {w}×{h}");
-        t.h.get_by_label(super::overlay::NO_KEY);
         let (speed, at) = (t.app().ctrl.state.project.playback.speed, t.app().ctrl.playhead());
         t.key(egui::Key::ArrowDown, Modifiers::NONE);
         t.key(egui::Key::PageDown, Modifiers::NONE);
@@ -1259,6 +1335,7 @@ fn the_menu_reaches_everything_the_side_column_had() {
             "Klavier (P)",
             "Mini-venster (Ctrl + M)",
             "Sneltoetsen (?)",
+            super::tour::MENU_LINK,
             "Instellingen…",
             super::menu::REPORT_PROBLEM,
         ];
@@ -1745,4 +1822,102 @@ fn the_top_bar_lines_up() {
             "{maat:?} {number:?} at {w}"
         );
     }
+}
+
+/// User (11 dec.): a button to the start of the song ("|<<"), and Home; "|<" stays a bar back.
+#[test]
+fn the_start_button_and_home_go_to_the_start() {
+    let mut t = demo(1920.0, 1000.0);
+    t.seek(SourceTime(60.0));
+    t.press(super::topbar::START);
+    t.frames(2);
+    assert!(t.app().ctrl.playhead().0 < 0.01, "{:?}", t.app().ctrl.playhead());
+    t.seek(SourceTime(30.0));
+    t.key(egui::Key::Home, egui::Modifiers::NONE);
+    t.frames(2);
+    assert!(t.app().ctrl.playhead().0 < 0.01, "{:?}", t.app().ctrl.playhead());
+    // A narrower window than the laptops' 1280 pt has no room for it (Home still works there).
+    let t = demo(1100.0, 1000.0);
+    assert!(t.h.query_by_label(super::topbar::START).is_none());
+}
+
+/// User (11 dec.): the latency, measured by tapping along with the click (settings, "Kalibreren").
+#[test]
+fn calibrating_the_latency_taps_along_and_restores_the_song() {
+    let mut t = demo(1600.0, 1000.0);
+    t.app_mut().settings_open = true;
+    assert!(!t.app().ctrl.state.project.playback.click.on && !t.app().ctrl.playing());
+    t.app_mut().ctrl.set_output_latency_ms(20.0);
+    t.app_mut().ctrl.seek(SourceTime(30.0));
+    t.app_mut().ctrl.mixer(MixerCmd::SetClickSubdivision {
+        subdivision: ClickSubdivision::Triplets,
+    });
+    assert!(t.app_mut().ctrl.start_calibration());
+    t.frames(2);
+    let ctrl = &t.app().ctrl;
+    assert!(ctrl.state.project.playback.click.on && ctrl.playing());
+    assert_eq!(
+        ctrl.state.project.playback.click.subdivision,
+        ClickSubdivision::None,
+        "only the beats"
+    );
+    // The engine runs without the extra latency (measured against what the system reports); the setting keeps it.
+    assert_eq!(ctrl.status().device.as_ref().unwrap().latency_ms, 0.0);
+    assert_eq!(ctrl.settings.output_latency_ms, 20.0);
+    // T is a tap now (counted or not, it never reaches the keymap).
+    t.key(egui::Key::T, egui::Modifiers::NONE);
+    // Twelve taps that heard the clicks 80 ms after the playhead showed them: the extra is -80 (not 20 - 80).
+    t.app_mut().ctrl.calibration.as_mut().unwrap().errors = vec![-80.0; super::calibrate::TAPS];
+    assert_eq!(t.app_mut().ctrl.finish_calibration(true), Some(-80.0));
+    t.frames(2);
+    let ctrl = &t.app().ctrl;
+    assert_eq!(ctrl.settings.output_latency_ms, -80.0);
+    assert_eq!(ctrl.status().device.as_ref().unwrap().latency_ms, -80.0);
+    assert!(!ctrl.state.project.playback.click.on && !ctrl.playing());
+    assert_eq!(
+        ctrl.state.project.playback.click.subdivision,
+        ClickSubdivision::Triplets
+    );
+    assert!(
+        (ctrl.playhead().0 - 30.0).abs() < 0.01,
+        "back where it was: {:?}",
+        ctrl.playhead()
+    );
+    assert!(ctrl.calibration.is_none());
+    // Esc stops without changing anything, and leaves the settings open; the next Esc closes them.
+    assert!(t.app_mut().ctrl.start_calibration());
+    t.frames(1);
+    t.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(t.app().ctrl.calibration.is_none());
+    assert!(t.app().settings_open);
+    assert_eq!(t.app().ctrl.settings.output_latency_ms, -80.0);
+    assert_eq!(t.app().ctrl.status().device.as_ref().unwrap().latency_ms, -80.0);
+    t.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!t.app().settings_open);
+}
+
+/// Review (11 dec.): closing Instellingen, opening another song or a result beyond the range end the calibration
+/// cleanly.
+#[test]
+fn a_calibration_ends_with_its_window_or_its_song() {
+    let mut t = demo(1600.0, 1000.0);
+    // Closing the window (here by its flag, as its button and × do) stops it: the click goes off again.
+    t.app_mut().settings_open = true;
+    assert!(t.app_mut().ctrl.start_calibration());
+    t.frames(1);
+    t.app_mut().settings_open = false;
+    t.frames(1);
+    assert!(t.app().ctrl.calibration.is_none());
+    assert!(!t.app().ctrl.state.project.playback.click.on);
+    // Another song: the old one's click goes back before it is saved, the new song's click stays as it was.
+    t.app_mut().settings_open = true;
+    assert!(t.app_mut().ctrl.start_calibration());
+    t.frames(1);
+    t.app_mut().open_demo();
+    t.frames(1);
+    assert!(t.app().ctrl.calibration.is_none());
+    assert!(!t.app().ctrl.state.project.playback.click.on);
+    // Far beyond the range: clamped, and said so.
+    assert_eq!(super::calibrate::new_extra(900.4), (500.0, true));
+    assert_eq!(super::calibrate::new_extra(-35.4), (-35.0, false));
 }

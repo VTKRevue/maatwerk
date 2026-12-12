@@ -525,3 +525,45 @@ fn report_has_every_section() {
     assert!(report_file_name(1_800_000_000).starts_with("maatwerk-diagnose-20"));
     assert!(report_file_name(1_800_000_000).ends_with(".txt"));
 }
+
+#[test]
+fn recent_layer_keeps_info_and_up_in_a_bounded_ring() {
+    use tracing_subscriber::prelude::*;
+    let sub = tracing_subscriber::registry()
+        .with(RecentLayer { echo: None }.with_filter(tracing_subscriber::filter::LevelFilter::INFO));
+    tracing::subscriber::with_default(sub, || {
+        tracing::debug!("recent-test debug");
+        tracing::info!(nummer = "rosanna", "recent-test info");
+        tracing::warn!("recent-test waarschuwing");
+    });
+    recent("WARN", "js", "recent-test van de pagina");
+    let lines = global().recent_lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("recent-test debug")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" INFO ") && l.contains("recent-test info nummer=rosanna")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" WARN ") && l.contains("recent-test waarschuwing"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with("WARN js: recent-test van de pagina"))
+    );
+    // Bounded: the oldest fall out.
+    let d = Diag::new();
+    for k in 0..RECENT_LINES + 5 {
+        d.push_recent(format!("regel {k}"));
+    }
+    let kept = d.recent_lines();
+    assert_eq!(kept.len(), RECENT_LINES);
+    assert_eq!(kept[0], "regel 5");
+}

@@ -1122,6 +1122,15 @@ pub fn ruler_menu(app: &mut MaatwerkApp, ui: &mut Ui, target: MenuTarget) {
     let j = RecBar(target.bar.0.min(g.bar_count() as u32 - 1));
     let label = g.bar_map().label(j, Some(&app.ctrl.state.project.score_map));
     ui.label(RichText::new(format!("Maat {label}")).color(theme::TEXT3));
+    // The browser version does not edit the grid: a link to this bar (web extras phase D).
+    if app.ctrl.is_web() {
+        if ui.button(super::link_dialog::MENU_ROW).clicked() {
+            super::link_dialog::open(app, super::link_dialog::At::Bar(g.bar_start(j)));
+            app.grid_edit.menu = None;
+            ui.close();
+        }
+        return;
+    }
     let mut cmd: Option<GridCmd> = None;
     ui.horizontal(|ui| {
         let l = ui.label("Dit is maat");

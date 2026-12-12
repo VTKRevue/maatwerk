@@ -13,7 +13,11 @@ class MaatwerkLogin(Policy):
         return access.user_for(email)
 
     def not_allowed(self, email):
-        return (f"{email} heeft geen toegang tot Maatwerk: het is voor de werkgroep Muziek. "
+        groups = access.werkgroepen_text()
+        if access.decide(email).unsure:
+            return (f"Maatwerk kan nu niet nagaan of {email} in {groups or 'een werkgroep'} zit: Shiften is niet "
+                    "bereikbaar. Probeer het later opnieuw, of vraag een beheerder om je toe te voegen.")
+        return (f"{email} heeft geen toegang tot Maatwerk{f': het is voor {groups}' if groups else ''}. "
                 "Vraag een beheerder om je toe te voegen.")
 
     def name(self, user):

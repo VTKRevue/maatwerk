@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Meldingen · Maatwerk{% endblock %}
+{% block content %}
+<h1>Meldingen</h1>
+<p class="muted">Problemen en ideeën die bandleden doorstuurden, en de crashmeldingen van de app. Open eerst; dezelfde crash staat één keer, met hoe vaak.</p>
+<nav class="filter">
+  {% for k, label, n in kinds %}<a href="?{% if k %}soort={{ k }}{% endif %}" {% if k == kind %}class="on"{% endif %}>{{ label }}{% if n %} <span class="muted">{{ n }} open</span>{% endif %}</a>{% endfor %}
+</nav>
+<table>
+  <tr><th>Wanneer</th><th>Soort</th><th>Waarover</th><th>Van</th><th>Status</th></tr>
+  {% for r in rows %}
+  <tr{% if r.m.status == 'opgelost' %} class="expired"{% endif %}>
+    <td class="muted" style="white-space:nowrap">{{ r.m.created|date:"j M H:i" }}</td>
+    <td><span class="kind kind-{{ r.m.kind }}">{{ r.m.kind }}</span></td>
+    <td><a href="{% url 'beheer_melding' r.m.pk %}">{{ r.m.heading }}</a>{% if r.new %} <span class="chip">nieuw</span>{% endif %}
+      {% if r.count > 1 %}<br><span class="muted">{{ r.count }} keer, bij {{ r.people }} {{ r.people|pluralize:"persoon,personen" }}, sinds {{ r.first|date:"j M" }}</span>{% endif %}</td>
+    <td>{% if r.count > 1 %}<span class="muted">…</span>{% else %}{{ r.m.from_name|default:"–" }}{% endif %}</td>
+    <td class="{% if r.m.status == 'opgelost' %}status-ok{% else %}status-warn{% endif %}">{{ r.m.status }}</td>
+  </tr>
+  {% empty %}
+  <tr><td class="muted" colspan="5">Geen meldingen.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

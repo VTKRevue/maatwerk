@@ -342,6 +342,14 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         song_end,
     };
     app.geom = Some(geom);
+    // The rondleiding's areas (web extras phase E).
+    use super::tour::Spot;
+    app.tour.mark(Spot::Timeline, overview.union(ruler));
+    if !app.ctrl.state.project.sections.is_empty() {
+        app.tour.mark(Spot::Sections, sections);
+    }
+    app.tour.mark(Spot::Loops, loops.union(ruler));
+    app.tour.mark(Spot::Markers, markers);
 
     header_row(app, ui, header);
     overview_strip(app, ui, &geom);
@@ -881,10 +889,9 @@ fn interact(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
         resp.interact_pointer_pos()
     };
     let pointer_t = pointer_pos.map(|p| g.t(p.x));
-    // The ruler's menu (bar numbering and bar lines; beats while editing the grid). Not in the browser version,
-    // which does not edit the grid.
+    // The ruler's menu (bar numbering and bar lines; beats while editing the grid). The browser version, which
+    // does not edit the grid, offers a link to that bar there (web extras phase D).
     if resp.secondary_clicked()
-        && !app.ctrl.is_web()
         && let Some(p) = resp.interact_pointer_pos()
     {
         let target = (lane_at(g, p) == Lane::Ruler)

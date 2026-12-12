@@ -247,6 +247,75 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     }
 }
 
+/// The calibration button; while calibrating, the taps so far, the result and its buttons.
+pub const CALIBRATE: &str = "Kalibreren…";
+pub const CALIBRATE_TAP: &str = "Tik";
+pub const CALIBRATE_APPLY: &str = "Toepassen";
+
+fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
+    use super::calibrate::TAPS;
+    let Some(c) = app.ctrl.calibration.clone() else {
+        ui.horizontal(|ui| {
+            if ui
+                .button(CALIBRATE)
+                .on_hover_text("Het nummer speelt met de klik; jij tikt mee met T. Maatwerk meet zo zelf de juiste vertraging.")
+                .clicked()
+            {
+                app.ctrl.start_calibration();
+            }
+            ui.label(
+                RichText::new("Meet de juiste waarde voor deze koptelefoon of luidspreker.")
+                    .size(12.0)
+                    .color(theme::TEXT3),
+            );
+        });
+        return;
+    };
+    theme::panel_frame().show(ui, |ui| {
+        let n = c.errors.len();
+        ui.label(
+            RichText::new(format!(
+                "Tik op T (of op Tik) op elke tel van de klik, gelijk met het geluid. {n} van {TAPS}."
+            ))
+            .color(theme::TEXT),
+        );
+        let corr = c.correction();
+        if let Some(corr) = corr {
+            let (new, clamped) = super::calibrate::new_extra(corr);
+            let mut text = format!(
+                "Gemeten: {} (spreiding ±{}) → extra vertraging {}.",
+                fmt_ms(corr.round()),
+                fmt_ms(c.spread().round()),
+                fmt_ms(new)
+            );
+            if clamped {
+                text.push_str(" Dat is het uiterste dat kan: de gemeten waarde ligt erbuiten.");
+            }
+            if c.spread() > 40.0 {
+                text.push_str(" De tikken liggen ver uiteen: tik nog wat door of begin opnieuw.");
+            }
+            ui.label(RichText::new(text).color(theme::ACCENT_SOFT));
+        }
+        ui.horizontal(|ui| {
+            // On the press, not the release (`clicked`): the press is when the user hears the click.
+            let tap = ui.button(CALIBRATE_TAP);
+            if tap.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
+                app.ctrl.calibration_tap();
+            }
+            if ui
+                .add_enabled(corr.is_some(), egui::Button::new(CALIBRATE_APPLY))
+                .clicked()
+                && let Some(ms) = app.ctrl.finish_calibration(true)
+            {
+                app.set_output_latency_ms(ms);
+            }
+            if ui.button("Stoppen").clicked() {
+                app.ctrl.finish_calibration(false);
+            }
+        });
+    });
+}
+
 /// What the settings window holds.
 fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     ui.set_width(CONTENT_W);
@@ -275,6 +344,7 @@ fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
         .unwrap_or_default();
     explain(ui, &latency_text(&marker));
     explain(ui, &latency_now(app));
+    calibration(app, ui);
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let l = ui.label(RichText::new("Volume van het klavier").strong());

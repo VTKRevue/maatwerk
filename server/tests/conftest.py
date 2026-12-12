@@ -6,21 +6,37 @@ import zipfile
 import pytest
 from django.conf import settings
 
-from accounts import access
-from accounts.models import User
+from accounts import access, shiften
+from accounts.models import User, Werkgroep
+from library import views as library_views
 
 @pytest.fixture(autouse=True)
 def _fresh(settings, tmp_path):
     settings.DATA_DIR = tmp_path / "data"
     settings.DATA_DIR.mkdir()
     access.forget()
+    shiften.forget_werkgroepen()
+    shiften.mend()
+    library_views._sent.clear()
     yield
     access.forget()
+    shiften.forget_werkgroepen()
+    shiften.mend()
+
+
+@pytest.fixture
+def muziek(db):
+    """Werkgroep Muziek, as migration 0003 seeds it from SHIFTEN_WERKGROEPEN (a transactional test flushes it)."""
+    return Werkgroep.objects.get_or_create(slug="muziek", defaults={"name": "Muziek"})[0]
 
 
 @pytest.fixture
 def make_user(db):
     def make(email="lotte@vtk.be", **extra):
+        from django.utils import timezone
+
+        # Let in a moment ago (core.middleware asks again after access.RECHECK).
+        extra.setdefault("access_checked_at", timezone.now())
         return User.objects.create_user(email, **extra)
 
     return make
@@ -56,21 +72,22 @@ def package_bytes(show_id="revue-2027", title="Revue 2027", songs=(("rosanna", "
     buf = io.BytesIO()
     show_songs = []
     with zipfile.ZipFile(buf, "w") as z:
-        for i, (key, song_title, artist) in enumerate(songs, 1):
+        for i, (song_key, song_title, artist) in enumerate(songs, 1):
             folder = f"nummers/{i:02} {song_title}"
-            project = {"format": "maatwerk-project", "id": key, "title": song_title, "artist": artist,
-                       "audio": {"kind": "single", "path": f"{key}.flac", "sha256": KEY},
-                       "analysis": {"folder": "analyse"}}
-            z.writestr(f"{folder}/{key}.maatwerk.json", json.dumps(project))
-            z.writestr(f"{folder}/{key}.flac", flac(1.0, 330 + i))
-            entry = f"{folder}/analyse/{KEY}"
+            key = KEY if i == 1 else KEY[:-2] + f"{i:02}"  # each song its own audio (cache key)
+            project = {"format": "maatwerk-project", "id": song_key, "title": song_title, "artist": artist,
+                       "audio": {"kind": "single", "path": f"{song_key}.flac", "sha256": key},
+                       "analysis": {"folder": "analyse", "cache_key": key}}
+            z.writestr(f"{folder}/{song_key}.maatwerk.json", json.dumps(project))
+            z.writestr(f"{folder}/{song_key}.flac", flac(1.0, 330 + i))
+            entry = f"{folder}/analyse/{key}"
             z.writestr(f"{entry}/manifest.json", json.dumps({
                 "stems": [{"role": "bass", "path": "stems/bass.flac"}, {"role": "vocals", "path": "stems/vocals.flac"}],
                 "alignment": {"shift_frames": 0, "sample_rate": 44100}}))
             z.writestr(f"{entry}/stems/bass.flac", flac(1.0, 110))
             z.writestr(f"{entry}/stems/vocals.flac", flac(1.0, 660))
             z.writestr(f"{entry}/beats.json", "[]")
-            show_songs.append({"id": key, "number": i, "path": f"{folder}/{key}.maatwerk.json"})
+            show_songs.append({"id": song_key, "number": i, "path": f"{folder}/{song_key}.maatwerk.json"})
         manifest = {"format": "maatwerk-package", "version": 1, "show": {
             "format": "maatwerk-show", "version": 1, "id": show_id, "title": title, "songs": show_songs,
             "last_song": show_songs[0]["id"], "package": {"created": "2026-12-11T12:00:00Z", "app_version": "0.5.0"}}}

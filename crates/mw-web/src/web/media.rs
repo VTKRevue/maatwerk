@@ -46,6 +46,8 @@ extern "C" {
 thread_local! {
     /// The silent element, once the first gesture started it.
     static AUDIO: std::cell::RefCell<Option<HtmlAudioElement>> = const { std::cell::RefCell::new(None) };
+    /// A `play()` of the silent element is under way.
+    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The `playbackState` last set.
     static PLAYING: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -111,9 +113,11 @@ fn with_app(f: impl FnOnce(&mut api::WebApp)) {
     repaint(&rt);
 }
 
-/// The first gesture: the silent element starts (a page may only start media after one).
+/// The first gesture: the silent element starts (a page may only start media after one). Kept only once it plays:
+/// a refused `play()` (a strict autoplay rule) is tried again at the next gesture (review of the web client: the
+/// media keys stayed off for the whole session).
 pub(crate) fn start_silence() {
-    if AUDIO.with(|a| a.borrow().is_some()) || session().is_none() {
+    if AUDIO.with(|a| a.borrow().is_some()) || STARTING.get() || session().is_none() {
         return;
     }
     let el = match silent_audio() {
@@ -124,15 +128,23 @@ pub(crate) fn start_silence() {
         }
     };
     super::step("stille audio starten", "");
-    if let Ok(p) = el.play() {
-        wasm_bindgen_futures::spawn_local(async move {
-            match wasm_bindgen_futures::JsFuture::from(p).await {
-                Ok(_) => super::step("stille audio speelt", ""),
-                Err(e) => super::step("stille audio mislukt", &js_err(e)),
+    let Ok(p) = el.play() else {
+        return;
+    };
+    STARTING.set(true);
+    wasm_bindgen_futures::spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(p).await {
+            Ok(_) => {
+                super::step("stille audio speelt", "");
+                AUDIO.with(|a| *a.borrow_mut() = Some(el));
             }
-        });
-    }
-    AUDIO.with(|a| *a.borrow_mut() = Some(el));
+            Err(e) => {
+                super::step("stille audio mislukt", &js_err(e));
+                let _ = Url::revoke_object_url(&el.src());
+            }
+        }
+        STARTING.set(false);
+    });
 }
 
 /// A looping `<audio>` of 6 s of silence (WAV, 8 kHz mono 16-bit, built here: 96 kB).

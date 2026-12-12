@@ -193,10 +193,23 @@ fn make_and_unpack_round_trip_opens_from_the_song_folders() {
     assert!(pb.problem.is_none() && pb.stems && pa.score_bytes > 0);
     let all: HashSet<String> = ["id-a".to_owned(), "id-b".to_owned()].into();
     let files: u64 = pa.files.iter().chain(&pb.files).map(|x| x.size).sum();
-    let est = estimate(&req.songs, &all, false);
+    let est = estimate(&req.songs, &all, Extras::default());
     assert!(est >= files && est < files + 200_000, "{est} vs {files}");
-    assert_eq!(estimate(&req.songs, &all, true), est + pa.score_bytes);
-    assert_eq!(estimate(&req.songs, &["id-b".to_owned()].into(), false), pb.bytes);
+    assert_eq!(
+        estimate(
+            &req.songs,
+            &all,
+            Extras {
+                scores: true,
+                ..Extras::default()
+            }
+        ),
+        est + pa.score_bytes
+    );
+    assert_eq!(
+        estimate(&req.songs, &["id-b".to_owned()].into(), Extras::default()),
+        pb.bytes
+    );
 
     assert!(f.b.is_file() && pb.song_file == f.b);
     let size = make(&req, &quiet(), &no()).unwrap();
@@ -1118,7 +1131,7 @@ fn rosanna_package_real() {
     show::save(&show_file, &show).unwrap();
     let t = web_time::Instant::now();
     let songs = plan(&show_file, &show, Some(&root));
-    let est = estimate(&songs, &["rosanna".to_owned()].into(), false);
+    let est = estimate(&songs, &["rosanna".to_owned()].into(), Extras::default());
     let plan_ms = t.elapsed().as_secs_f64() * 1000.0;
     let dest = d.join("Revue 2027.maatwerkpakket");
     let req = MakeRequest {
@@ -1204,4 +1217,55 @@ fn screenshot_update_data() {
     }
     show::save(&show_file, &show).unwrap();
     make(&req(&dir.join("v2.maatwerkpakket")), &quiet(), &no()).unwrap();
+}
+
+/// User (11 dec.): an update of the server without uploading the audio again ("Zonder audio"): the songs' files and
+/// their analysis go, the audio and stems do not; `pakket.json` says so, and the desktop app refuses to unpack it.
+#[test]
+fn a_package_without_audio_holds_only_the_songs_files() {
+    let f = fixture();
+    // A song never opened since it was added has no hash of its audio yet: the package gets one (review, 11 dec.:
+    // the server finds the audio online by it).
+    let mut pa = crate::project_io::load(&f.a).unwrap();
+    let audio_file = f.dir.join("maker/Het Nummer/Het Nummer.wav");
+    if let AudioSource::Single { sha256, .. } = &mut pa.audio {
+        *sha256 = None;
+    }
+    crate::project_io::save_atomic(&f.a, &pa, false).unwrap();
+    let mut req = request(&f, &f.dir.join("uit/zonder.maatwerkpakket"), false);
+    // The stems folder song is marked (the browser does not open it).
+    assert_eq!(
+        req.songs.iter().map(|s| s.stems_folder).collect::<Vec<_>>(),
+        [false, true]
+    );
+    req.extras.no_audio = true;
+    let all: HashSet<String> = req.songs.iter().map(|s| s.id.clone()).collect();
+    let full = estimate(&req.songs, &all, Extras::default());
+    assert!(estimate(&req.songs, &all, req.extras) < full);
+    make(&req, &quiet(), &no()).unwrap();
+    let names: Vec<String> = zip_names(&req.dest).into_iter().map(|(n, _)| n).collect();
+    assert!(names.iter().any(|n| n.ends_with(".maatwerk.json")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with("manifest.json")), "{names:?}");
+    // What is audio goes by its role, not its extension: no song audio, stems folder file or analysis stem.
+    let audio_ext = |n: &str| {
+        [".wav", ".flac", ".mp3", ".ogg", ".opus"]
+            .iter()
+            .any(|e| n.ends_with(e))
+    };
+    assert!(!names.iter().any(|n| audio_ext(n)), "{names:?}");
+    let mut z = zip::ZipArchive::new(fs::File::open(&req.dest).unwrap()).unwrap();
+    let song = names
+        .iter()
+        .find(|n| n.ends_with("Het Nummer.maatwerk.json"))
+        .unwrap();
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(song).unwrap(), &mut json).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["audio"]["sha256"],
+        serde_json::json!(sha256_file(&audio_file).unwrap())
+    );
+    assert!(v["analysis"]["cache_key"].is_string());
+    let e = inspect(&req.dest).unwrap_err().to_string();
+    assert!(e.contains("zonder audio"), "{e}");
 }

@@ -49,11 +49,14 @@ use mw_core::{Action, ActionOutcome, CmdBar, Command, Grid, GridSource, History,
 use super::engine::EngineKind;
 use super::timeline;
 use crate::session::{self, OpenedSession};
+use crate::usage::Feature;
 
 mod analysis;
 mod grid_edit;
+mod link;
 mod package;
 mod show;
+mod start;
 mod web;
 
 pub use grid_edit::{BeatDrop, DISAGREE_MARGIN_S, ShortBarFix, set_beats_per_bar, set_factor};
@@ -64,12 +67,17 @@ pub use analysis::{
     GRID_TIME, INSTALL_BUTTON, LocalAnalysis, Redo, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
     WINDOWS_EXPERIMENTAL,
 };
+pub use link::LinkOverride;
 pub use midi::{MidiConfig, MidiPlay};
 #[cfg(test)]
 pub use package::UnpackAsk;
 pub use package::{PackageState, default_unpack_parent};
 pub use show::{OpenShow, ShowEntry};
-pub use web::{WebLink, WebSessie};
+pub use start::{
+    BEHEER, Changes, Go, HELP, MELDINGEN, MIJN_GEGEVENS, MISSED, PRIVACY, PageRequest, StartInfo, VERSION,
+    newer_version,
+};
+pub use web::{OriginalFetch, WebLink, WebSessie};
 
 /// Autosave delay after the last edit (DESIGN §5).
 pub const AUTOSAVE_DELAY_S: f64 = 2.0;
@@ -124,10 +132,13 @@ pub struct Toast {
     pub text: String,
     /// Severity.
     pub kind: ToastKind,
-    /// Controller time when it was raised.
+    /// Controller time when it was raised, or when the next frame came (review fix 34: a toast raised between
+    /// frames of an idle or hidden page, with the controller's clock of its last frame, lives from that frame on).
     pub at: f64,
     /// A folder to show ("Toon in map"): the toast stays until it is clicked.
     pub folder: Option<PathBuf>,
+    /// A frame ([`Controller::tick`]) has come since it was raised: its time counts from then.
+    pub ticked: bool,
 }
 
 impl Toast {
@@ -270,6 +281,8 @@ pub struct Controller {
     pub grid_draft: GridDraft,
     /// Tap-along in progress (T2): tap times (heard positions).
     pub taps: Option<Vec<SourceTime>>,
+    /// Calibrating the playhead's latency (settings: "Kalibreren"): the taps so far.
+    pub calibration: Option<super::calibrate::Calibration>,
     /// Called from worker threads when they have news.
     pub waker: Option<Waker>,
     /// Analysis on this computer (S1): installation, jobs, banner (`controller/analysis.rs`).
@@ -301,6 +314,8 @@ pub struct Controller {
     scrub: Option<ScrubDrag>,
     /// The browser version (W3a, `controller/web.rs`): its store, show and song requests. `None` on the desktop.
     pub web: Option<WebLink>,
+    /// What this session used (web extras phase C, [`crate::usage`]): the browser sends the summary, anonymously.
+    pub usage: crate::usage::Usage,
 }
 
 /// The pointer of a scrub gesture (A6).
@@ -394,6 +409,7 @@ impl Controller {
         let new = (!notes.trim().is_empty()).then(|| notes.to_owned());
         if self.state.project.notes != new {
             self.state.project.notes = new;
+            self.usage.count(Feature::Notitie, self.now);
             self.after_change();
         }
     }
@@ -440,6 +456,7 @@ impl Controller {
             loader: None,
             grid_draft: GridDraft::default(),
             taps: None,
+            calibration: None,
             waker: None,
             analysis: LocalAnalysis::default(),
             midi: MidiPlay::default(),
@@ -457,6 +474,7 @@ impl Controller {
             song_gen: 0,
             scrub: None,
             web: None,
+            usage: Default::default(),
         }
     }
 
@@ -489,6 +507,7 @@ impl Controller {
         }
         let t = t.0.clamp(0.0, self.song_end().0);
         let now = self.now;
+        self.usage.count(Feature::Scrubben, now);
         let drag = match self.scrub {
             None => ScrubDrag { t, at: now, vel: 0.0 },
             Some(s) if now > s.at => {
@@ -639,6 +658,7 @@ impl Controller {
             kind,
             at: self.now,
             folder: None,
+            ticked: false,
         });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
@@ -673,6 +693,10 @@ impl Controller {
         if self.save_rx.is_none() && self.next_save_at().is_some_and(|t| now >= t) {
             self.start_save();
         }
+        for t in self.toasts.iter_mut().filter(|t| !t.ticked) {
+            t.ticked = true;
+            t.at = t.at.max(now);
+        }
         self.toasts
             .retain(|t| t.lifetime().is_none_or(|life| now - t.at < life && now >= t.at));
     }
@@ -699,7 +723,11 @@ impl Controller {
         if self.loading() && !allowed_while_loading(&cmd) {
             return Err(BUSY.to_owned());
         }
+        if let Some(why) = self.web_refuses(&cmd) {
+            return Err(why);
+        }
         let restart_target = self.state.restart_target();
+        let count_in_before = self.state.project.playback.loop_policy.count_in;
         let old_grid = matches!(cmd, Command::Grid(_)).then(|| self.state.project.grid.clone());
         if self.state.view.grid_edit_open {
             self.state.open_grid_edit();
@@ -712,6 +740,7 @@ impl Controller {
             }
             return Err(e.to_string());
         }
+        self.count_command(&cmd, count_in_before);
         if let Command::Loop(LoopCmd::Save { .. }) = &cmd
             && let Some(i) = self.state.project.loops.len().checked_sub(1)
         {
@@ -778,6 +807,33 @@ impl Controller {
         Ok(())
     }
 
+    /// Counts what an executed command used ([`crate::usage`]); `count_in_before` = the loop's count-in before it.
+    fn count_command(&mut self, cmd: &Command, count_in_before: bool) {
+        let v = &self.state.view;
+        let f = match cmd {
+            Command::Transport(TransportCmd::SetSpeed { .. } | TransportCmd::NudgeSpeed { .. }) => {
+                Feature::Snelheid
+            }
+            Command::Transport(TransportCmd::SetPitch { .. }) => Feature::Toonhoogte,
+            Command::Loop(LoopCmd::SetPolicy(p)) if p.count_in && !count_in_before => Feature::Aftellen,
+            Command::Loop(_) => Feature::Loop,
+            Command::Mixer(MixerCmd::Mute { .. } | MixerCmd::ToggleMute { .. }) => Feature::Dempen,
+            Command::Mixer(MixerCmd::Solo { .. } | MixerCmd::ToggleSolo { .. }) => Feature::Solo,
+            Command::Mixer(MixerCmd::ToggleOriginal) => Feature::OrigineelAb,
+            Command::Mixer(MixerCmd::SetClick { .. } | MixerCmd::ToggleClick) => Feature::Klik,
+            Command::Eq(_) => Feature::Eq,
+            Command::Marker(_) => Feature::Marker,
+            Command::Section(_) => Feature::Sectie,
+            Command::View(ViewCmd::TogglePanel { panel } | ViewCmd::SetPanel { panel, .. }) => match panel {
+                Panel::Eq if v.eq_open => Feature::Eq,
+                Panel::Piano if v.piano_open => Feature::Klavier,
+                _ => return,
+            },
+            _ => return,
+        };
+        self.usage.count(f, self.now);
+    }
+
     /// The re-align hook (T5, DESIGN §3.3): after the grid changed from `old`, note what the linked score's map
     /// needs; the app re-aligns or asks ([`Controller::score_follow_up`]).
     fn grid_changed(&mut self, old: Option<&Grid>) {
@@ -841,8 +897,10 @@ impl Controller {
         self.sync();
         if self.prev_project.as_ref() != Some(&self.state.project) {
             self.prev_project = Some(self.state.project.clone());
+            // A link's speed or mix the user changed themselves is theirs from now on (web extras phase D).
+            self.web_link_settle();
             if self.session.as_ref().is_some_and(|s| s.autosave)
-                && self.saved.as_ref() != Some(&self.state.project)
+                && self.saved.as_ref() != Some(&self.to_save())
             {
                 self.dirty_since = Some(self.now);
             }
@@ -891,7 +949,10 @@ impl Controller {
             }
             return UiEffect::None;
         }
-        if self.loading() && !nav_action(action) && !matches!(action, Action::PlayPause | Action::Restart) {
+        if self.loading()
+            && !nav_action(action)
+            && !matches!(action, Action::PlayPause | Action::Restart | Action::SongStart)
+        {
             self.info(BUSY);
             return UiEffect::None;
         }
@@ -911,6 +972,11 @@ impl Controller {
                 _ => MixerCmd::ToggleMute { track },
             });
             return UiEffect::None;
+        }
+        match action {
+            Action::SectionPrev | Action::SectionNext => self.usage.count(Feature::SectieSprong, self.now),
+            Action::BarPrev | Action::BarNext => self.usage.count(Feature::MaatSprong, self.now),
+            _ => {}
         }
         let playhead = self.playhead();
         let at = if nav_action(action) {
@@ -991,6 +1057,10 @@ impl Controller {
         // The browser version does not edit the grid (WEB-CONCEPT §3).
         if self.is_web() && matches!(r, Resolved::NumberBar { .. }) {
             return Err("Maten hernummeren kan enkel in de desktopversie.".to_owned());
+        }
+        self.usage.count(Feature::Opdrachtveld, self.now);
+        if let Resolved::Seek { bar: Some(_), .. } = r {
+            self.usage.count(Feature::MaatSprong, self.now);
         }
         match r {
             Resolved::Action(a) => Ok(self.run_action(a)),
@@ -1150,6 +1220,7 @@ impl Controller {
         if let Some(n) = note {
             self.engine.send(EngineCommand::Piano { note: n, on: true });
             self.piano_held = Some(n);
+            self.usage.count(Feature::Klavier, self.now);
         }
     }
 
@@ -1227,6 +1298,91 @@ impl Controller {
         let t = self.playhead();
         if let Some(v) = &mut self.taps {
             v.push(t);
+        }
+    }
+
+    /// Starts calibrating the latency (`super::calibrate`): the song plays with the click on. `false` (with a
+    /// message) without a song with a grid.
+    pub fn start_calibration(&mut self) -> bool {
+        if !self.has_session() || self.loading() {
+            self.info("Open eerst een nummer.");
+            return false;
+        }
+        if self.state.grid().is_none() {
+            self.info("Kalibreren vraagt een nummer met een rooster (de klik volgt de tellen).");
+            return false;
+        }
+        let click_was_on = self.state.project.playback.click.on;
+        let subdivision = self.state.project.playback.click.subdivision;
+        let was_playing = self.playing();
+        let started_at = self.playhead().0;
+        if !click_was_on {
+            self.run_action(Action::ClickToggle);
+        }
+        if subdivision != ClickSubdivision::None {
+            self.mixer(MixerCmd::SetClickSubdivision {
+                subdivision: ClickSubdivision::None,
+            });
+        }
+        // Measured against what the system reports alone (`super::calibrate::Calibration`).
+        self.engine.send(EngineCommand::SetOutputLatencyMs(0.0));
+        if !was_playing {
+            self.play_pause();
+        }
+        self.calibration = Some(super::calibrate::Calibration {
+            click_was_on,
+            subdivision,
+            was_playing,
+            started_at,
+            ..Default::default()
+        });
+        true
+    }
+
+    /// A tap of the calibration (T): `true` when it counted (near a beat).
+    pub fn calibration_tap(&mut self) -> bool {
+        let p = self.playhead().0;
+        let speed = self.status.speed;
+        let beats: Vec<f64> = match self.state.grid() {
+            Some(g) => (g.beats_in(SourceTime((p - 3.0).max(0.0)), SourceTime(p + 3.0)))
+                .map(|b| b.time.0)
+                .collect(),
+            None => return false,
+        };
+        self.calibration.as_mut().is_some_and(|c| c.tap(p, &beats, speed))
+    }
+
+    /// Ends the calibration; with `apply` (and enough taps) the measured correction becomes the extra latency
+    /// (measured with the extra at 0, within the setting's range). The click, its subdivision, the transport and
+    /// (when the song was paused) the playhead go back to how they were; without `apply` the extra latency too.
+    /// Returns the new extra latency when applied.
+    pub fn finish_calibration(&mut self, apply: bool) -> Option<f64> {
+        let c = self.calibration.take()?;
+        if self.state.project.playback.click.subdivision != c.subdivision {
+            self.mixer(MixerCmd::SetClickSubdivision {
+                subdivision: c.subdivision,
+            });
+        }
+        if !c.click_was_on && self.state.project.playback.click.on {
+            self.run_action(Action::ClickToggle);
+        }
+        if !c.was_playing {
+            if self.playing() {
+                self.play_pause();
+            }
+            self.seek(SourceTime(c.started_at));
+        }
+        match c.correction().filter(|_| apply) {
+            Some(corr) => {
+                let (ms, _) = super::calibrate::new_extra(corr);
+                self.set_output_latency_ms(ms);
+                Some(ms)
+            }
+            None => {
+                let ms = self.settings.output_latency_ms;
+                self.engine.send(EngineCommand::SetOutputLatencyMs(ms));
+                None
+            }
         }
     }
 
@@ -1456,6 +1612,8 @@ impl Controller {
     }
 
     fn install_session(&mut self, opened: OpenedSession, autosave: bool, title: Option<String>) {
+        // A calibration belongs to the song it runs on: its click goes back before that song is saved.
+        self.finish_calibration(false);
         self.flush_save();
         let OpenedSession {
             project_path,
@@ -1669,9 +1827,14 @@ impl Controller {
         let Some(s) = self.session.as_ref().filter(|s| s.autosave) else {
             return;
         };
+        // The browser version: the song changed on another device and is loaded again soon (its version wins).
+        if self.web_hold() {
+            return;
+        }
         let path = s.project_path.clone();
         self.note_position();
-        let project = self.state.project.clone();
+        // A link's speed and mix are not the user's (web extras phase D): their own are saved.
+        let project = self.to_save();
         self.saved = Some(project.clone());
         // The browser version: one synchronous write into its store (no threads there; localStorage is fast).
         if let Some(store) = self.web_store() {
@@ -1767,14 +1930,16 @@ impl Controller {
         if self.session.as_ref().is_some_and(|s| s.autosave) {
             self.note_position();
         }
-        let changed = self.saved.as_ref() != Some(&self.state.project);
+        let to_save = self.to_save();
+        let changed = self.saved.as_ref() != Some(&to_save);
         // A moved playhead alone updates an existing project file; it creates one only on exit.
         let position_only = self.saved.as_ref().is_some_and(|saved| {
-            let mut p = self.state.project.clone();
+            let mut p = to_save.clone();
             p.playback.position = saved.playback.position;
             *saved == p
         });
         if let Some(s) = self.session.as_ref().filter(|s| s.autosave)
+            && !self.web_hold()
             && (self.dirty_since.is_some() || changed)
             && (!position_only
                 || self.dirty_since.is_some()
@@ -1783,7 +1948,7 @@ impl Controller {
         {
             self.dirty_since = None;
             self.retry_at = None;
-            let (path, project) = (s.project_path.clone(), self.state.project.clone());
+            let (path, project) = (s.project_path.clone(), to_save);
             let saved = match self.web_store() {
                 Some(store) => web::write_project(&*store, &path, &project).map_err(anyhow::Error::msg),
                 None => session::save(&path, &project),
@@ -2782,6 +2947,8 @@ mod tests {
         c.info("Kort.");
         c.info("Een lange melding van meer dan twaalf woorden, die je dus ook wat langer moet kunnen lezen.");
         let texts = |c: &Controller| c.toasts.iter().map(|t| t.kind).collect::<Vec<_>>();
+        // Their time counts from the first frame after they were raised (review fix 34).
+        c.tick(10.0);
         c.tick(14.9);
         assert_eq!(texts(&c).len(), 3);
         c.tick(15.1);

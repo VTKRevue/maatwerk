@@ -15,12 +15,20 @@ from core.models import AuditLog
 CLIENT_ID = "test.apps.googleusercontent.com"
 
 
+@pytest.fixture(autouse=True)
+def _muziek(muziek):
+    pass
+
+
 def shiften_says(answer):
     return mock.patch.object(shiften, "member", return_value=answer)
 
 
 def test_beheerders_and_the_access_list_get_in(db, settings):
+    from django.core.management import call_command
+
     settings.INITIAL_BEHEERDERS = ["sofie@vtk.be"]
+    call_command("ensure_beheerders")  # at the container's start
     with shiften_says(None):
         assert refusal_reason("sofie@vtk.be") is None
         assert User.objects.get(email="sofie@vtk.be").access_via == User.Via.BEHEERDER
@@ -43,11 +51,56 @@ def test_werkgroep_muziek_in_shiften_gets_in_with_its_name(db):
     assert not User.objects.filter(email="jonas@vtk.be").exists()
 
 
-def test_when_shiften_is_down_only_who_got_in_through_it_before_gets_in(db, make_user):
-    make_user("arne@vtk.be", access_via=User.Via.SHIFTEN)
+def test_when_shiften_is_down_only_who_got_in_through_it_lately_gets_in(db, make_user):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    arne = make_user("arne@vtk.be", access_via=User.Via.SHIFTEN, access_checked_at=timezone.now())
     with shiften_says(shiften.UNREACHABLE):
         assert refusal_reason("arne@vtk.be") is None
-        assert refusal_reason("nieuw@vtk.be") is not None
+        assert "niet bereikbaar" in refusal_reason("nieuw@vtk.be")
+    # The grace counts from Shiften's last yes, not from the logins it let through.
+    long_ago = timezone.now() - access.GRACE - timedelta(days=1)
+    User.objects.filter(pk=arne.pk).update(access_checked_at=long_ago)
+    access.forget()
+    with shiften_says(shiften.UNREACHABLE):
+        assert refusal_reason("arne@vtk.be") is not None
+
+
+def test_a_logged_in_member_who_left_the_werkgroep_is_out_within_a_day(client, db, make_user):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    arne = make_user("arne@vtk.be", access_via=User.Via.SHIFTEN, access_checked_at=timezone.now())
+    client.force_login(arne)
+    with shiften_says({"first_name": "Arne", "werkgroepen": []}):
+        assert client.get("/data/index.json").status_code == 200  # checked less than a day ago
+        User.objects.filter(pk=arne.pk).update(access_checked_at=timezone.now() - access.RECHECK - timedelta(1))
+        assert client.get("/data/index.json").status_code == 401
+        assert client.get("/")["Location"].startswith("/login/?next=")
+
+
+def test_taking_someone_off_the_list_logs_them_out(beheer_client, db, make_user):
+    from django.test import Client
+    from revue_login.logins import sessions_of
+
+    client = Client()
+    a = Access.objects.create(email="lotte@vtk.be")
+    with shiften_says(None):
+        assert refusal_reason("lotte@vtk.be") is None
+        lotte = User.objects.get(email="lotte@vtk.be")
+        client.force_login(lotte)
+        assert sessions_of(lotte).exists()
+        beheer_client.post(f"/beheer/toegang/{a.pk}/weg/")
+    assert not sessions_of(lotte).exists()
+
+
+def test_an_address_shiften_knows_under_another_name_stays_out_when_switched_off(db, make_user):
+    make_user("lotte@vtk.be", is_active=False)
+    with shiften_says({"email": "lotte@vtk.be", "first_name": "L", "werkgroepen": ["muziek"]}):
+        assert refusal_reason("revue.lotte@vtk.be") is not None
 
 
 def test_someone_switched_off_never_gets_in(db, make_user):
@@ -65,7 +118,7 @@ def test_leaving_the_werkgroep_ends_access_at_the_next_login(db):
         assert refusal_reason("arne@vtk.be") is not None
 
 
-def test_the_shiften_client_asks_with_the_key(settings):
+def test_the_shiften_client_asks_with_the_key(db, settings):
     settings.SHIFTEN_API_KEY = "geheim"
     settings.SHIFTEN_URL = "https://revue.vtk.be/shiften"
     ok = mock.Mock(status_code=200)
@@ -75,10 +128,21 @@ def test_the_shiften_client_asks_with_the_key(settings):
     url, kwargs = get.call_args[0][0], get.call_args[1]
     assert url == "https://revue.vtk.be/shiften/api/lid/"
     assert kwargs["headers"]["Authorization"] == "Bearer geheim" and kwargs["params"] == {"email": "a@vtk.be"}
-    with mock.patch("requests.get", return_value=mock.Mock(status_code=404)):
+    assert get.call_args[1]["allow_redirects"] is False
+
+    def answer(status, body):
+        r = mock.Mock(status_code=status)
+        r.json.side_effect = (lambda: body) if body is not None else ValueError
+        return r
+
+    with mock.patch("requests.get", return_value=answer(404, {"error": "Geen lid."})):
         assert shiften.member("a@vtk.be") is None
-    with mock.patch("requests.get", return_value=mock.Mock(status_code=500)):
-        assert shiften.member("a@vtk.be") is shiften.UNREACHABLE
+    # Not Shiften's own "no member": the API switched off (an HTML 404), a redirect to its login, a wrong key.
+    for status, body in ((404, None), (302, None), (401, {"error": "Geen of verkeerde sleutel."}), (500, None)):
+        shiften.mend()
+        with mock.patch("requests.get", return_value=answer(status, body)) as get:
+            assert shiften.member("a@vtk.be") is shiften.UNREACHABLE, status
+            assert shiften.member("a@vtk.be") is shiften.UNREACHABLE and get.call_count == 1  # not asked again
     settings.SHIFTEN_API_KEY = ""
     assert shiften.member("a@vtk.be") is None
 
@@ -128,6 +192,11 @@ def test_ensure_beheerders(db, settings):
     settings.INITIAL_BEHEERDERS = ["Sofie@vtk.be"]
     call_command("ensure_beheerders")
     assert User.objects.get(email="sofie@vtk.be").beheerder
+    # Switched off in Beheer: a restart does not switch them back on.
+    User.objects.filter(email="sofie@vtk.be").update(is_active=False, beheerder=False)
+    call_command("ensure_beheerders")
+    sofie = User.objects.get(email="sofie@vtk.be")
+    assert not sofie.is_active and not sofie.beheerder
 
 
 def test_a_beheerder_gets_the_name_shiften_knows(db, settings, make_user):
@@ -142,3 +211,33 @@ def test_a_beheerder_gets_the_name_shiften_knows(db, settings, make_user):
     with shiften_says(shiften.UNREACHABLE):
         assert refusal_reason("lotte.desmet@vtk.be") is None
     assert User.objects.get(email="lotte.desmet@vtk.be").full_name == "Lotte De Smet"
+
+
+def test_a_shiften_outage_costs_one_wait_per_five_minutes(client, db, make_user, settings):
+    """A user in the grace whose daily check is due, and a beheerder logging in, while Shiften is down: Shiften is
+    asked at most once per shiften.BREAK_S (per process), not at every request (each costs the timeout)."""
+    import requests
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    settings.SHIFTEN_API_KEY = "geheim"
+    arne = make_user("arne@vtk.be", access_via=User.Via.SHIFTEN, access_werkgroep="muziek",
+                     access_checked_at=timezone.now() - access.RECHECK - timedelta(hours=1))
+    make_user("sofie@vtk.be", beheerder=True, access_via=User.Via.BEHEERDER)
+    client.force_login(arne)
+    clock = [1000.0]
+    with (mock.patch("requests.get", side_effect=requests.ConnectionError) as get,
+          mock.patch("time.monotonic", lambda: clock[0])):
+        for _ in range(200):  # 10 minutes of requests
+            assert client.get("/data/index.json").status_code == 200
+            assert refusal_reason("sofie@vtk.be") is None
+            clock[0] += 3
+        assert get.call_count <= 1 + 600 // shiften.BREAK_S
+        # Shiften back: after the pause it is asked again, and its yes renews the check.
+        get.side_effect = None
+        get.return_value = mock.Mock(status_code=200, json=lambda: {"first_name": "Arne", "werkgroepen": ["muziek"]})
+        clock[0] += shiften.BREAK_S + access.CACHE_S
+        assert client.get("/data/index.json").status_code == 200
+    arne.refresh_from_db()
+    assert timezone.now() - arne.access_checked_at < timedelta(minutes=1)

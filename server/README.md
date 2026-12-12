@@ -3,14 +3,31 @@
 De server achter Maatwerk in de browser (`revue.vtk.be/maatwerk`): inloggen, de shows en hun sporen, Beheer.
 Het rekenwerk (vertragen, mixen, EQ) gebeurt in de browser van het bandlid; de server bewaart en serveert enkel.
 
-- **Inloggen** met Google, via het gedeelde pakket `revue-login` (zoals Shiften). Binnen mag: wie in Shiften in de
-  werkgroep Muziek zit (Maatwerk vraagt het bij het inloggen aan Shiften), wie op de lijst van **Beheer → Toegang**
-  staat, en de beheerders.
+- **Inloggen** met Google, via het gedeelde pakket `revue-login` (zoals Shiften). Binnen mag: wie in Shiften in een
+  werkgroep van **Beheer → Toegang** zit (Maatwerk vraagt het bij het inloggen aan Shiften, en daarna elke dag
+  opnieuw), wie op de lijst van personen daar staat, en de beheerders. Een werkgroep of persoon kan een einddatum
+  ("tot en met") krijgen; de gebruikerslijst toont per persoon langs waar die binnenkwam ("via Muziek", "via de
+  lijst (tot 15 maart)"). Beheerder ben je enkel per persoon, nooit via een werkgroep. De werkgroepen beginnen bij
+  de eerste start met `SHIFTEN_WERKGROEPEN` uit `.env` (standaard `muziek`); daarna beslist Beheer. Kent Shiften
+  `/api/werkgroepen/`, dan kies je een werkgroep uit een lijst; een oudere Shiften: typ de korte naam.
+- **Beheer → Status**: vrije schijfruimte, de verwerking (wachtend, bezig, mislukt), of Shiften nu antwoordt (en hoe
+  snel), de laatste nachtelijke back-up, de laatste problemen uit het logboek, hoeveel mensen Maatwerk gebruikten
+  (laatste 5 minuten, vandaag, laatste 7 dagen: enkel aantallen) en welke versie draait sinds wanneer.
 - **Beheer → Pakketten**: een pakket uit de desktop-app (**Pakket maken…**) uploaden, in stukken van 4 MB met een
   voortgangsbalk; een stuk dat mislukt wordt opnieuw geprobeerd, en een afgebroken upload gaat verder als je
   hetzelfde bestand opnieuw kiest. De server controleert het,
   pakt het uit en zet de sporen om naar Opus (±25 MB per nummer in plaats van ±90 MB in FLAC). Een nieuwer pakket
-  van dezelfde show vervangt het vorige; het originele pakket blijft downloadbaar voor de desktop-app.
+  van dezelfde show vervangt het vorige; het originele pakket blijft downloadbaar voor de desktop-app. Per pakket
+  staat wat er veranderde tegenover het vorige (nieuw, weg, titel, secties, maatrooster, notities, audio per nummer;
+  de app toont het op het startscherm), en per show een premièredatum voor het aftellen.
+- **Beheer → Meldingen**: wat bandleden met "Probleem melden" of "Idee voorstellen" doorstuurden, en de
+  crashmeldingen van de app (dezelfde crash één keer, met hoe vaak). Open eerst; opgelost zetten, een notitie,
+  verwijderen. Het tabblad toont hoeveel er nieuw zijn sinds je laatste bezoek.
+- **Beheer → Statistieken**: anoniem (per sessie, nooit wie), per week en per maand; een getal pas vanaf 5 sessies,
+  en wat over mensen gaat pas vanaf 3 mensen.
+- **Opkuis**: de `worker` ruimt elke dag (na 03:00, vóór de back-up) op: sessies van de statistieken na 90 dagen
+  (maandtotalen blijven), ingelogde toestellen na een jaar zonder bezoek, gebruikte of verlopen inloglinks, en het
+  logboek, de crashmeldingen en `data/reports/` na een jaar.
 - **De webapp** zelf komt uit de release van dezelfde versie (`maatwerk-web-<versie>.tar.gz`, gebouwd door GitHub
   Actions).
 
@@ -18,7 +35,11 @@ Het rekenwerk (vertragen, mixen, EQ) gebeurt in de browser van het bandlid; de s
 config/      instellingen (alles via .env), urls, asgi
 accounts/    gebruikers, toegangslijst, wie mag binnen (access.py), de vraag aan Shiften (shiften.py)
 library/     shows, pakketten, nummers; processing.py: nakijken, uitpakken, Opus; views.py: de webapp en haar data
-core/        logboek, middleware (cross-origin isolation, login), bestanden streamen (files.py)
+core/        logboek, middleware (cross-origin isolation, login), bestanden streamen (files.py), back-up (backup.py),
+             de dagelijkse opkuis (retention.py), de privacypagina
+eigen/       ieders eigen gegevens uit de browserversie (api/ik, api/eigen), Mijn gegevens
+meldingen/   problemen, ideeën en crashes (api/melding), Beheer → Meldingen
+stats/       anonieme statistieken (api/statistiek), Beheer → Statistieken
 deploy/      entrypoint, update.sh, maatwerk.site (proxy)
 scripts/     loadtest.py
 ```
@@ -39,7 +60,8 @@ uv run pytest                                  # tests
 ```
 
 Open <http://localhost:8000>, kies **Ontwikkelaar: inloggen als…**, en upload een pakket in **Beheer**
-(`/beheer/`).
+(`/beheer/`). Wat Maatwerk over jou bewaart: **Mijn gegevens** (`/mijn-gegevens/`, je naam rechtsboven); de
+privacyverklaring staat op `/privacy/`.
 
 ## In productie
 
@@ -64,16 +86,56 @@ Open <http://localhost:8000>, kies **Ontwikkelaar: inloggen als…**, en upload 
    ```bash
    cp "Revue 2027.maatwerkpakket" data/     # data/ is /data in de container
    docker compose exec web python manage.py add_package "/data/Revue 2027.maatwerkpakket" --door jij@vtk.be
+   # de worker verwerkt het; het commando wacht tot het online staat (--niet-wachten: meteen terug)
    ```
 
 - **`web`** (poort 8007) migreert bij het opstarten en maakt de beheerders uit `INITIAL_BEHEERDERS` aan.
 - **`worker`** verwerkt geüploade pakketten (ffmpeg), met hoogstens twee cores: de server is gedeeld.
 - **Logs**: `docker compose logs web worker`. Het logboek (logins, weigeringen, uploads) staat in **Beheer → Logboek**.
+  Een snel overzicht (schijf, verwerking, Shiften, back-up, problemen): **Beheer → Status**.
 
 ### Bijwerken
 
 Na een nieuwe release van Maatwerk: `server/deploy/update.sh` (of `update.sh v0.5.0` voor een bepaalde versie). Het
-image neemt altijd de webapp van dezelfde release, dus server en webapp passen bij elkaar.
+image neemt altijd de webapp van dezelfde release (nagekeken met de `SHA256SUMS.txt` van die release), dus server en
+webapp passen bij elkaar. Het script neemt de nieuwste
+tag waarvan de release al klaar is, bewaart eerst de database in `data/backup/` (30 dagen, de twee nieuwste altijd) en zet de
+vorige versie met die kopie terug als de nieuwe niet gezond opstart.
+
+### Back-ups
+
+- **Elke nacht** (de `worker`, na 03:00 Brusselse tijd): een kopie van de databank in
+  `data/backup/nacht-JJJJMMDD.sqlite3`, gemaakt met SQLite's eigen back-up (klopt ook terwijl de app schrijft). De
+  veertien nieuwste blijven. Mislukt het (schijf vol, rechten), dan staat dat in **Beheer → Logboek** en in
+  `docker compose logs worker`; de worker probeert het een uur later opnieuw.
+- **Bij elke update**: `update.sh` bewaart `data/backup/maatwerk-<tijd>-voor-<versie>.sqlite3`: 30 dagen (de twee
+  nieuwste altijd, voor het terugzetten; hoogstens tien).
+  De twee soorten raken elkaar niet.
+- De databank bevat de gebruikers, de toegang, het logboek en ieders eigen gegevens (de pakketten en sporen staan
+  ernaast in `data/packages/` en zitten er niet in). Deze kopieën staan op dezelfde schijf: ze zijn voor "een update
+  of een fout ging mis", de maandelijkse back-up van de hele server blijft nodig.
+
+**Terugzetten** (alles sinds die kopie gaat verloren):
+
+```bash
+cd maatwerk/server
+docker compose stop web worker
+cp -p data/maatwerk.sqlite3 data/maatwerk-kapot.sqlite3  # voor de zekerheid
+cp -p data/backup/nacht-20270314.sqlite3 data/maatwerk.sqlite3
+rm -f data/maatwerk.sqlite3-wal data/maatwerk.sqlite3-shm
+docker compose start web worker
+```
+
+Na het terugzetten staan ieders eigen gegevens (kopieën van nummers, EQ-presets, …) op de stand van die kopie. Wat
+iemand sindsdien aan een bestaand item veranderde, gaat niet verloren: zijn browser ziet dat de server terugging
+(een lagere versie; de server geeft nooit twee keer dezelfde versie, ze komen uit de klok) en zet zijn eigen tekst er
+stil weer op. Wat sinds de kopie *nieuw* op de server kwam (een nummer dat iemand voor het eerst aanpaste), ontbreekt
+erin, maar de browsers die het hebben zetten het er ook stil weer op (de app wist zelf nooit iets op de server, dus
+"weg op de server" betekent voor hen "de server ging terug"). Alleen wat in geen enkele browser meer staat, is weg.
+
+Wat de browserversie doorstuurt (crashmeldingen, "Metingen doorsturen" met `?debug=1`) staat in
+`data/reports/report-<maand>.jsonl`, met wie het stuurde (een jaar bewaard); crashmeldingen staan ook in Beheer →
+Meldingen, schermafbeeldingen bij meldingen in `data/meldingen/`.
 
 ### Belasting
 

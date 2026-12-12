@@ -2,16 +2,29 @@
 # browser version of exactly this version: Cargo.toml's.
 
 # Stage 1: the browser version, the release asset maatwerk-web-<version>.tar.gz (GitHub Actions builds it with the
-# release). WEB_BUNDLE_URL overrides where it comes from (a test build).
+# release), checked against the release's SHA256SUMS.txt before it is unpacked. WEB_BUNDLE_URL overrides where it
+# comes from (a test build; then without that check).
 FROM python:3.13-slim AS web
 ARG WEB_BUNDLE_URL=""
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml /src/Cargo.toml
 RUN set -eu; \
     v="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' /src/Cargo.toml)"; \
-    url="${WEB_BUNDLE_URL:-https://github.com/VTKRevue/maatwerk/releases/download/v$v/maatwerk-web-$v.tar.gz}"; \
-    echo "webversie: $url"; mkdir /web && curl -fsSL "$url" | tar -xz --no-same-owner -C /web \
- && test -f /web/index.html && chmod -R a+rX /web
+    release="https://github.com/VTKRevue/maatwerk/releases/download/v$v"; name="maatwerk-web-$v.tar.gz"; \
+    mkdir /web /dl; cd /dl; \
+    if [ -n "$WEB_BUNDLE_URL" ]; then \
+        echo "webversie: $WEB_BUNDLE_URL (zonder controlesom)"; curl -fsSL -o "$name" "$WEB_BUNDLE_URL"; \
+    else \
+        echo "webversie: $release/$name"; \
+        curl -fsSL -o "$name" "$release/$name"; curl -fsSL -o SHA256SUMS.txt "$release/SHA256SUMS.txt"; \
+        sum="$(awk -v n="$name" '$2 == n || $2 == "*" n' SHA256SUMS.txt)"; \
+        [ -n "$sum" ] || { echo "geen controlesom voor $name in SHA256SUMS.txt" >&2; exit 1; }; \
+        echo "$sum" | sha256sum -c -; \
+    fi; \
+    tar -xzf "$name" --no-same-owner -C /web; cd /; rm -rf /dl \
+ && test -f /web/index.html \
+ && { test -f /web/version.json || printf '{"version": "%s"}\n' "$v" > /web/version.json; } \
+ && chmod -R a+rX /web
 
 # Stage 2: the Python dependencies. revue-login is a private GitHub repo, fetched over ssh with the read-only
 # deploy key compose.yml hands to this build (REVUE_LOGIN_DEPLOY_KEY); git and ssh stay in this stage.

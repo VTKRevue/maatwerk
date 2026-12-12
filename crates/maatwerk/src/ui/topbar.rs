@@ -27,6 +27,8 @@ pub const PITCH: &str = "Toonhoogte";
 pub const PITCH_DOWN: &str = "Halve toon lager";
 pub const PITCH_UP: &str = "Halve toon hoger";
 const NO_GRID: &str = "maten nog niet bekend";
+/// The browser version's quiet indication: changes that did not reach the server for more than a minute.
+pub const UNSYNCED: &str = "wijzigingen nog niet op de server bewaard";
 
 /// `63` / `63.3` / `1:02.3` for a time (loop labels).
 pub fn pos_label(st: &ProjectState, t: SourceTime) -> String {
@@ -51,16 +53,28 @@ pub fn pos_label(st: &ProjectState, t: SourceTime) -> String {
 /// "63–66" for a bar-aligned loop, else "63.3 → 66.2", or times when gridless. The one loop label of both
 /// windows (the mini window gets it in its status).
 pub fn loop_label(st: &ProjectState, start: SourceTime, end: SourceTime) -> String {
-    if let Some(g) = st.grid()
-        && let (Some(a), Some(b)) = (g.bar_at(start), g.bar_at(end - 1e-6))
+    if let Some(l) = bars_loop_label(st, start, end) {
+        return l;
+    }
+    if st
+        .grid()
+        .is_some_and(|g| g.bar_at(start).is_some() && g.bar_at(end - 1e-6).is_some())
     {
-        let aligned = (g.bar_start(a) - start).abs() < 1e-4 && (g.bar_end(b) - end).abs() < 1e-4;
-        if aligned && let (Some(la), Some(lb)) = (st.bar_label(a), st.bar_label(b)) {
-            return bars_label(&la, &lb, a == b);
-        }
         return format!("{} → {}", pos_label(st, start), pos_label(st, end));
     }
     format!("{}–{}", format_time(start.0), format_time(end.0))
+}
+
+/// "63–66" (or "44–47 (2e keer)") for a loop on whole, labelled bars; `None` for one off the grid or without a grid
+/// (web extras phase F: only such loops are counted in the practice counts, `oefenen.json`).
+pub fn bars_loop_label(st: &ProjectState, start: SourceTime, end: SourceTime) -> Option<String> {
+    let g = st.grid()?;
+    let (a, b) = (g.bar_at(start)?, g.bar_at(end - 1e-6)?);
+    let aligned = (g.bar_start(a) - start).abs() < 1e-4 && (g.bar_end(b) - end).abs() < 1e-4;
+    if !aligned {
+        return None;
+    }
+    Some(bars_label(&st.bar_label(a)?, &st.bar_label(b)?, a == b))
 }
 
 /// `44–47`, `44–47 (2e keer)` when both ends are in the same later pass, `44 (2e keer)–47` otherwise.
@@ -109,6 +123,25 @@ fn paint_prev(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
         c,
         Stroke::NONE,
     ));
+}
+
+/// "|◀◀": to the start of the song.
+fn paint_start(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let s = Stroke::new(1.8, c);
+    p.line_segment([r.left_top(), r.left_bottom()], s);
+    let w = (r.width() - 3.0) / 2.0;
+    for k in 0..2 {
+        let right = r.right() - k as f32 * w;
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(right, r.top()),
+                egui::pos2(right - w, r.center().y),
+                egui::pos2(right, r.bottom()),
+            ],
+            c,
+            Stroke::NONE,
+        ));
+    }
 }
 
 fn paint_next(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
@@ -201,8 +234,16 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
                 ui.set_width(if width < TINY_W {
                     TITLE_W_TINY
                 } else {
-                    // What the narrow bar leaves (1100 px: 120, 1280 px: 300).
-                    (width - 980.0).clamp(TITLE_W_NARROW, TITLE_W)
+                    // What the narrow bar leaves (1100 px: 120, 1280 px: 300); the "to the start" button takes
+                    // its room from the title where the bar is not wide enough for both.
+                    let w = (width - 980.0).clamp(TITLE_W_NARROW, TITLE_W);
+                    if (START_W..START_ROOMY_W).contains(&width) {
+                        // Just above NARROW_W the full speed control makes the bar the widest.
+                        let tight = (START_TIGHT_W - width).max(0.0);
+                        (w - START_ROOM - tight).max(TITLE_W_NARROW)
+                    } else {
+                        w
+                    }
                 });
                 super::show::title(app, ui, false);
                 match super::menu::save_status(app).filter(|_| save_error) {
@@ -213,6 +254,15 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
                         // Analysis on this computer (S1) first: the running job or the installation. The length
                         // is also at the right; while the analysis runs its status needs the room.
                         let mut sub: Vec<String> = analysis.iter().map(|a| a.text.clone()).collect();
+                        // The browser version: changes that did not reach the server for a minute (quiet; gone
+                        // once they do).
+                        if app.ctrl.web_unsynced() {
+                            sub.insert(0, UNSYNCED.to_owned());
+                        }
+                        // The browser version fetches the original once it is shown (web extras phase B).
+                        if let Some(f) = app.ctrl.web_original_loading() {
+                            sub.push(format!("origineel laden {:.0} %", f * 100.0));
+                        }
                         if has {
                             if analysis.is_none() {
                                 sub.push(format_time(app.ctrl.song_end().0));
@@ -245,7 +295,13 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         }
         // Transport.
         let km = &app.keymap;
-        let tip_prev = with_key(km, "Maat terug", Action::BarPrev);
+        let tip_prev = match key_hint(km, Action::SongStart) {
+            Some(k) => format!(
+                "{} · {k}: naar het begin",
+                with_key(km, "Maat terug", Action::BarPrev)
+            ),
+            None => with_key(km, "Maat terug", Action::BarPrev),
+        };
         let tip_next = with_key(km, "Maat vooruit", Action::BarNext);
         let tip_loop = match key_hint(km, Action::LoopSection) {
             Some(k) => format!(
@@ -255,6 +311,16 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
             None => with_key(km, "Loop aan / uit", Action::LoopToggle),
         };
         let tip_click = with_key(km, "Metronoomklik aan / uit", Action::ClickToggle);
+        // The rondleiding's transport area: from here to the pitch button.
+        let transport_x = ui.cursor().min.x;
+        // To the start of the song (from START_W on, the laptops' 1280 pt: narrower, Home still does it).
+        if width >= START_W {
+            let tip_start = with_key(km, "Naar het begin", Action::SongStart);
+            if icon_button(ui, START, &tip_start, true, paint_start) {
+                let fx = app.ctrl.run_action(Action::SongStart);
+                app.apply_effect(fx);
+            }
+        }
         if icon_button(ui, "Vorige maat", &tip_prev, gridded, paint_prev) {
             let fx = app.ctrl.run_action(Action::BarPrev);
             app.apply_effect(fx);
@@ -330,6 +396,12 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         let x = ui.cursor().min.x;
         pitch(app, ui, extras);
         extras_w += ui.cursor().min.x - x;
+        let row = ui.max_rect();
+        let end = ui.min_rect().right();
+        app.tour.mark(
+            super::tour::Spot::Transport,
+            egui::Rect::from_x_y_ranges(transport_x..=end, row.y_range()),
+        );
         ui.add_space(gap);
         command_field(app, ui);
         let cmd_end = ui.cursor().min.x;
@@ -343,6 +415,20 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         }
     });
 }
+
+/// The "to the start" button's label.
+pub const START: &str = "Naar het begin";
+/// From this window width on the bar shows the "to the start" button (review: 1920 px at 125 % is 1536 pt, so most
+/// laptops never saw it from 1700 on). Narrower, Home does it.
+const START_W: f32 = 1280.0;
+/// From this width on the bar has room for the button without taking it from the title (1600 px is 22 px short
+/// with a shifted pitch, the widest bar: `the_top_bar_fits_with_a_shifted_pitch`).
+const START_ROOMY_W: f32 = 1700.0;
+/// What the title block gives up for the button below [`START_ROOMY_W`]: the button with its spacing, and the
+/// 22 px the widest bar was short.
+const START_ROOM: f32 = 72.0;
+/// Below this width (down to [`NARROW_W`]) the title block gives up a point more per point narrower.
+const START_TIGHT_W: f32 = 1555.0;
 
 /// Height of the top bar's row: the position block (bar number, time) is the tallest item; the command field's
 /// label and preview line reach into the bar's margins above and below.

@@ -67,6 +67,10 @@ pub fn save_status(app: &MaatwerkApp) -> Option<(String, Color32)> {
         _ if !s.autosave => ("demo: wordt niet bewaard".to_owned(), theme::TEXT_DIM),
         Some(e) => (format!("Niet bewaard: {e}"), theme::ERROR),
         None if app.ctrl.save_pending() => ("wijzigingen worden bewaard…".to_owned(), theme::TEXT_DIM),
+        None if app.ctrl.web_unsynced() => (
+            "bewaard in deze browser, nog niet op de server".to_owned(),
+            theme::TEXT_DIM,
+        ),
         None if app.ctrl.is_web() => ("bewaard in deze browser".to_owned(), theme::TEXT_DIM),
         None => (
             format!(
@@ -129,7 +133,14 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
     if std::mem::take(&mut app.tools.open_menu) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
     }
-    let resp = resp.on_hover_text("Menu: openen, rooster, loops, sporen, klavier, sneltoetsen, instellingen");
+    app.tour.mark(super::tour::Spot::Menu, resp.rect);
+    // What the menu has (review fix 10: the web menu has no "openen" or "rooster").
+    let tip = if app.ctrl.is_web() {
+        WEB_MENU_TIP
+    } else {
+        DESKTOP_MENU_TIP
+    };
+    let resp = resp.on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, MENU));
 }
 
@@ -406,8 +417,46 @@ fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     if row(ui, true, "Mini-venster", Some(Action::ViewMini), v.mini_open, &km) {
         app.ctrl.run_action(Action::ViewMini);
     }
-    if row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, &km) {
+    let r = row_response(
+        ui,
+        true,
+        "",
+        "Sneltoetsen",
+        Some(Action::HelpShortcuts),
+        false,
+        &km,
+        0.0,
+    );
+    if r.clicked() {
         app.ctrl.state.view.shortcuts_open = true;
+    }
+    // The rondleiding: a small link on this row, left of its key (the menu fits 720 px; the web's menu has a row).
+    let width = |t: &str| {
+        (ui.painter()
+            .layout_no_wrap(t.to_owned(), theme::prop(12.0), theme::TEXT_DIM))
+        .size()
+        .x
+    };
+    let key_w = super::keys::key_hint(&km, Action::HelpShortcuts).map_or(0.0, |k| width(&k));
+    let link_w = width(super::tour::MENU_LINK) + 8.0;
+    let at = egui::Rect::from_min_size(
+        egui::pos2(r.rect.right() - KEY_PAD - key_w - 18.0 - link_w, r.rect.top()),
+        vec2(link_w, ROW_H),
+    );
+    let tour = ui.put(at, |ui: &mut Ui| {
+        ui.add_enabled_ui(has, |ui| {
+            link(
+                ui,
+                super::tour::MENU_LINK,
+                "Een korte rondleiding langs de knoppen",
+            )
+            .on_disabled_hover_text(NEEDS_SONG)
+        })
+        .inner
+    });
+    if tour.clicked() {
+        ui.close();
+        super::tour::start(app);
     }
     if row(ui, true, "Instellingen…", None, false, &km) {
         app.settings_open = true;
@@ -455,6 +504,15 @@ fn web_items(
         app.tools.tracks = true;
     }
     notes_row(app, ui, has, km);
+    // A link to this song at this bar or loop (web extras phase D).
+    if row(ui, has, super::link_dialog::MENU_ROW, None, false, km) {
+        let st = &app.ctrl.state;
+        let at = match (&st.active_loop, st.loop_enabled) {
+            (Some(l), true) => super::link_dialog::At::Loop(l.start, l.end),
+            _ => super::link_dialog::At::Bar(app.ctrl.playhead()),
+        };
+        super::link_dialog::open(app, at);
+    }
     rule(ui);
     group(ui, "WEERGAVE");
     if row(ui, has, "EQ-paneel", Some(Action::PanelEq), v.eq_open, km) {
@@ -466,10 +524,102 @@ fn web_items(
     if row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, km) {
         app.ctrl.state.view.shortcuts_open = true;
     }
+    if row(ui, has, super::tour::MENU_ROW, None, false, km) {
+        super::tour::start(app);
+    }
+    // The help page (web extras phase E, `web/site/help/`): in the web bundle, so also without the server's API.
+    if row(ui, true, HELP_ROW, None, false, km) {
+        use super::controller::PageRequest;
+        app.ctrl
+            .web_page(PageRequest::Open(super::controller::HELP.to_owned()));
+    }
     if row(ui, true, "Instellingen…", None, false, km) {
         app.settings_open = true;
     }
+    if row(ui, true, super::melding::PROBLEM_ROW, None, false, km) {
+        super::melding::open(app, super::melding::Kind::Probleem);
+    }
+    if row(ui, true, super::melding::IDEA_ROW, None, false, km) {
+        super::melding::open(app, super::melding::Kind::Idee);
+    }
+    // The account (web extras phase D): only with the server's API (`api/ik` answered).
+    let Some(ik) = app.ctrl.web_user().cloned() else {
+        return;
+    };
+    rule(ui);
+    group(ui, "ACCOUNT");
+    use super::controller::PageRequest;
+    if ik.beheerder && row(ui, true, BEHEER_ROW, None, false, km) {
+        app.ctrl
+            .web_page(PageRequest::Open(super::controller::BEHEER.to_owned()));
+    }
+    if row(ui, true, "Mijn gegevens", None, false, km) {
+        app.ctrl
+            .web_page(PageRequest::Open(super::controller::MIJN_GEGEVENS.to_owned()));
+    }
+    if row(ui, true, "Privacy", None, false, km) {
+        app.ctrl
+            .web_page(PageRequest::Open(super::controller::PRIVACY.to_owned()));
+    }
+    if row(ui, true, LOGOUT_ROW, None, false, km) {
+        app.ctrl.web_page(PageRequest::Logout);
+    }
 }
+
+/// The ☰ button's tooltip: the desktop's menu, the browser version's.
+pub const DESKTOP_MENU_TIP: &str = "Menu: openen, rooster, loops, sporen, klavier, sneltoetsen, instellingen";
+pub const WEB_MENU_TIP: &str = "Menu: loops, sporen, notities, link kopiëren, klavier, sneltoetsen, rondleiding, help, instellingen, melden";
+
+/// "Uitloggen" found changes not on the server yet (review fix 23): log out anyway, or stay.
+pub fn logout_question(app: &mut MaatwerkApp, ctx: &egui::Context) {
+    if !app.ctrl.web.as_ref().is_some_and(|w| w.logout_ask) {
+        return;
+    }
+    let (mut open, mut anyway, mut stay) = (true, false, false);
+    egui::Modal::new(Id::unique("uitloggen-vraag"))
+        .frame(theme::window_frame())
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(LOGOUT_UNSAVED).size(15.0).color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Je laatste wijzigingen staan nog alleen in deze browser. Ze gaan naar de server zodra je hier \
+                     opnieuw inlogt.",
+                )
+                .size(12.0)
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let go = Button::new(RichText::new(LOGOUT_ANYWAY).color(theme::BG).strong())
+                    .fill(theme::ACCENT)
+                    .min_size(vec2(96.0, 30.0));
+                anyway = ui.add(go).clicked();
+                stay = ui.button("Annuleren").clicked();
+            });
+            theme::window_title(ui, LOGOUT_ROW, Some(&mut open));
+        });
+    stay |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if (anyway || stay)
+        && let Some(w) = app.ctrl.web.as_mut()
+    {
+        w.logout_ask = false;
+    }
+    if anyway {
+        app.ctrl.web_page(super::controller::PageRequest::LogoutAnyway);
+    }
+}
+
+/// The question of [`logout_question`] and its button.
+pub const LOGOUT_UNSAVED: &str = "Nog niet alles staat op de server. Toch uitloggen?";
+pub const LOGOUT_ANYWAY: &str = "Toch uitloggen";
+
+/// The browser version's menu rows of the account (web extras phase D).
+pub const BEHEER_ROW: &str = "Beheer";
+pub const LOGOUT_ROW: &str = "Uitloggen";
+/// The help page's row (web extras phase E).
+pub const HELP_ROW: &str = "Help";
 
 /// One dim status line below the rows: where the song is saved and which audio engine runs.
 fn status_line(app: &MaatwerkApp, ui: &mut Ui) {
@@ -914,14 +1064,30 @@ fn tracks(app: &mut MaatwerkApp, ui: &mut Ui) {
                 on: vis,
             });
         }
+        // The browser version fetches it now (web extras phase B); playback goes on.
+        let fetching = app.ctrl.web_original_loading();
+        if let Some(f) = fetching {
+            ui.label(
+                RichText::new(format!("Het origineel wordt geladen… {:.0} %", f * 100.0))
+                    .size(12.0)
+                    .color(theme::TEXT3),
+            );
+        }
         let src = match app.ctrl.state.listen {
             mw_core::mixer::ListenSource::Stems => "je hoort: de sporen",
             mw_core::mixer::ListenSource::Original => "je hoort: het origineel",
         };
         let ab = with_key(&app.keymap, "Origineel ↔ sporen", Action::OriginalAb);
         let r = ui
-            .add_enabled(o.visible, Button::new(format!("{ab} · {src}")))
-            .on_disabled_hover_text("Zet eerst het origineel zichtbaar");
+            .add_enabled(
+                o.visible && fetching.is_none(),
+                Button::new(format!("{ab} · {src}")),
+            )
+            .on_disabled_hover_text(if o.visible {
+                "Het origineel wordt nog geladen"
+            } else {
+                "Zet eerst het origineel zichtbaar"
+            });
         if r.clicked() {
             app.ctrl.run_action(Action::OriginalAb);
         }

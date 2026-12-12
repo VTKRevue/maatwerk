@@ -36,7 +36,7 @@ const _: () = assert!(LOW == semitones::LOW && HIGH == semitones::HIGH);
 /// Height of the drawer including its frame: the least it needs (it grows up over the timeline lanes for that)
 /// and the most it takes (keys plus the spectrum strip).
 /// (176: the side column with the K2 source and speed choosers.)
-pub const DRAWER_H: f32 = 176.0;
+pub const DRAWER_H: f32 = 198.0;
 pub const DRAWER_MAX_H: f32 = 260.0;
 /// Accessible name of the drawer's ×.
 pub const CLOSE: &str = "Klavier sluiten";
@@ -123,6 +123,7 @@ pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, zone: Option<Rect>) {
         return;
     };
     // The browser version without an analysis worker (W3b) has no K2 spectrum: the UI does not hold the PCM.
+    app.tour.mark(super::tour::Spot::Piano, rect);
     let k2 = !app.ctrl.is_web() || app.ctrl.selection_spectrum.is_remote();
     let wanted = if !k2 { None } else { wanted_spectrum(app) };
     let mut want = None;
@@ -232,38 +233,11 @@ fn side(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&(Key, S
 
 /// "Spectrum" with the track chooser, and what the strip covers.
 fn spectrum_controls(app: &mut MaatwerkApp, ui: &mut Ui, wanted: Option<&(Key, String)>) {
-    let tracks: Vec<(TrackId, String)> = (app.ctrl.mixer_tracks().into_iter())
-        .filter(|t| app.ctrl.loaded_tracks.contains(&t.id))
-        .map(|t| (t.id.clone(), t.display_name().to_owned()))
-        .collect();
-    if tracks.is_empty() {
+    if app.ctrl.loaded_tracks.is_empty() {
         return;
     }
-    let name_of = |id: &TrackId| {
-        (tracks.iter().find(|(t, _)| t == id)).map_or_else(|| id.as_str().to_owned(), |(_, n)| n.clone())
-    };
-    let auto = k2::track_for(app, None)
-        .map(|id| name_of(&id))
-        .unwrap_or_default();
-    let shown = match &app.piano.spectrum_track {
-        Some(id) if tracks.iter().any(|(t, _)| t == id) => name_of(id),
-        _ => format!("auto: {auto}"),
-    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let r = egui::ComboBox::from_id_salt("k2-spoor")
-            .width(SIDE_W - 84.0)
-            .selected_text(RichText::new(shown).size(11.0))
-            .show_ui(ui, |ui| {
-                let mut pick = app.piano.spectrum_track.clone();
-                ui.selectable_value(&mut pick, None, format!("Automatisch ({auto})"));
-                for (id, name) in &tracks {
-                    ui.selectable_value(&mut pick, Some(id.clone()), name);
-                }
-                app.piano.spectrum_track = pick;
-            });
-        r.response
-            .on_hover_text("Van welk spoor het spectrum boven de toetsen is (automatisch: het solo-spoor)");
         clean_toggle(app, ui);
     });
     source_and_speed(app, ui);
@@ -351,18 +325,78 @@ fn source_and_speed(app: &mut MaatwerkApp, ui: &mut Ui) {
 /// The "opgekuist" toggle's accessible label (off = ruw).
 pub const CLEAN_LABEL: &str = "Spectrum opgekuist";
 
-/// "opgekuist": on = the fundamentals, off = the raw spectrum (setting `k2_clean`).
+/// Height of the row of track chips above the spectrum.
+const CHIPS_H: f32 = 18.0;
+
+/// The tracks as chips in their mixer colour (user, 11 dec.: the menu did not show which track the notes are of):
+/// the one analysed is filled; "auto" (the solo track, else the EQ panel's, else the first stem) is filled grey
+/// while it chooses.
+fn track_chips(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let all = app.ctrl.state.project.tracks.clone();
+    let tracks: Vec<(TrackId, String, Color32)> = (app.ctrl.mixer_tracks().into_iter())
+        .filter(|t| app.ctrl.loaded_tracks.contains(&t.id))
+        .map(|t| {
+            (
+                t.id.clone(),
+                t.display_name().to_owned(),
+                theme::track_color(&all, t),
+            )
+        })
+        .collect();
+    if tracks.is_empty() {
+        return;
+    }
+    let picked = (app.piano.spectrum_track.clone()).filter(|id| tracks.iter().any(|(t, _, _)| t == id));
+    let auto = k2::track_for(app, None);
+    let effective = picked.clone().or_else(|| auto.clone());
+    let auto_name = (auto.as_ref())
+        .and_then(|id| tracks.iter().find(|(t, _, _)| t == id).map(|(_, n, _)| n.clone()))
+        .unwrap_or_default();
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.label(RichText::new("spoor").size(10.5).color(theme::TEXT3));
+    let r = chip(ui, "auto", picked.is_none(), theme::TEXT3).on_hover_text(format!(
+        "Automatisch: het solo-spoor, anders het spoor van het EQ-paneel, anders de eerste stem (nu {auto_name})"
+    ));
+    if r.clicked() {
+        app.piano.spectrum_track = None;
+    }
+    for (id, name, color) in &tracks {
+        let on = effective.as_ref() == Some(id);
+        let r = chip(ui, name, on, *color).on_hover_text(format!("Het spectrum van {name}"));
+        if r.clicked() {
+            app.piano.spectrum_track = Some(id.clone());
+        }
+    }
+}
+
+/// A small rounded toggle in `color`: filled when `on` (dark text), else outlined in that colour.
+fn chip(ui: &mut Ui, text: &str, on: bool, color: egui::Color32) -> egui::Response {
+    let label = RichText::new(text)
+        .size(10.5)
+        .color(if on { theme::BG } else { color });
+    let r = ui
+        .scope(|ui| {
+            // The column's rows are 22 high; a chip is lower.
+            ui.spacing_mut().interact_size.y = 17.0;
+            ui.add(
+                egui::Button::new(label)
+                    .fill(if on { color } else { egui::Color32::TRANSPARENT })
+                    .stroke(Stroke::new(1.0, color.gamma_multiply(if on { 1.0 } else { 0.6 })))
+                    .corner_radius(9.0)
+                    .min_size(vec2(0.0, 17.0)),
+            )
+        })
+        .inner;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    r
+}
+
 fn clean_toggle(app: &mut MaatwerkApp, ui: &mut Ui) {
     let clean = app.ctrl.settings.k2_clean;
-    let r = ui
-        .add(egui::Button::selectable(
-            clean,
-            RichText::new("opgekuist").size(11.0),
-        ))
-        .on_hover_text(
-            "Aan: de grondtonen, boventonen weggerekend (een echt gespeelde octaaf blijft staan), het ruwe \
+    let r = chip(ui, "opgekuist", clean, theme::ACCENT_SOFT).on_hover_text(
+        "Aan: de grondtonen, boventonen weggerekend (een echt gespeelde octaaf blijft staan), het ruwe \
              spectrum vaag erachter. Uit: ruw, alles wat klinkt",
-        );
+    );
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, clean, CLEAN_LABEL));
     if r.clicked() {
         app.ctrl.settings.k2_clean = !clean;
@@ -406,17 +440,34 @@ fn keys(app: &mut MaatwerkApp, ui: &mut Ui, height: f32, wanted: Option<&Key>) -
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         let mut peaks = Vec::new();
-        let keys_h =
-            if strip_h >= STRIP_MIN_H && (!app.ctrl.is_web() || app.ctrl.selection_spectrum.is_remote()) {
-                let (strip, _) = ui.allocate_exact_size(vec2(w, strip_h), Sense::hover());
-                app.piano.strip_rect = Some(strip);
-                let keyboard = Rect::from_min_size(pos2(strip.left(), strip.bottom() + 4.0), vec2(w, keys_h));
-                peaks = paint_strip(app, ui, strip, keyboard, wanted);
-                keys_h
-            } else {
-                app.piano.strip_rect = None;
-                height
-            };
+        let keys_h = if strip_h - CHIPS_H - 4.0 >= STRIP_MIN_H
+            && (!app.ctrl.is_web() || app.ctrl.selection_spectrum.is_remote())
+        {
+            // Which track the spectrum is of, as chips in the mixer colours (user, 11 dec.); more than fit (a
+            // 6-stem model in a narrow window) scroll sideways instead of running into the close column.
+            ui.allocate_ui_with_layout(
+                vec2(w, CHIPS_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("klavier-sporen")
+                        .max_width(w)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| track_chips(app, ui));
+                        });
+                },
+            );
+            let strip_h = strip_h - CHIPS_H - 4.0;
+            let (strip, _) = ui.allocate_exact_size(vec2(w, strip_h), Sense::hover());
+            app.piano.strip_rect = Some(strip);
+            let keyboard = Rect::from_min_size(pos2(strip.left(), strip.bottom() + 4.0), vec2(w, keys_h));
+            peaks = paint_strip(app, ui, strip, keyboard, wanted);
+            keys_h
+        } else {
+            app.piano.strip_rect = None;
+            height
+        };
         keyboard(app, ui, w, keys_h, &peaks)
     })
     .inner

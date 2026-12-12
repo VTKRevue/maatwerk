@@ -4,7 +4,7 @@
 <h1>Logboek</h1>
 <table>
   {% for e in entries %}
-  <tr><td class="muted" style="white-space:nowrap">{{ e.at|date:"j M H:i" }}</td><td>{{ e.actor.full_name|default:"–" }}</td><td>{{ e.text }}</td></tr>
+  <tr><td class="muted" style="white-space:nowrap">{{ e.at|date:"j M H:i" }}</td><td>{{ e.actor.full_name|default:e.actor_name|default:"–" }}</td><td>{{ e.text }}</td></tr>
   {% empty %}
   <tr><td class="muted">Nog niets.</td></tr>
   {% endfor %}

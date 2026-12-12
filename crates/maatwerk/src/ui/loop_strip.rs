@@ -258,7 +258,7 @@ pub fn widgets(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
         body.context_menu(|ui| menu(app, ui, p.index));
     }
     // F2: rename the pill under the pointer, else the saved loop that is active.
-    let f2 = !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::F2));
+    let f2 = !ui.ctx().text_edit_focused() && !app.modal_open() && ui.input(|i| i.key_pressed(egui::Key::F2));
     if f2 && app.loop_strip.rename.is_none() {
         let st = &app.ctrl.state;
         let active = st.active_loop.as_ref();
@@ -304,6 +304,11 @@ fn menu(app: &mut MaatwerkApp, ui: &mut Ui, index: usize) {
             start: a.start,
             end: a.end,
         });
+        ui.close();
+    }
+    // The browser version: a link to this loop (web extras phase D).
+    if app.ctrl.is_web() && ui.button(super::link_dialog::MENU_ROW).clicked() {
+        super::link_dialog::open(app, super::link_dialog::At::Loop(l.start, l.end));
         ui.close();
     }
     ui.separator();

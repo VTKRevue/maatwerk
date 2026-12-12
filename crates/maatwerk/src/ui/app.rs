@@ -90,6 +90,12 @@ pub struct MaatwerkApp {
     pub package: super::package::PackageView,
     /// "Probleem melden…", the update check, the manual's link (phase 4a step 4).
     pub support: super::support::SupportView,
+    /// The browser version's "Probleem melden…" / "Idee voorstellen…" window (web extras phase C).
+    pub melding: Option<super::melding::MeldingView>,
+    /// The browser version's "Link kopiëren…" window (web extras phase D).
+    pub link_dialog: Option<super::link_dialog::LinkDialog>,
+    /// The "Rondleiding" (web extras phase E): its question, its step, where the window drew its parts.
+    pub tour: super::tour::Tour,
     /// Tests: what the next file dialog answers (no real dialog is opened).
     #[cfg(test)]
     pub dialog_answer: Option<Option<PathBuf>>,
@@ -201,6 +207,9 @@ impl MaatwerkApp {
             eq: eq::EqPanel::new(None),
             screen: None,
             text_focus_prev: false,
+            melding: None,
+            link_dialog: None,
+            tour: Default::default(),
             close_asked: false,
             close_confirmed: false,
             close_after_package: false,
@@ -261,6 +270,8 @@ impl MaatwerkApp {
         self.poll_dialog();
         super::support::start_update_check(self, &ctx);
         super::support::poll_update(self);
+        // The tour's keys first: while it shows, no other key reaches the window.
+        super::tour::begin_frame(self, &ctx);
         self.handle_keys(&ctx);
         #[cfg(unix)]
         self.poll_remote(&ctx);
@@ -285,7 +296,9 @@ impl MaatwerkApp {
             let banners = usize::from(self.ctrl.pending_grid.is_some())
                 + usize::from(self.ctrl.analysis_banner())
                 + usize::from(self.score.ask.is_some())
-                + usize::from(self.ctrl.stems_waiting());
+                + usize::from(self.ctrl.stems_waiting())
+                + usize::from(self.ctrl.web_newer_version().is_some())
+                + usize::from(self.ctrl.web_link_notice().is_some());
             let banner = banners as f32 * BANNER_H;
             let central_fixed = CENTRAL_MARGIN_Y + banner + timeline::fixed_h(&self.ctrl, ui.ctx());
             self.docked = self.docked_panel();
@@ -332,15 +345,24 @@ impl MaatwerkApp {
         super::show::windows(self, &ctx);
         super::package::windows(self, &ctx);
         super::support::problem_window(self, &ctx);
+        super::melding::window(self, &ctx);
+        super::link_dialog::window(self, &ctx);
+        menu::logout_question(self, &ctx);
         menu::install_window(self, &ctx);
         menu::redo_window(self, &ctx);
         super::empty_score::window(self, &ctx);
         settings::window(self, &ctx);
+        // A calibration only runs with its window open: closing Instellingen (button, ×, Esc) stops it.
+        if !self.settings_open && self.ctrl.calibration.is_some() {
+            self.ctrl.finish_calibration(false);
+        }
         settings::persist(self, &ctx);
         self.shortcuts_overlay(&ctx);
         self.loading_overlay(&ctx);
         self.close_guard(&ctx);
         self.toasts(&ctx);
+        // Last: over everything, with the areas drawn this frame.
+        super::tour::show(self, &ctx);
         self.window_title(&ctx);
         self.schedule_repaint(&ctx);
         self.text_focus_prev = ctx.text_edit_focused();
@@ -432,6 +454,15 @@ impl MaatwerkApp {
 
     // ------------------------------------------------------------------------------------------ keys
 
+    /// A modal window that reads its own keys is open (a problem report, a melding, "Link kopiëren", the logout
+    /// question): no key reaches the app or another window behind it (review fix 4).
+    pub fn modal_open(&self) -> bool {
+        self.support.problem.is_some()
+            || self.melding.is_some()
+            || self.link_dialog.is_some()
+            || self.ctrl.web.as_ref().is_some_and(|w| w.logout_ask)
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
         if self.ctrl.state.view.shortcuts_open {
@@ -466,18 +497,20 @@ impl MaatwerkApp {
                     (egui::Key::ArrowUp, true) => OVERLAY_LINE,
                     (egui::Key::PageDown, true) => -page,
                     (egui::Key::PageUp, true) => page,
-                    (egui::Key::End, true) => -1e5,
-                    (egui::Key::Home, true) => 1e5,
+                    (egui::Key::End, true) if !text_focus => -1e5,
+                    (egui::Key::Home, true) if !text_focus => 1e5,
                     _ => 0.0,
                 };
-                if dy != 0.0 && !text_focus {
+                // The search field has the focus: the arrows and pages still scroll (Home/End are the field's).
+                if dy != 0.0 {
                     self.key_edit.scroll += dy;
                     consumed.push(p.index);
                     continue;
                 }
             }
-            // The "… opnieuw" confirmation has the keyboard: its window reads Enter (start) and Esc (cancel).
-            if self.ctrl.analysis.redo_confirm.is_some() {
+            // The "… opnieuw" confirmation has the keyboard: its window reads Enter (start) and Esc (cancel). So do
+            // the modal windows (their Esc closes them, not a window behind them).
+            if self.ctrl.analysis.redo_confirm.is_some() || self.modal_open() {
                 continue;
             }
             // The project's dialogs and window close on Esc (a field being edited takes its Esc first).
@@ -489,9 +522,14 @@ impl MaatwerkApp {
                 consumed.push(p.index);
                 continue;
             }
-            // The settings window closes on Esc (a field being edited takes its Esc first).
+            // The settings window closes on Esc (a field being edited takes its Esc first); a calibration running
+            // in it stops first.
             if self.settings_open && p.key == egui::Key::Escape && !text_focus {
-                self.settings_open = false;
+                if self.ctrl.calibration.is_some() {
+                    self.ctrl.finish_calibration(false);
+                } else {
+                    self.settings_open = false;
+                }
                 consumed.push(p.index);
                 continue;
             }
@@ -506,12 +544,26 @@ impl MaatwerkApp {
                 continue;
             }
             // A text field, the "Bewaar als…" dialog or a package dialog has the keyboard.
-            if text_focus
-                || self.eq.saving()
-                || super::package::dialog_open(self)
-                || self.support.problem.is_some()
-            {
+            if text_focus || self.eq.saving() || super::package::dialog_open(self) {
                 continue;
+            }
+            // Modal: calibrating the latency (settings): T taps along with the click, Esc stops.
+            if self.ctrl.calibration.is_some() && p.modifiers.is_none() {
+                match p.key {
+                    egui::Key::T => {
+                        if !p.repeat {
+                            self.ctrl.calibration_tap();
+                        }
+                        consumed.push(p.index);
+                        continue;
+                    }
+                    egui::Key::Escape => {
+                        self.ctrl.finish_calibration(false);
+                        consumed.push(p.index);
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             // Modal: tap mode (T2).
             if self.ctrl.taps.is_some() && p.modifiers.is_none() {
@@ -546,6 +598,17 @@ impl MaatwerkApp {
                 consumed.push(p.index);
                 continue;
             }
+            // The browser version's start screen: Enter goes on with the last song (web extras phase D).
+            if p.key == egui::Key::Enter
+                && p.modifiers.is_none()
+                && !self.ctrl.has_session()
+                && !self.ctrl.loading()
+                && self.ctrl.is_web()
+            {
+                self.ctrl.web_continue();
+                consumed.push(p.index);
+                continue;
+            }
             let Some(c) = input::chord(p.key, p.modifiers) else {
                 continue;
             };
@@ -571,6 +634,8 @@ impl MaatwerkApp {
                 self.focus_cmd = true;
                 continue;
             }
+            let now = self.ctrl.now();
+            self.ctrl.usage.count(crate::usage::Feature::Sneltoets, now);
             let fx = self.ctrl.run_action(action);
             self.apply_effect(fx);
         }
@@ -688,7 +753,7 @@ impl MaatwerkApp {
         let show_name = super::show::show_file_name(&self.show_view.new_title).unwrap_or_default();
         let show_dir = self.ctrl.new_show_folder();
         let (score_dir, score_name) = self.empty_score_default();
-        let package_dest = self.ctrl.package_dest();
+        let package_dest = self.ctrl.package_dest(self.package.pending_no_audio());
         let unpack_parent = (self.ctrl.package.ask_unpack.as_ref())
             .map(|a| a.parent.clone())
             .filter(|p| p.is_dir());
@@ -880,6 +945,16 @@ impl MaatwerkApp {
         };
         match scene {
             Scene::Plain => {}
+            Scene::Tour(n) => {
+                self.apply_scene(Scene::Notes);
+                run(self, "63-66");
+                self.ctrl.play_pause();
+                self.view.center_on_bars = Some((55, 77));
+                match n {
+                    0 => super::tour::ask(self),
+                    n => super::tour::start_at(self, usize::from(n) - 1),
+                }
+            }
             Scene::PianoStill => self.ctrl.state.view.piano_open = true,
             Scene::MainWindow
             | Scene::Shortcuts
@@ -1219,6 +1294,31 @@ impl MaatwerkApp {
     // ------------------------------------------------------------------------------------------ pieces
 
     fn banner(&mut self, ui: &mut Ui) {
+        version_bar(self, ui);
+        // A link's speed and mix, in force for now (web extras phase D).
+        if let Some(text) = self.ctrl.web_link_notice() {
+            Frame::new()
+                .fill(theme::ACCENT_BG)
+                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
+                .corner_radius(8)
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Deze link zette: {text} —")).color(theme::ACCENT_SOFT))
+                            .on_hover_text(
+                                "Enkel voor nu: je eigen instellingen blijven bewaard, tenzij je zelf iets verandert.",
+                            );
+                        if ui
+                            .button(LINK_RESTORE)
+                            .on_hover_text("Terug naar je eigen snelheid en sporen")
+                            .clicked()
+                        {
+                            self.ctrl.web_link_restore();
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
         score::banner(self, ui);
         if self.ctrl.analysis_banner() {
             Frame::new()
@@ -1637,6 +1737,37 @@ const CENTRAL_MARGIN_Y: f32 = 16.0;
 const CENTRAL_MARGIN_X: f32 = 16.0;
 /// Height of one banner (refined grid, analysis installation): frame + spacing.
 const BANNER_H: f32 = 44.0;
+
+/// The link notice's button (web extras phase D).
+pub const LINK_RESTORE: &str = "Terugzetten";
+/// The version bar's button (web extras phase D).
+pub const RELOAD: &str = "Herladen";
+
+/// The browser version's quiet bar when the server has a newer version of the app (web extras phase D): "Herladen"
+/// saves and reloads the page.
+pub fn version_bar(app: &mut MaatwerkApp, ui: &mut Ui) {
+    if app.ctrl.web_newer_version().is_none() {
+        return;
+    }
+    Frame::new()
+        .fill(theme::SURFACE2)
+        .stroke(Stroke::new(1.0, theme::BORDER2))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Er is een nieuwe versie van Maatwerk —").color(theme::TEXT));
+                if ui
+                    .button(RELOAD)
+                    .on_hover_text("Je wijzigingen worden eerst bewaard")
+                    .clicked()
+                {
+                    app.ctrl.web_page(super::controller::PageRequest::Reload);
+                }
+            });
+        });
+    ui.add_space(6.0);
+}
 
 /// No desktop surfaces without unix (B3; `ui::remote` has the real ones).
 #[cfg(not(unix))]

@@ -133,14 +133,16 @@ impl Controller {
     }
 
     /// Where "Pakket maken" proposes to save: the show file's folder, `<title>.maatwerkpakket`.
-    pub fn package_dest(&self) -> Option<(PathBuf, String)> {
+    pub fn package_dest(&self, no_audio: bool) -> Option<(PathBuf, String)> {
         let o = self.show.as_ref()?;
         let dir = o.path.parent()?.to_path_buf();
-        let name = format!(
-            "{}.{}",
-            package::safe_name(&o.show.title, "Project"),
-            show::PACKAGE_EXTENSION
-        );
+        let title = package::safe_name(&o.show.title, "Project");
+        // Its own name: the update for the server never takes the place of the band members' package.
+        let name = if no_audio {
+            format!("{title} (zonder audio).{}", show::PACKAGE_EXTENSION)
+        } else {
+            format!("{title}.{}", show::PACKAGE_EXTENSION)
+        };
         Some((dir, name))
     }
 

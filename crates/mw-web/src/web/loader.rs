@@ -4,6 +4,12 @@
 //! original is decoded (its length is the song's), each track's PCM goes to the worker as soon as it is decoded
 //! (handed over, not copied), envelope back. Progress goes to the UI as `WebEvent::Progress`; a newer request
 //! makes an older one silent.
+//!
+//! The original (web extras phase B): a song whose project hides it, that has stems and whose length the package
+//! records (`data::recorded_frames`) opens without it; the song's length is then the recorded one for every
+//! track. Once the user shows it the app asks for it (`WebHost::request_original`): downloaded, decoded, converted
+//! in the worker while the song plays on, and added to the engine without stopping (`{t:"addTracks"}`), then
+//! `WebEvent::Original`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +18,6 @@ use std::rc::Rc;
 use futures_util::FutureExt;
 use futures_util::future::try_join_all;
 use js_sys::{ArrayBuffer, Float32Array, Function, Promise, Reflect};
-use mw_core::project::Project;
 use serde::Serialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -22,7 +27,8 @@ use super::api::{self, WebEvent, WebShow, WebShowSong, WebSong, WebTrack};
 use super::engine::SongTracks;
 use super::{Runtime, Store, emit, js_err, log, now_ms, rt};
 use crate::data::{
-    self, Index, IndexShow, Manifest, PlannedTrack, fit_envelope, manifest_path, plan_tracks, shift_at_rate,
+    self, Index, IndexShow, Manifest, PlannedTrack, fit_envelope, manifest_path, plan_tracks,
+    recorded_frames, shift_at_rate, split_original,
 };
 
 #[wasm_bindgen]
@@ -47,6 +53,22 @@ pub(crate) struct State {
     pub loads: Vec<LoadReport>,
     /// The index could not be read.
     pub index_error: Option<String>,
+    /// The audio engine stopped for good ([`engine_dead`]): why. Every load fails at once.
+    pub dead: Option<String>,
+    /// The original the open song was loaded without (it was hidden), for [`api::WebHost::request_original`].
+    deferred: Option<Deferred>,
+}
+
+/// An original left out of a song's load (web extras phase B).
+#[derive(Debug, Clone)]
+struct Deferred {
+    /// `<show id>/<song key>`.
+    song: String,
+    /// The song's request ([`State::seq`]): a newer request makes the original's load stop.
+    seq: u64,
+    track: PlannedTrack,
+    /// The song's length (frames at the AudioContext's rate): the original is cut/padded to it.
+    frames: u64,
 }
 
 /// How long a load took (ms since the request), for the self-test and the `?debug=1` overlay.
@@ -66,6 +88,9 @@ pub(crate) struct LoadReport {
     pub tracks: Vec<TrackReport>,
     /// The project was the user's own copy from the store.
     pub own_copy: bool,
+    /// Whether the original came with the song (`"mee"`), was left out (`"later"`: hidden, web extras phase B), or
+    /// this is its load after the user showed it (`"nadien"`).
+    pub original: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,50 +104,104 @@ pub(crate) struct TrackReport {
     pub env_ms: f64,
 }
 
-/// The UI's host on the web.
-#[derive(Debug, Clone, Copy)]
-pub struct Host;
+/// Stems decoded or in the engine at once, besides the original (review of the web client: every track decoded at
+/// once held ≈ 128 MB of f32 per 5:35 track, 8 tracks ≈ 1 GB, while the engine converts one at a time).
+const STEMS_AT_ONCE: usize = 3;
 
-impl api::WebHost for Host {
-    fn k2(&self) -> Option<Box<dyn maatwerk::ui::selection_spectrum::K2Remote>> {
-        Some(Box::new(super::k2::WebK2))
+/// A counting gate for the stems' decodes: a [`Permit`] is held from the decode until the engine sent the track's
+/// envelope back (its PCM is then in the engine's store).
+struct Gate {
+    free: std::cell::Cell<usize>,
+    waiting: RefCell<std::collections::VecDeque<std::task::Waker>>,
+}
+
+impl Gate {
+    fn new(n: usize) -> Rc<Gate> {
+        Rc::new(Gate {
+            free: std::cell::Cell::new(n),
+            waiting: RefCell::new(std::collections::VecDeque::new()),
+        })
     }
 
-    fn request_song(&self, show_id: &str, key: &str) {
-        let rt = rt();
-        let seq = {
-            let mut l = rt.loader.borrow_mut();
-            l.seq += 1;
-            l.seq
-        };
-        // While a song plays, the ring is at its deepest until the worker installed this one.
-        rt.audio.load_started(&format!("{show_id}/{key}"));
-        let (show_id, key) = (show_id.to_owned(), key.to_owned());
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) = load_song(&show_id, &key, seq).await
-                && current(seq)
-            {
-                super::rt().audio.load_failed();
-                log(&format!("mw-web: {show_id}/{key}: {e}"));
-                emit(WebEvent::Error(e));
+    async fn enter(self: &Rc<Gate>) -> Permit {
+        std::future::poll_fn(|cx| {
+            if self.free.get() > 0 {
+                self.free.set(self.free.get() - 1);
+                std::task::Poll::Ready(())
+            } else {
+                self.waiting.borrow_mut().push_back(cx.waker().clone());
+                std::task::Poll::Pending
             }
-        });
-    }
-
-    fn store(&self) -> Rc<dyn Store> {
-        store()
+        })
+        .await;
+        Permit(Rc::clone(self))
     }
 }
 
-/// The browser's `localStorage`; a store in memory (nothing kept) when the browser refuses it.
-pub(crate) fn store() -> Rc<dyn Store> {
-    match maatwerk::store::LocalStorage::new() {
-        Some(s) => Rc::new(s),
-        None => {
-            log("mw-web: no localStorage: nothing is kept after this page closes");
-            Rc::new(maatwerk::store::MemStore::new())
+struct Permit(Rc<Gate>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.free.set(self.0.free.get() + 1);
+        if let Some(w) = self.0.waiting.borrow_mut().pop_front() {
+            w.wake();
         }
     }
+}
+
+/// Loads song `key` of show `show_id` (`WebHost::request_song`).
+pub(crate) fn request_song(show_id: &str, key: &str) {
+    let rt = rt();
+    if let Some(why) = rt.loader.borrow().dead.clone() {
+        emit(WebEvent::Error(why));
+        return;
+    }
+    let seq = {
+        let mut l = rt.loader.borrow_mut();
+        l.seq += 1;
+        l.seq
+    };
+    // While a song plays, the ring is at its deepest until the worker installed this one.
+    rt.audio.load_started(&format!("{show_id}/{key}"));
+    let (show_id, key) = (show_id.to_owned(), key.to_owned());
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = load_song(&show_id, &key, seq).await
+            && current(seq)
+        {
+            super::rt().audio.load_failed();
+            log(&format!("mw-web: {show_id}/{key}: {e}"));
+            emit(WebEvent::Error(e));
+        }
+    });
+}
+
+/// Loads the original of the open song (`WebHost::request_original`).
+pub(crate) fn request_original(show_id: &str, key: &str) {
+    let (show_id, key) = (show_id.to_owned(), key.to_owned());
+    wasm_bindgen_futures::spawn_local(async move {
+        let song = format!("{show_id}/{key}");
+        let result = load_original(&song).await;
+        if let Err(e) = &result {
+            log(&format!("mw-web: {song}: original: {e}"));
+        }
+        // A song asked for since then: its load says what happens; this one is forgotten.
+        if !e_superseded(&result) {
+            emit(WebEvent::Original { show_id, key, result });
+        }
+    });
+}
+
+/// Marks a load that a newer request replaced (nothing to tell the user).
+const SUPERSEDED: &str = "vervangen door een nieuwer verzoek";
+
+fn e_superseded<T>(r: &Result<T, String>) -> bool {
+    matches!(r, Err(e) if e == SUPERSEDED)
+}
+
+/// The browser's `localStorage` (a store in memory when the browser refuses it), its synced keys kept on the
+/// server too (`super::sync`).
+pub(crate) fn store() -> Rc<dyn Store> {
+    super::sync::store()
 }
 
 fn current(seq: u64) -> bool {
@@ -132,6 +211,19 @@ fn current(seq: u64) -> bool {
 /// Number of song requests so far (the self-test asks for a song only if the UI did not).
 pub(crate) fn requests() -> u64 {
     rt().loader.borrow().seq
+}
+
+/// `main.js`'s `window.__mwFetch(url, as)`: the download with a stall timeout and messages for the user (a
+/// logged-out session, a lost connection). `None` when the page has no such helper (the engine test page).
+async fn page_fetch(url: &str, as_: &str) -> Option<Result<JsValue, String>> {
+    let window = web_sys::window()?;
+    let f = Reflect::get(&window, &"__mwFetch".into()).ok()?;
+    let f = f.dyn_ref::<Function>()?;
+    let p = match f.call2(&JsValue::NULL, &url.into(), &as_.into()) {
+        Ok(p) => p,
+        Err(e) => return Some(Err(js_err(e))),
+    };
+    Some(JsFuture::from(Promise::from(p)).await.map_err(js_err))
 }
 
 async fn fetch(url: &str) -> Result<web_sys::Response, String> {
@@ -148,6 +240,9 @@ async fn fetch(url: &str) -> Result<web_sys::Response, String> {
 }
 
 pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
+    if let Some(r) = page_fetch(url, "text").await {
+        return r?.as_string().ok_or_else(|| format!("{url}: geen tekst"));
+    }
     let resp = fetch(url).await?;
     let text = JsFuture::from(resp.text().map_err(js_err)?)
         .await
@@ -156,6 +251,9 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
 }
 
 async fn fetch_bytes(url: &str) -> Result<ArrayBuffer, String> {
+    if let Some(r) = page_fetch(url, "bytes").await {
+        return r?.dyn_into().map_err(|_| format!("{url}: geen data"));
+    }
     let resp = fetch(url).await?;
     JsFuture::from(resp.array_buffer().map_err(js_err)?)
         .await
@@ -201,6 +299,21 @@ pub(crate) async fn load_index() {
                 artist: s.artist.clone(),
             })
             .collect(),
+        pakketten: (show.pakketten.iter())
+            .map(|p| api::WebPackage {
+                id: p.id,
+                klaar: p.klaar.clone(),
+                wijzigingen: (p.wijzigingen.iter())
+                    .map(|c| api::WebChange {
+                        key: c.key.clone(),
+                        titel: c.titel.clone(),
+                        wat: c.wat.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        premiere: show.premiere.clone(),
+        vorige: show.vorige,
     }));
 }
 
@@ -210,17 +323,28 @@ struct Progress {
     title: String,
     done: usize,
     total: usize,
+    /// The original fetched after its song opened (`<show id>`, `<song key>`): its own progress event, no overlay.
+    original: Option<(String, String)>,
 }
 
 impl Progress {
     fn step(&mut self, what: &str) {
         self.done += 1;
-        if current(self.seq) {
-            emit(WebEvent::Progress {
-                label: format!("{}: {what}", self.title),
-                fraction: self.done as f32 / self.total as f32,
-            });
+        if !current(self.seq) {
+            return;
         }
+        let fraction = self.done as f32 / self.total as f32;
+        emit(match &self.original {
+            Some((show_id, key)) => WebEvent::OriginalProgress {
+                show_id: show_id.clone(),
+                key: key.clone(),
+                fraction,
+            },
+            None => WebEvent::Progress {
+                label: format!("{}: {what}", self.title),
+                fraction,
+            },
+        });
     }
 }
 
@@ -246,17 +370,15 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
         title: title.clone(),
         done: 0,
         total: 1,
+        original: None,
     }));
 
-    // The user's own copy (sections, loops, mixer, …) wins over the base on the server.
-    // TODO(W2): when the base is newer than the copy, merge with the package update logic.
-    let own = api::stored_project(&*store(), show_id, key);
-    let own_copy = own.is_some();
-    let project = match own {
-        Some(p) => p,
-        None => Project::from_json_str(&fetch_text(&show.url(&entry.path)).await?)
-            .map_err(|e| format!("{}: {e}", entry.path))?,
-    };
+    // The base on the server, always: the files to load are its (a copy of an older package may point at audio and
+    // stems the server no longer has). The user's own copy (sections, loops, mixer, …) is brought onto it
+    // (`api::open_song`: a newer package's grid and sections as the desktop's package update does).
+    let base_text = fetch_text(&show.url(&entry.path)).await?;
+    let (project, own_copy) =
+        api::open_song(&*store(), show_id, key, &base_text).map_err(|e| format!("{}: {e}", entry.path))?;
     let manifest: Option<Manifest> = match manifest_path(&entry.path, &project) {
         Some(path) => match fetch_text(&show.url(&path)).await {
             Ok(text) => Some(serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?),
@@ -271,6 +393,18 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
     if plan.is_empty() {
         return Err(format!("{title}: geen audio gevonden."));
     }
+    let song = format!("{show_id}/{key}");
+    let rate = rt.audio.rate;
+    // The song's length as the package records it; a hidden original then waits until it is shown.
+    let recorded = recorded_frames(&project, manifest.as_ref(), rate);
+    let (plan, deferred) = split_original(&project, plan, recorded.is_some());
+    let original_mode = if deferred.is_some() { "later" } else { "mee" };
+    rt.loader.borrow_mut().deferred = deferred.map(|track| Deferred {
+        song: song.clone(),
+        seq,
+        track,
+        frames: recorded.unwrap_or_default(),
+    });
     let project_ms = now_ms() - t0;
     {
         let mut p = progress.borrow_mut();
@@ -278,16 +412,21 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
         p.step("openen");
     }
 
-    let song = format!("{show_id}/{key}");
-    let rate = rt.audio.rate;
     // Download and decode every track at once (the browser decodes on its own threads). The aligned length is the
-    // original's (as `session.rs`), so its decode comes first; then each track goes to the worker with its shift
-    // and that length as soon as it is decoded: the worker converts while the others still decode, and the
-    // decoded f32 is not all held at once. Its envelope comes back of the shifted track.
+    // one the package records, else the original's (as `session.rs`), whose decode then comes first; each track
+    // goes to the worker with its shift and that length as soon as it is decoded: the worker converts while the
+    // others still decode, and the decoded f32 is not all held at once. Its envelope comes back of the shifted
+    // track. Stems wait for a place only when the length does not need them all (recorded, or the original's;
+    // without either it is the longest track's, which needs every decode first).
+    // A song loaded without its original gives the original's place to one more stem: as many decoded tracks at
+    // once as before (web extras phase B; with 3 the fourth stem's decode waited for the first conversion).
+    let at_once = STEMS_AT_ONCE + usize::from(!plan.iter().any(|t| t.original));
+    let gate = (recorded.is_some() || plan.iter().any(|t| t.original)).then(|| Gate::new(at_once));
     let decodes: Vec<_> = plan
         .iter()
         .map(|t| {
-            fetch_decode(&rt, show, t, t0, Rc::clone(&progress))
+            let gate = gate.as_ref().filter(|_| !t.original).map(Rc::clone);
+            fetch_decode(&rt, show, t, t0, Rc::clone(&progress), gate)
                 .boxed_local()
                 .shared()
         })
@@ -295,12 +434,13 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
     let original = plan.iter().position(|t| t.original);
     let all = decodes.clone();
     let length = async move {
-        match original {
-            Some(i) => all[i].clone().await.map(|d| d.report.frames),
-            None => {
+        match (recorded, original) {
+            (Some(n), _) => Ok(n),
+            (None, Some(i)) => all[i].clone().await.map(|d| u64::from(d.report.frames)),
+            (None, None) => {
                 let mut n = 0;
                 for d in all {
-                    n = n.max(d.await?.report.frames);
+                    n = n.max(u64::from(d.await?.report.frames));
                 }
                 Ok(n)
             }
@@ -313,9 +453,9 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
         let (rt, song, progress, length) = (&rt, &song, Rc::clone(&progress), length.clone());
         async move {
             let d = d.await?;
-            let frames = u64::from(length.await?);
+            let frames = length.await?;
             if !current(seq) {
-                return Err("vervangen door een nieuwer verzoek".to_owned());
+                return Err(SUPERSEDED.to_owned());
             }
             to_worker(rt, song, t, d, shift, frames, t0, progress).await
         }
@@ -325,7 +465,7 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
     if !current(seq) {
         return Ok(());
     }
-    let frames = u64::from(length.await?);
+    let frames = length.await?;
 
     let tracks = plan
         .iter()
@@ -358,6 +498,7 @@ async fn load_song(show_id: &str, key: &str, seq: u64) -> Result<(), String> {
         worker_ms: max(|r| r.env_ms),
         tracks: reports,
         own_copy,
+        original: original_mode,
     };
     log(&format!(
         "mw-web: {song} loaded: {} tracks, {:.1} MB, project {:.0} ms, downloads {:.0} ms, decoded {:.0} ms, in the \
@@ -395,6 +536,8 @@ struct Fetched {
     report: TrackReport,
     l: Float32Array,
     r: Option<Float32Array>,
+    /// A stem's place in the decode gate, until its envelope is back.
+    _permit: Option<Rc<Permit>>,
 }
 
 async fn fetch_decode(
@@ -403,6 +546,7 @@ async fn fetch_decode(
     t: &PlannedTrack,
     t0: f64,
     progress: Rc<RefCell<Progress>>,
+    gate: Option<Rc<Gate>>,
 ) -> Result<Fetched, String> {
     let url = show.url(&t.path);
     let buf = fetch_bytes(&url).await?;
@@ -410,6 +554,11 @@ async fn fetch_decode(
     super::step("gedownload", &t.path);
     let fetched_ms = now_ms() - t0;
     progress.borrow_mut().step("downloaden");
+    // The original decodes at once (every track waits for its length); a stem waits for a place.
+    let permit = match gate {
+        Some(g) => Some(Rc::new(g.enter().await)),
+        None => None,
+    };
     let decoded: Decoded = JsFuture::from(rt.audio.ctx.decode_audio_data(&buf).map_err(js_err)?)
         .await
         .map_err(|e| format!("{}: decoderen mislukt ({})", t.path, js_err(e)))?
@@ -435,6 +584,7 @@ async fn fetch_decode(
         },
         l,
         r,
+        _permit: permit,
     })
 }
 
@@ -451,7 +601,12 @@ async fn to_worker(
     t0: f64,
     progress: Rc<RefCell<Progress>>,
 ) -> Result<Loaded, String> {
-    let Fetched { mut report, l, r } = d;
+    let Fetched {
+        mut report,
+        l,
+        r,
+        _permit,
+    } = d;
     let env = expect_envelope(song, t.id.as_str());
     rt.audio.post_pcm(song, t.id.as_str(), (l, r), shift, len)?;
     let msg = JsFuture::from(env)
@@ -465,6 +620,140 @@ async fn to_worker(
     report.env_ms = now_ms() - t0;
     progress.borrow_mut().step("naar de engine");
     Ok(Loaded { report, envelope })
+}
+
+/// The original of `song` (`<show id>/<song key>`), which the song was loaded without (web extras phase B): one
+/// track's download, decode and conversion while the song plays on (the ring at its deepest meanwhile, as for a
+/// song's load), then added to the engine without stopping (`{t:"addTracks"}`) and to what a later `SetTracks`
+/// sends. Stops (with [`SUPERSEDED`]) when another song was asked for since.
+async fn load_original(song: &str) -> Result<WebTrack, String> {
+    let rt = rt();
+    let (deferred, index) = {
+        let l = rt.loader.borrow();
+        (l.deferred.clone(), l.index.clone())
+    };
+    let d = deferred
+        .filter(|d| d.song == song && current(d.seq))
+        .ok_or(SUPERSEDED)?;
+    if let Some(why) = rt.loader.borrow().dead.clone() {
+        return Err(why);
+    }
+    let (show_id, key) = song.split_once('/').ok_or("ongeldig nummer")?;
+    let show = index
+        .as_ref()
+        .and_then(|i| i.show(show_id))
+        .ok_or_else(|| format!("Show '{show_id}' staat niet op de server."))?;
+    let t0 = now_ms();
+    let progress = Rc::new(RefCell::new(Progress {
+        seq: d.seq,
+        title: String::new(),
+        done: 0,
+        total: 3,
+        original: Some((show_id.to_owned(), key.to_owned())),
+    }));
+    let raise = format!("{song}#origineel");
+    rt.audio.load_started(&raise);
+    let r = async {
+        let fetched = fetch_decode(&rt, show, &d.track, t0, Rc::clone(&progress), None).await?;
+        if !current(d.seq) {
+            return Err(SUPERSEDED.to_owned());
+        }
+        let loaded = to_worker(&rt, song, &d.track, fetched, 0, d.frames, t0, progress).await?;
+        if !current(d.seq) {
+            return Err(SUPERSEDED.to_owned());
+        }
+        add_to_engine(&rt, song, &d.track).await?;
+        Ok(loaded)
+    }
+    .await;
+    rt.audio.loaded(&raise);
+    let loaded = r?;
+    // A later `SetTracks` (the song installed again, e.g. changed on another device) sends it too.
+    if let Some(s) = rt.engine.borrow_mut().song.as_mut().filter(|s| s.song == song) {
+        s.tracks.push((d.track.id.clone(), d.track.role.clone(), 0));
+    }
+    rt.loader.borrow_mut().deferred = None;
+    let report = LoadReport {
+        song: song.to_owned(),
+        rate: rt.audio.rate,
+        bytes: loaded.report.bytes,
+        project_ms: 0.0,
+        fetch_ms: loaded.report.fetched_ms,
+        decode_ms: loaded.report.decoded_ms,
+        worker_ms: now_ms() - t0,
+        tracks: vec![loaded.report.clone()],
+        own_copy: false,
+        original: "nadien",
+    };
+    log(&format!(
+        "mw-web: {song}: original added: {:.1} MB, downloaded {:.0} ms, decoded {:.0} ms, in the engine {:.0} ms",
+        report.bytes / 1e6,
+        report.fetch_ms,
+        report.decode_ms,
+        report.worker_ms
+    ));
+    rt.loader.borrow_mut().loads.push(report);
+    if rt.params.debug {
+        overlay(&rt, None);
+    }
+    Ok(WebTrack {
+        id: d.track.id.clone(),
+        sample_rate: rt.audio.rate,
+        frames: d.frames,
+        envelope: fit_envelope(&loaded.envelope, rt.audio.rate, d.frames),
+    })
+}
+
+/// `{t:"addTracks", song, tracks:[{id, role, shift}]}` and the worker's answer (`added`, or an error of kind
+/// `add`).
+async fn add_to_engine(rt: &Runtime, song: &str, t: &PlannedTrack) -> Result<(), String> {
+    let key = pending_key(song, &format!("+{}", t.id.as_str()));
+    let answer = Promise::new(&mut |resolve, reject| {
+        rt.loader
+            .borrow_mut()
+            .pending
+            .insert(key.clone(), (resolve, reject));
+    });
+    let list = js_sys::Array::new();
+    list.push(&super::audio::obj(&[
+        ("id", t.id.as_str().into()),
+        ("role", t.role.as_str().into()),
+        ("shift", 0.0.into()),
+    ]));
+    rt.audio.post(&super::audio::obj(&[
+        ("t", "addTracks".into()),
+        ("song", song.into()),
+        ("tracks", list.into()),
+    ]));
+    JsFuture::from(answer)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("de engine weigerde het ({})", js_err(e)))
+}
+
+/// `{t:"added", song, ids}` / `{t:"error", kind:"add", song, ids, message}`: the worker's answer to `addTracks`.
+pub(crate) fn on_added(data: &JsValue, error: Option<&str>) {
+    let song = Reflect::get(data, &"song".into())
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    let ids = Reflect::get(data, &"ids".into())
+        .ok()
+        .map(|v| js_sys::Array::from(&v))
+        .unwrap_or_default();
+    for id in ids.iter().filter_map(|v| v.as_string()) {
+        let waiting = rt()
+            .loader
+            .borrow_mut()
+            .pending
+            .remove(&pending_key(&song, &format!("+{id}")));
+        if let Some((resolve, reject)) = waiting {
+            let _ = match error {
+                None => resolve.call1(&JsValue::NULL, data),
+                Some(e) => reject.call1(&JsValue::NULL, &JsValue::from_str(e)),
+            };
+        }
+    }
 }
 
 fn pending_key(song: &str, id: &str) -> String {
@@ -497,18 +786,52 @@ pub(crate) fn on_env(data: &JsValue) {
     }
 }
 
-/// The worker failed (`{t:"error"}`, a script error, or the worklet did not start): every load in progress
-/// stops with the message; without one, the UI shows it.
-pub(crate) fn worker_failed(message: &str) {
-    log(&format!("mw-web: engine: {message}"));
+/// The audio engine stopped for good (`{t:"error", kind:"fatal"}`: its module did not start or it trapped; the
+/// worker script did not load; the output worklet did not start): every load in progress and every later one fails
+/// at once, and the page says so over the UI (`main.js` `__mwCrash`: reload). `detail` is for the console and
+/// the report.
+pub(crate) fn engine_dead(detail: &str) {
     let rt = rt();
+    if rt.loader.borrow().dead.is_some() {
+        return;
+    }
+    log(&format!("mw-web: engine stopped: {detail}"));
+    let message = "De audio-engine is vastgelopen: herlaad de pagina.".to_owned();
+    rt.loader.borrow_mut().dead = Some(message.clone());
+    rt.audio.load_failed();
     let waiting: Vec<_> = rt.loader.borrow_mut().pending.drain().collect();
-    if waiting.is_empty() {
-        emit(WebEvent::Error(message.to_owned()));
-    }
     for (_, (_, reject)) in waiting {
-        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(message));
+        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&message));
     }
+    emit(WebEvent::Error(message));
+    if let Some(window) = web_sys::window()
+        && let Ok(f) = Reflect::get(&window, &"__mwCrash".into())
+        && let Some(f) = f.dyn_ref::<Function>()
+    {
+        let _ = f.call2(&JsValue::NULL, &"engine".into(), &detail.into());
+    }
+}
+
+/// The engine refused a track it was converting (`{t:"error", kind:"load", song, id}`): that track's load fails.
+pub(crate) fn track_failed(song: &str, id: &str, message: &str) {
+    log(&format!("mw-web: {song}: track {id}: {message}"));
+    let waiting = rt().loader.borrow_mut().pending.remove(&pending_key(song, id));
+    if let Some((_, reject)) = waiting {
+        let _ = reject.call1(
+            &JsValue::NULL,
+            &JsValue::from_str(&format!("spoor {id}: {message}")),
+        );
+    }
+}
+
+/// The engine could not install a loaded song (`{t:"error", kind:"tracks"}`): the song does not open; the ring
+/// goes back to its normal depth (it was raised for the load).
+pub(crate) fn tracks_failed(message: &str) {
+    log(&format!("mw-web: {message}"));
+    rt().audio.load_failed();
+    emit(WebEvent::Error(format!(
+        "Het nummer kon niet geopend worden ({message})."
+    )));
 }
 
 /// The worker's `stats` message (`engine-worker.js`, once per second) as the overlay's lines.
@@ -570,10 +893,11 @@ pub(crate) fn overlay(rt: &Runtime, stats: Option<&serde_json::Value>) {
     }
     if let Some(l) = rt.loader.borrow().loads.last() {
         text.push_str(&format!(
-            "{}: {} sporen, {:.0} MB, downloaden {:.0} ms, decoderen {:.0} ms, engine {:.0} ms\n",
+            "{}: {} sporen, {:.0} MB (origineel {}), downloaden {:.0} ms, decoderen {:.0} ms, engine {:.0} ms\n",
             l.song,
             l.tracks.len(),
             l.bytes / 1e6,
+            l.original,
             l.fetch_ms,
             l.decode_ms,
             l.worker_ms

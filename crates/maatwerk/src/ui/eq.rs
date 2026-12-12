@@ -261,6 +261,62 @@ fn tooltip_text(b: &EqBand) -> String {
 
 // ------------------------------------------------------------------------------------------------- presets
 
+/// The kind of track a preset is for (user, 11 dec.: "hi-hat weg" only makes sense on the drums): its tab lists
+/// it first, the others under "Andere sporen". Stored as `"spoor"` in the preset's JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetFor {
+    Vocals,
+    Drums,
+    Bass,
+    Other,
+    Master,
+}
+
+impl PresetFor {
+    const ALL: [PresetFor; 5] = [Self::Vocals, Self::Drums, Self::Bass, Self::Other, Self::Master];
+
+    /// The value in the JSON (Dutch, as the mixer names the tracks).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Vocals => "zang",
+            Self::Drums => "drums",
+            Self::Bass => "bas",
+            Self::Other => "rest",
+            Self::Master => "master",
+        }
+    }
+
+    /// The preset menu's hover text for a preset of another track ("Voor de bas").
+    pub fn hover(self) -> &'static str {
+        match self {
+            Self::Vocals => "Voor het zangspoor",
+            Self::Drums => "Voor de drums",
+            Self::Bass => "Voor de bas",
+            Self::Other => "Voor het rest-spoor",
+            Self::Master => "Voor de master",
+        }
+    }
+
+    fn parse(s: &str) -> Option<PresetFor> {
+        Self::ALL.into_iter().find(|k| k.name() == s)
+    }
+
+    /// What `target` is (the original and extra stems: none, every preset is as good there).
+    pub fn of(target: &EqTarget, tracks: &[mw_core::Track]) -> Option<PresetFor> {
+        use mw_core::TrackRole as R;
+        match target {
+            EqTarget::Master => Some(Self::Master),
+            EqTarget::Track(id) => match tracks.iter().find(|t| &t.id == id).map(|t| &t.role) {
+                Some(R::Vocals) => Some(Self::Vocals),
+                Some(R::Drums) => Some(Self::Drums),
+                Some(R::Bass) => Some(Self::Bass),
+                Some(R::Other) => Some(Self::Other),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// A named EQ chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preset {
@@ -270,6 +326,8 @@ pub struct Preset {
     pub eq: Eq,
     /// One of the built-in examples (not a file).
     pub builtin: bool,
+    /// The kind of track it is for (`None`: any).
+    pub kind: Option<PresetFor>,
 }
 
 fn chain(bands: Vec<EqBand>) -> Eq {
@@ -284,14 +342,16 @@ fn chain(bands: Vec<EqBand>) -> Eq {
 fn builtin_presets() -> Vec<Preset> {
     use CutSlope::{Db12, Db24};
     use EqBand::{Bell, HighCut, HighShelf, LowCut};
-    let p = |name: &str, bands| Preset {
+    let p = |name: &str, kind, bands| Preset {
         name: name.to_owned(),
         eq: chain(bands),
         builtin: true,
+        kind: Some(kind),
     };
     vec![
         p(
             "Bas helder",
+            PresetFor::Bass,
             vec![
                 LowCut {
                     freq: 40.0,
@@ -316,6 +376,7 @@ fn builtin_presets() -> Vec<Preset> {
         ),
         p(
             "Gitaar uit rest-spoor",
+            PresetFor::Other,
             vec![
                 LowCut {
                     freq: 150.0,
@@ -339,6 +400,7 @@ fn builtin_presets() -> Vec<Preset> {
         ),
         p(
             "Zang naar voren",
+            PresetFor::Vocals,
             vec![
                 LowCut {
                     freq: 100.0,
@@ -358,6 +420,7 @@ fn builtin_presets() -> Vec<Preset> {
         ),
         p(
             "Hi-hat weg",
+            PresetFor::Drums,
             vec![HighCut {
                 freq: 6000.0,
                 slope: Db24,
@@ -384,10 +447,14 @@ pub fn preset_file_name(name: &str) -> Result<String, String> {
     Ok(format!("{n}.json"))
 }
 
-/// A preset file: a JSON object with a `bands` list of at most [`MAX_EQ_BANDS`] valid bands (other fields and
-/// the bypass are dropped). The error is Dutch.
-fn parse_preset(json: &str) -> Result<Eq, String> {
+/// A preset file: a JSON object with a `bands` list of at most [`MAX_EQ_BANDS`] valid bands, and `"spoor"` its
+/// kind of track if any (other fields and the bypass are dropped). The error is Dutch.
+fn parse_preset(json: &str) -> Result<(Eq, Option<PresetFor>), String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let kind = v
+        .get("spoor")
+        .and_then(serde_json::Value::as_str)
+        .and_then(PresetFor::parse);
     if !v.get("bands").is_some_and(serde_json::Value::is_array) {
         return Err("geen EQ-preset (\"bands\" ontbreekt)".into());
     }
@@ -398,7 +465,7 @@ fn parse_preset(json: &str) -> Result<Eq, String> {
     for (i, b) in eq.bands.iter().enumerate() {
         b.validate().map_err(|e| format!("filter {}: {e}", i + 1))?;
     }
-    Ok(chain(eq.bands))
+    Ok((chain(eq.bands), kind))
 }
 
 /// The presets in `dir` (sorted by name, case-insensitively), then the built-ins they do not hide. Files that
@@ -442,10 +509,11 @@ fn presets_from(files: Vec<(String, Result<String, String>)>) -> (Vec<Preset>, V
     let mut errors = Vec::new();
     for (name, text) in files {
         match text.and_then(|s| parse_preset(&s)) {
-            Ok(eq) => out.push(Preset {
+            Ok((eq, kind)) => out.push(Preset {
                 name,
                 eq,
                 builtin: false,
+                kind,
             }),
             Err(e) => errors.push(format!("EQ-preset '{name}' overgeslagen: {e}")),
         }
@@ -459,26 +527,35 @@ fn presets_from(files: Vec<(String, Result<String, String>)>) -> (Vec<Preset>, V
     (out, errors)
 }
 
-/// Writes `eq` (bypass off) as preset `name` in `dir` (created if needed; atomically).
-pub fn save_preset(dir: &Path, name: &str, eq: &Eq) -> Result<PathBuf, String> {
+/// Writes `eq` (bypass off) as preset `name` for `kind` of track in `dir` (created if needed; atomically).
+pub fn save_preset(dir: &Path, name: &str, eq: &Eq, kind: Option<PresetFor>) -> Result<PathBuf, String> {
     let path = dir.join(preset_file_name(name)?);
-    let json = preset_json(eq)?;
+    let json = preset_json(eq, kind)?;
     crate::analysis::cache::write_atomic(&path, json.as_bytes()).map_err(|e| format!("{e:#}"))?;
     Ok(path)
 }
 
 /// [`save_preset`] into `store` (the web version).
-pub fn save_preset_store(store: &dyn Store, name: &str, eq: &Eq) -> Result<(), String> {
-    store.write(&key::eq_preset(&preset_file_name(name)?), &preset_json(eq)?)
+pub fn save_preset_store(
+    store: &dyn Store,
+    name: &str,
+    eq: &Eq,
+    kind: Option<PresetFor>,
+) -> Result<(), String> {
+    store.write(&key::eq_preset(&preset_file_name(name)?), &preset_json(eq, kind)?)
 }
 
-/// A preset file's text: `eq` with the bypass off.
-fn preset_json(eq: &Eq) -> Result<String, String> {
+/// A preset file's text: `eq` with the bypass off, and `"spoor"` its kind of track.
+fn preset_json(eq: &Eq, kind: Option<PresetFor>) -> Result<String, String> {
     let preset = Eq {
         bypass: false,
         ..eq.clone()
     };
-    let mut json = serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?;
+    let mut v = serde_json::to_value(&preset).map_err(|e| e.to_string())?;
+    if let (Some(k), Some(obj)) = (kind, v.as_object_mut()) {
+        obj.insert("spoor".into(), k.name().into());
+    }
+    let mut json = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     json.push('\n');
     Ok(json)
 }
@@ -889,22 +966,39 @@ fn preset_menu(app: &mut MaatwerkApp, ui: &mut Ui, target: &EqTarget, eq: &Eq) {
         .find(|p| p.eq.bands == eq.bands && !eq.bands.is_empty())
         .map(|p| p.name.clone());
     let mut chosen: Option<Eq> = None;
+    // This tab's kind of track: its presets (and those for any track) first, the others under "Andere sporen".
+    let kind = PresetFor::of(target, &app.ctrl.state.project.tracks);
+    let fits = |p: &Preset| kind.is_none() || p.kind.is_none() || p.kind == kind;
     egui::ComboBox::from_id_salt("eq-preset")
         .width(200.0)
         .selected_text(current.unwrap_or_else(|| "—".to_owned()))
         .show_ui(ui, |ui| {
-            let mut builtin_header = false;
-            for p in &app.eq.presets {
-                if p.builtin && !builtin_header {
-                    builtin_header = true;
-                    ui.label(RichText::new("voorbeelden").size(11.0).color(theme::TEXT_DIM));
+            for (own, header) in [(true, None), (false, Some("andere sporen"))] {
+                let list: Vec<&Preset> = app.eq.presets.iter().filter(|p| fits(p) == own).collect();
+                if list.is_empty() {
+                    continue;
                 }
-                if ui.selectable_label(false, &p.name).clicked() {
-                    // The bands only: the chain keeps its bypass state.
-                    chosen = Some(Eq {
-                        bands: p.eq.bands.clone(),
-                        ..eq.clone()
-                    });
+                if let Some(h) = header {
+                    ui.separator();
+                    ui.label(RichText::new(h).size(11.0).color(theme::TEXT_DIM));
+                }
+                let mut builtin_header = false;
+                for p in list {
+                    if own && p.builtin && !builtin_header {
+                        builtin_header = true;
+                        ui.label(RichText::new("voorbeelden").size(11.0).color(theme::TEXT_DIM));
+                    }
+                    let mut r = ui.selectable_label(false, &p.name);
+                    if let Some(k) = p.kind {
+                        r = r.on_hover_text(k.hover());
+                    }
+                    if r.clicked() {
+                        // The bands only: the chain keeps its bypass state.
+                        chosen = Some(Eq {
+                            bands: p.eq.bands.clone(),
+                            ..eq.clone()
+                        });
+                    }
                 }
             }
         })
@@ -1533,6 +1627,8 @@ fn add_button(app: &mut MaatwerkApp, ui: &mut Ui, target: &EqTarget, eq: &Eq, wi
 // ------------------------------------------------------------------------------------------------- save dialog
 
 fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
+    // Saved for the kind of track of the tab it is saved from.
+    let kind = PresetFor::of(&app.ctrl.eq_target(), &app.ctrl.state.project.tracks);
     let Some(mut d) = app.eq.save.take() else {
         return;
     };
@@ -1593,7 +1689,7 @@ fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
                 if store.read(&key::eq_preset(&file)).is_some() && !d.confirm {
                     d.confirm = true;
                 } else {
-                    match save_preset_store(&*store, &d.name, eq) {
+                    match save_preset_store(&*store, &d.name, eq, kind) {
                         Ok(()) => {
                             let name = d.name.trim().to_owned();
                             app.ctrl.info(format!("EQ-preset '{name}' bewaard."));
@@ -1609,7 +1705,7 @@ fn save_dialog(app: &mut MaatwerkApp, ctx: &egui::Context, eq: &Eq) {
                 if dir.join(&file).exists() && !d.confirm {
                     d.confirm = true;
                 } else {
-                    match save_preset(&dir, &d.name, eq) {
+                    match save_preset(&dir, &d.name, eq, kind) {
                         Ok(_) => {
                             let name = d.name.trim().to_owned();
                             app.ctrl.info(format!("EQ-preset '{name}' bewaard."));
@@ -1818,5 +1914,45 @@ mod tests {
         assert!((p.freq(p.x(800.0)) - 800.0).abs() < 0.01);
         assert!((p.y(0.0) - 170.0).abs() < 1e-3);
         assert!((p.db(p.y(6.0)) - 6.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod preset_kind_tests {
+    use super::*;
+    use mw_core::mixer::TrackId;
+
+    /// User (11 dec.): presets per kind of track. The examples know theirs; a saved preset keeps the kind of the
+    /// tab it was saved from (`"spoor"` in its JSON); one without stays for any track.
+    #[test]
+    fn presets_know_their_kind_of_track() {
+        let dir = std::env::temp_dir().join(format!("mw-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let eq = chain(vec![EqBand::HighCut {
+            freq: 5000.0,
+            slope: CutSlope::Db12,
+        }]);
+        save_preset(&dir, "Mijn drums", &eq, Some(PresetFor::Drums)).unwrap();
+        save_preset(&dir, "Overal", &eq, None).unwrap();
+        let text = std::fs::read_to_string(dir.join("Mijn drums.json")).unwrap();
+        assert!(text.contains("\"spoor\": \"drums\""), "{text}");
+        let (presets, errors) = load_presets(Some(&dir));
+        assert!(errors.is_empty(), "{errors:?}");
+        let kind = |n: &str| presets.iter().find(|p| p.name == n).unwrap().kind;
+        assert_eq!(kind("Mijn drums"), Some(PresetFor::Drums));
+        assert_eq!(kind("Overal"), None);
+        assert_eq!(kind("Hi-hat weg"), Some(PresetFor::Drums));
+        assert_eq!(kind("Zang naar voren"), Some(PresetFor::Vocals));
+        let tracks = vec![
+            mw_core::Track::new("d", mw_core::TrackRole::Drums),
+            mw_core::Track::new("o", mw_core::TrackRole::Original),
+        ];
+        assert_eq!(
+            PresetFor::of(&EqTarget::Track(TrackId::new("d")), &tracks),
+            Some(PresetFor::Drums)
+        );
+        assert_eq!(PresetFor::of(&EqTarget::Track(TrackId::new("o")), &tracks), None);
+        assert_eq!(PresetFor::of(&EqTarget::Master, &tracks), Some(PresetFor::Master));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

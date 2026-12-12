@@ -226,7 +226,9 @@ fn shift_drag_scrubs_and_returns_to_the_transport() {
 /// The top bar with a shifted pitch (the widest label) and the loop options still fits next to the position.
 #[test]
 fn the_top_bar_fits_with_a_shifted_pitch() {
-    for w in [960.0, 1100.0, 1280.0, 1600.0, 1920.0] {
+    for w in [
+        960.0, 1100.0, 1280.0, 1366.0, 1440.0, 1536.0, 1600.0, 1700.0, 1920.0,
+    ] {
         let mut t = super::test_support::demo(w, 900.0);
         t.seek(SourceTime(60.0));
         t.app_mut().cmd_text = "+2st".into();
@@ -243,5 +245,13 @@ fn the_top_bar_fits_with_a_shifted_pitch() {
         );
         assert!(pitch.right() < field.left(), "{pitch:?} {field:?} at {w}");
         assert!(t.h.query_by_label(LOOP_OPTIONS).is_some());
+        // From 1280 on (the laptops) also the button to the start, left of "Vorige maat".
+        if w >= 1280.0 {
+            let start = t.h.get_by_label(super::topbar::START).rect();
+            let prev = t.h.get_by_label("Vorige maat").rect();
+            assert!(start.right() < prev.left(), "{start:?} {prev:?} at {w}");
+        } else {
+            assert!(t.h.query_by_label(super::topbar::START).is_none(), "at {w}");
+        }
     }
 }

@@ -21,6 +21,11 @@
   #mw-crash .small { color: #999; font-size: 13px; }
   #mw-crash button { margin-top: 12px; padding: 5px 18px; font: inherit; color: #eee; background: #3a3a3a;
                      border: 1px solid #888; border-radius: 4px; cursor: pointer; }
+  #mw-loading button, #mw-tab button { padding: 5px 18px; font: inherit; color: #eee; background: #3a3a3a;
+                                       border: 1px solid #888; border-radius: 4px; cursor: pointer; }
+  #mw-tab { position: fixed; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center;
+            justify-content: center; gap: 12px; color: #eee; background: #1b1b1bf2; font: 15px system-ui, sans-serif; }
+  #mw-tab p { margin: 0; }
   #mw-debug { position: fixed; right: 6px; bottom: 6px; margin: 0; padding: 6px 8px; display: none; z-index: 2;
               font: 11px/1.35 monospace; color: #ddd; background: #000c; pointer-events: none; }
   #mw-debug pre { margin: 0; font: inherit; white-space: pre; }

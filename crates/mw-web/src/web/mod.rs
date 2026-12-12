@@ -8,7 +8,10 @@ mod engine;
 mod k2;
 mod loader;
 mod media;
+mod report;
 mod selftest;
+mod stats;
+mod sync;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,7 +26,8 @@ pub(crate) use maatwerk::{store::Store, web as api};
 /// Query parameters of the page.
 #[derive(Debug, Clone)]
 pub(crate) struct Params {
-    /// `?auto=1`: the headless self-test (load, play, seek, speed, second song; POST /report).
+    /// `?auto=1`: the headless self-test (load, play, seek, speed, second song; POST /report). Only on localhost /
+    /// 127.0.0.1: it clears the page's stored copies (`maatwerk/` keys), which on the server are a member's own.
     pub auto: bool,
     /// `?debug=1`: the measurement overlay (underruns, worker load, ring fill, load times).
     pub debug: bool,
@@ -32,6 +36,22 @@ pub(crate) struct Params {
     pub ring_target: u32,
     /// `?show=<id>`: the show to open (default: the first of `data/index.json`).
     pub show: Option<String>,
+    /// `?auto=1&synccheck=1` (localhost only): instead of the self-test, a second browser's check of what the
+    /// first one's sync step left on the server (`web/run-chromium.py --sync-check`).
+    pub synccheck: bool,
+    /// `?auto=1&kort=1` (localhost only): the self-test stops after the start screen (or the link) and its
+    /// screenshots (web extras phase D).
+    pub short: bool,
+    /// `?auto=1&rondleiding=1` (localhost only): the self-test stops after the rondleiding step (web extras
+    /// phase E).
+    pub tour_only: bool,
+    /// `?auto=1&offline=1` (localhost only): the offline check (web extras phase F, `web/run-chromium.py
+    /// --offline`): what this browser keeps is not cleared; the app starts without the server, plays the song it
+    /// played before, keeps a change and uploads it once the network is back.
+    pub offline: bool,
+    /// The query's pairs, decoded (web extras phase D: a link to a song, `maatwerk::web::link`). The link's keys are
+    /// dropped from the page's address once read, so a reload does not apply the link again.
+    pub pairs: Vec<(String, String)>,
 }
 
 impl Params {
@@ -39,8 +59,10 @@ impl Params {
         let search = window.location().search().unwrap_or_default();
         let q = web_sys::UrlSearchParams::new_with_str(&search).ok();
         let get = |k: &str| q.as_ref().and_then(|q| q.get(k));
+        let host = window.location().hostname().unwrap_or_default();
+        let local = host == "localhost" || host == "127.0.0.1";
         Params {
-            auto: get("auto").is_some_and(|v| v != "0"),
+            auto: local && get("auto").is_some_and(|v| v != "0"),
             debug: get("debug").is_some_and(|v| v != "0"),
             ring_target: get("ring")
                 .and_then(|v| v.parse().ok())
@@ -48,7 +70,59 @@ impl Params {
                 .filter(|&n| (audio::BLOCK..=audio::RING_CAP / 2).contains(&n))
                 .unwrap_or(crate::ring::START),
             show: get("show"),
+            synccheck: local && get("synccheck").is_some_and(|v| v != "0"),
+            short: local && get("kort").is_some_and(|v| v != "0"),
+            tour_only: local && get("rondleiding").is_some_and(|v| v != "0"),
+            offline: local && get("offline").is_some_and(|v| v != "0"),
+            pairs: query_pairs(&search),
         }
+    }
+}
+
+/// `?a=1&b=x%20y` → `[("a", "1"), ("b", "x y")]` (`+` is a space, as in a form).
+fn query_pairs(search: &str) -> Vec<(String, String)> {
+    let decode = |s: &str| {
+        js_sys::decode_uri_component(&s.replace('+', " "))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_else(|| s.to_owned())
+    };
+    (search.trim_start_matches('?').split('&'))
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| match kv.split_once('=') {
+            Some((k, v)) => (decode(k), decode(v)),
+            None => (decode(kv), String::new()),
+        })
+        .collect()
+}
+
+/// Drops a link's keys (`nummer`, `maat`, …) from the page's address (`history.replaceState`): a reload (a new
+/// version, another tab taking over) does not apply the link again; `show` and the test keys stay.
+fn drop_link_from_address(window: &web_sys::Window) {
+    let loc = window.location();
+    let search = loc.search().unwrap_or_default();
+    let pairs = query_pairs(&search);
+    if !pairs.iter().any(|(k, _)| k == "nummer") {
+        return;
+    }
+    let rest: Vec<String> = (pairs.iter())
+        .filter(|(k, _)| !maatwerk::web::link::KEYS.contains(&k.as_str()))
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                maatwerk::web::link::encode(k),
+                maatwerk::web::link::encode(v)
+            )
+        })
+        .collect();
+    let path = loc.pathname().unwrap_or_default();
+    let url = if rest.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", rest.join("&"))
+    };
+    if let Ok(h) = window.history() {
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(&url));
     }
 }
 
@@ -103,7 +177,8 @@ pub(crate) fn js_err(e: JsValue) -> String {
         .unwrap_or_else(|| format!("{e:?}"))
 }
 
-/// A start-up step for the server's log (`main.js` `window.__mwStep` → POST /log; also on the console).
+/// A start-up step for the server's log (`main.js` `window.__mwStep` → POST /log; also on the console and in the
+/// log ring of a problem report).
 pub(crate) fn step(name: &str, detail: &str) {
     log(&format!("mw-web: {name} {detail}"));
     let Some(window) = web_sys::window() else { return };
@@ -114,8 +189,98 @@ pub(crate) fn step(name: &str, detail: &str) {
     }
 }
 
+/// A line on the console, also kept in the log ring a problem report sends (`maatwerk::diag`).
 pub(crate) fn log(s: &str) {
     web_sys::console::log_1(&JsValue::from_str(s));
+    maatwerk::diag::recent("INFO", "mw-web", s.strip_prefix("mw-web: ").unwrap_or(s));
+}
+
+/// A line of the page's JavaScript for the log ring (`main.js`: its steps, `console.warn`/`error`, uncaught
+/// errors), already formatted ("12:03:04 WARN js: …").
+#[wasm_bindgen]
+pub fn mw_log(line: &str) {
+    maatwerk::diag::global().push_recent(line.chars().take(2000).collect());
+}
+
+/// The app's host, the page's one `WebHost`: the loader (songs, originals, the store), the K2 worker, problem
+/// reports (phase C), links and pages (phase D). The trait has no defaults (phase F): a new method is a compile
+/// error here until it is handled.
+struct PageHost;
+
+impl api::WebHost for PageHost {
+    fn request_song(&self, show_id: &str, key: &str) {
+        loader::request_song(show_id, key);
+    }
+
+    fn request_original(&self, show_id: &str, key: &str) {
+        loader::request_original(show_id, key);
+    }
+
+    fn store(&self) -> std::rc::Rc<dyn Store> {
+        loader::store()
+    }
+
+    fn k2(&self) -> Option<Box<dyn maatwerk::ui::selection_spectrum::K2Remote>> {
+        Some(Box::new(k2::WebK2))
+    }
+
+    fn environment(&self) -> serde_json::Value {
+        report::environment()
+    }
+
+    fn send_melding(&self, body: serde_json::Value, shot: Option<std::sync::Arc<egui::ColorImage>>) {
+        report::send(body, shot);
+    }
+
+    fn link_query(&self) -> Vec<(String, String)> {
+        rt().params.pairs.clone()
+    }
+
+    fn page_url(&self) -> String {
+        let Some(w) = web_sys::window() else {
+            return String::new();
+        };
+        let loc = w.location();
+        format!(
+            "{}{}",
+            loc.origin().unwrap_or_default(),
+            loc.pathname().unwrap_or_default()
+        )
+    }
+
+    fn open_page(&self, path: &str) {
+        if let Some(w) = web_sys::window()
+            && w.open_with_url_and_target(path, "_blank").is_err()
+        {
+            log(&format!("mw-web: {path} kon niet geopend worden"));
+        }
+    }
+
+    fn reload_page(&self) {
+        step("herladen", "nieuwe versie");
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().reload();
+        }
+    }
+
+    fn logout(&self, anyway: bool) {
+        step("uitloggen", if anyway { "toch" } else { "" });
+        wasm_bindgen_futures::spawn_local(async move {
+            let next = match sync::logout(4000.0, anyway).await {
+                sync::Logout::Done(next) => next,
+                sync::Logout::Unsaved => return emit(api::WebEvent::LogoutUnsaved),
+                sync::Logout::Failed(why) => return emit(api::WebEvent::Notice(why)),
+            };
+            let Some(window) = web_sys::window() else { return };
+            // The tab lock is released (main.js), then the login page.
+            if let Ok(f) = js_sys::Reflect::get(&window, &"__mwLeave".into())
+                && let Some(f) = f.dyn_ref::<js_sys::Function>()
+            {
+                let _ = f.call0(&JsValue::NULL);
+            }
+            let _ = window.location().replace(&next);
+        });
+    }
 }
 
 /// Passes egui has finished: `main.js`'s watchdog reads them (`mw_frames`) to see whether the UI still answers an
@@ -136,6 +301,33 @@ pub fn mw_frames() -> u32 {
 #[wasm_bindgen]
 pub fn mw_presses() -> u32 {
     PRESSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Another tab of this browser takes over (`main.js`: one active Maatwerk tab per browser): the open song's changes
+/// are saved and playback stops, then this page writes nothing more (the sync is suspended), its UI stops and its
+/// audio is suspended. `stolen`: the lock was taken without this tab releasing it (it did not answer in time): the
+/// other tab may already run on the store, so the sync stops first and nothing is saved. `main.js` shows why; its
+/// "Hier verder" reloads the page.
+#[wasm_bindgen]
+pub fn mw_suspend(stolen: bool) {
+    if stolen {
+        sync::suspend();
+    }
+    let rt = RT.with(|r| r.borrow().clone());
+    let runner = rt.as_ref().and_then(|rt| rt.runner.borrow().clone());
+    if let Some(runner) = &runner
+        && let Some(mut app) = runner.app_mut::<api::WebApp>()
+    {
+        app.suspend(!stolen);
+    }
+    stats::stop();
+    sync::suspend();
+    if let Some(runner) = runner {
+        runner.destroy();
+    }
+    if let Some(rt) = rt {
+        let _ = rt.audio.ctx.suspend();
+    }
 }
 
 /// Hands a panic to `main.js` (`window.__mwCrash`): after a panic the UI no longer runs (eframe stops it), so
@@ -159,11 +351,43 @@ pub fn start() {
     }
     // Before eframe's own hook (WebRunner::new), which calls this one first.
     std::panic::set_hook(Box::new(crash_hook));
+    // Tracing from info up into the log ring of a problem report (and warnings on the console).
+    maatwerk::diag::install_recent_log(Some(|line: &str| {
+        if !line.contains(" INFO ") {
+            web_sys::console::warn_1(&JsValue::from_str(line));
+        }
+    }));
     wasm_bindgen_futures::spawn_local(async {
         if let Err(e) = run().await {
             fatal(&js_err(e));
         }
     });
+}
+
+/// The app does not start: `text` on the loading screen, with a button that reloads the page.
+fn blocked(document: &web_sys::Document, text: &str, button: Option<&str>) {
+    let Some(el) = document.get_element_by_id("mw-loading") else {
+        return;
+    };
+    let Ok(p) = document.create_element("div") else {
+        return;
+    };
+    p.set_text_content(Some(text));
+    el.replace_children_with_node_1(&p);
+    if let Some(label) = button
+        && let Ok(b) = document.create_element("button")
+    {
+        let _ = b.set_attribute("type", "button");
+        b.set_text_content(Some(label));
+        let reload = Closure::<dyn FnMut()>::new(|| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().reload();
+            }
+        });
+        let _ = b.add_event_listener_with_callback("click", reload.as_ref().unchecked_ref());
+        reload.forget();
+        let _ = el.append_child(&b);
+    }
 }
 
 /// Shows a start-up failure on the loading screen (there is no UI to show it in).
@@ -189,14 +413,68 @@ async fn run() -> Result<(), JsValue> {
         );
     }
     let params = Params::from_page(&window);
+    // The page's address as it was opened (a link's keys included): where the login page sends the user back to.
+    let entry = format!(
+        "{}{}",
+        window.location().pathname().unwrap_or_default(),
+        window.location().search().unwrap_or_default()
+    );
+    drop_link_from_address(&window);
     step("wasm start", "");
+    // The self-test starts from nothing in this browser: no songs, settings or sync state.
+    if params.auto && !params.offline {
+        selftest::clear_store();
+    }
     let canvas: web_sys::HtmlCanvasElement = document
         .get_element_by_id("mw-canvas")
         .ok_or("geen canvas #mw-canvas")?
         .dyn_into()?;
     // Everything at once: the worker compiles the engine, the worklet module loads, the show list comes in and
     // the UI starts.
-    let audio = audio::Audio::new(params.ring_target)?;
+    // The user's own data on the server (web extras phase A) at the same time: the app reads its store only after
+    // it (or after `sync::START_TIMEOUT_MS`).
+    let (audio, started) = futures_util::future::join(
+        audio::Audio::new(params.ring_target),
+        sync::start(sync::START_TIMEOUT_MS),
+    )
+    .await;
+    // Web extras phase F: `sw.js` serves the app without asking the server, so the login is checked here, before
+    // the app reads what this browser keeps: not logged in → the login page (back here afterwards); logged out on
+    // this browser and no server → no app with the data of whoever logged out.
+    match sync::mode() {
+        sync::Mode::LoggedOut => {
+            step("niet ingelogd", "naar de aanmeldpagina");
+            let next = js_sys::encode_uri_component(&entry);
+            blocked(
+                &document,
+                "Je bent niet ingelogd: even naar de aanmeldpagina…",
+                None,
+            );
+            // Logged out elsewhere or no access any more (review fix 19): no offline app, no kept songs.
+            sync::set_logged_out_here(true);
+            sync::forget_songs().await;
+            let _ = window.location().replace(&format!("login/?next={next}"));
+            return Ok(());
+        }
+        // Another tab took over while this one started (review fix 29): `main.js` says so; nothing starts.
+        sync::Mode::Suspended => {
+            if let Ok(a) = &audio {
+                let _ = a.ctx.close();
+            }
+            return Ok(());
+        }
+        sync::Mode::Unreachable if sync::logged_out_here() && sync::network_down() => {
+            step("uitgelogd en offline", "");
+            blocked(
+                &document,
+                "Je bent uitgelogd. Log opnieuw in zodra je verbinding hebt.",
+                Some("Opnieuw proberen"),
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let audio = audio?;
     step("AudioContext gemaakt", &format!("{:?}", audio.ctx.state()));
     let (tx, rx) = mpsc::channel();
     let runtime = Rc::new(Runtime {
@@ -253,7 +531,7 @@ async fn run() -> Result<(), JsValue> {
                 Ok(api::new_app(
                     cc,
                     Box::new(engine::WebEngine),
-                    Box::new(loader::Host),
+                    Box::new(PageHost),
                     rx,
                 ))
             }),
@@ -264,7 +542,16 @@ async fn run() -> Result<(), JsValue> {
         el.remove();
     }
     *runtime.runner.borrow_mut() = Some(runner.clone());
-    save_when_hidden(&window, runner)
+    // Another tab took over while the UI started (`mw_suspend` found no app then): it stops now, writing nothing.
+    if sync::mode() == sync::Mode::Suspended {
+        mw_suspend(true);
+        return Ok(());
+    }
+    save_when_hidden(&window, runner)?;
+    // After the app's own flush on `pagehide`/hidden: the last changes are in the store before they go up.
+    sync::install(started)?;
+    // The anonymous session summary (phase C), once the server's mode is known.
+    stats::install()
 }
 
 /// The song's pending autosave is written when the page is hidden or left (`WebApp::flush_save`): a tab switch,

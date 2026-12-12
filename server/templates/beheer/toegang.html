@@ -2,17 +2,52 @@
 {% block title %}Toegang · Maatwerk{% endblock %}
 {% block content %}
 <h1>Toegang</h1>
-<p class="muted">Wie in Shiften in de werkgroep Muziek zit, mag altijd binnen. Hier zet je wie daarbuiten ook mag.</p>
+<p class="muted">Binnen mag: wie in Shiften in een werkgroep hieronder zit{% if werkgroepen_text %} (nu {{ werkgroepen_text }}){% endif %}, wie op de lijst van personen staat, en de beheerders. Maatwerk vraagt het aan Shiften bij het inloggen en daarna elke dag opnieuw.</p>
+
+<h2>Werkgroepen in Shiften</h2>
+<form class="card" method="post" action="{% url 'beheer_add_werkgroep' %}">
+  {% csrf_token %}
+  {% if choices is not None %}
+  <select name="slug" required>
+    <option value="">Kies een werkgroep…</option>
+    {% for w in choices %}<option value="{{ w.slug }}">{{ w.naam }}</option>{% endfor %}
+  </select>
+  {% else %}
+  <input type="text" name="slug" placeholder="korte naam, bv. it" maxlength="50" pattern="[a-z0-9][a-z0-9_\-]*" required>
+  {% endif %}
+  <label class="muted">tot en met <input type="date" name="until" min="{{ today|date:'Y-m-d' }}"></label>
+  <button class="primary">Werkgroep toevoegen</button>
+  {% if choices is None %}<p class="muted" style="margin-bottom:0">{% if shiften_unreachable %}Shiften is nu niet bereikbaar{% else %}Shiften geeft geen lijst van werkgroepen (een oudere Shiften, of de sleutel klopt niet){% endif %}: typ de korte naam van de werkgroep zoals Shiften ze kent (bv. <code>muziek</code>, <code>it</code>).</p>{% endif %}
+</form>
+<table style="margin-top:1rem">
+  {% for w in werkgroepen %}
+  <tr{% if w.expired %} class="expired"{% endif %}>
+    <td>{{ w.name }} <span class="muted">{{ w.slug }}</span></td>
+    <td>{% if w.until %}{% if w.expired %}verlopen op {% else %}tot en met {% endif %}{{ w.until|date:"j F Y" }}{% else %}<span class="muted">zonder einddatum</span>{% endif %}</td>
+    <td class="muted">{{ w.added_by.full_name }}</td>
+    <td><form class="inline" method="post" action="{% url 'beheer_remove_werkgroep' w.pk %}">{% csrf_token %}<button class="small">Weghalen</button></form></td>
+  </tr>
+  {% empty %}
+  <tr><td class="muted">Geen werkgroep: enkel de lijst hieronder en de beheerders komen binnen.</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Personen</h2>
 <form class="card" method="post">
   {% csrf_token %}
   <input type="email" name="email" placeholder="naam@vtk.be" required>
   <input type="text" name="note" placeholder="waarom (bv. dirigent)" maxlength="120">
+  <label class="muted">tot en met <input type="date" name="until" min="{{ today|date:'Y-m-d' }}"></label>
   <button class="primary">Toegang geven</button>
 </form>
 <table style="margin-top:1rem">
   {% for a in access %}
-  <tr><td>{{ a.email }}</td><td class="muted">{{ a.note }}</td><td class="muted">{{ a.added_by.full_name }}</td>
-      <td><form class="inline" method="post" action="{% url 'beheer_remove_access' a.pk %}">{% csrf_token %}<button class="small">Weghalen</button></form></td></tr>
+  <tr{% if a.expired %} class="expired"{% endif %}>
+    <td>{{ a.email }}</td><td class="muted">{{ a.note }}</td>
+    <td>{% if a.until %}{% if a.expired %}verlopen op {% else %}tot en met {% endif %}{{ a.until|date:"j F Y" }}{% endif %}</td>
+    <td class="muted">{{ a.added_by.full_name }}</td>
+    <td><form class="inline" method="post" action="{% url 'beheer_remove_access' a.pk %}">{% csrf_token %}<button class="small">Weghalen</button></form></td>
+  </tr>
   {% empty %}
   <tr><td class="muted">Niemand extra.</td></tr>
   {% endfor %}
@@ -20,11 +55,11 @@
 
 <h2>Gebruikers</h2>
 <table>
-  <tr><th>Naam</th><th>Toegang via</th><th>Laatst ingelogd</th><th></th></tr>
+  <tr><th>Naam</th><th>Toegang</th><th>Laatst ingelogd</th><th></th></tr>
   {% for u in users %}
   <tr>
     <td>{{ u.full_name }}{% if u.beheerder %} <span class="chip">beheerder</span>{% endif %}<br><span class="muted">{{ u.email }}</span></td>
-    <td>{{ u.get_access_via_display|default:"–" }}{% if not u.is_active %}<br><span class="status-mislukt">uitgezet</span>{% endif %}</td>
+    <td>{{ u.via_text|default:"–" }}{% if not u.is_active %}<br><span class="status-mislukt">uitgezet</span>{% endif %}</td>
     <td>{{ u.last_login|date:"j M Y H:i"|default:"nooit" }}</td>
     <td>{% if u != user %}
       <form class="inline" method="post" action="{% url 'beheer_edit_user' u.pk %}">{% csrf_token %}<input type="hidden" name="what" value="actief"><button class="small">{% if u.is_active %}Uitzetten{% else %}Weer aanzetten{% endif %}</button></form>

@@ -117,6 +117,8 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui, layout: Layout) {
                     .inner;
                 click_strip(app, ui, layout, fader_top);
                 let strip_h = master_strip(app, ui, layout, fader_top);
+                // The strips so far (the rondleiding's mixer).
+                app.tour.mark(super::tour::Spot::Mixer, ui.min_rect());
                 // Notes and markers in the room left at the right (none with many strips), as high as the strips.
                 if ui.available_width() >= super::notes::PANEL_MIN_W {
                     super::notes::panel(app, ui, strip_h);

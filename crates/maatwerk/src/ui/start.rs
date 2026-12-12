@@ -114,7 +114,7 @@ pub fn rows(dir: Option<&Path>, now: u64) -> Vec<Row> {
         .collect()
 }
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "januari",
     "februari",
     "maart",
@@ -178,14 +178,21 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     if let Some((_, mask)) = &art {
         watermark(ui, mask);
     }
+    // The browser version: the bar of a newer version over the top (web extras phase D).
+    if web {
+        super::app::version_bar(app, ui);
+    }
     let avail_h = ui.available_height();
     // Twelve entries do not fit a small window.
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| content(app, ui, art.as_ref(), &recent, avail_h));
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        content(app, ui, art.as_ref(), &recent, avail_h);
+    });
 }
 
-/// Draws the column, vertically centred in `h` (using its height of the previous frame).
+/// Draws the column, vertically centred in `h` (using its height of the previous frame). The desktop: the tagline,
+/// the time of day, "Openen…", the recent files, the demo and the manual. The browser version (web extras phase D;
+/// DESIGN "Web D web"): the greeting, one big "Verder met <song>, maat <n>" (click or Enter), what changed in the
+/// newer package(s), a beheerder's new meldingen, the show's songs and the help page.
 fn content(
     app: &mut MaatwerkApp,
     ui: &mut Ui,
@@ -193,56 +200,47 @@ fn content(
     recent: &[Row],
     h: f32,
 ) {
+    let web = app.ctrl.is_web();
     let id = egui::Id::unique("startscherm-hoogte");
     let last_h: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(h);
     ui.add_space(((h - last_h) / 2.0).max(24.0));
     let top = ui.cursor().top();
     // The art shrinks a little in a low window (1280×720).
     let k = (h / 900.0).clamp(0.72, 1.0);
+    let info = if web {
+        app.ctrl.web_start(crate::diag::unix_now()).cloned()
+    } else {
+        None
+    };
     ui.vertical_centered(|ui| {
         // The wordmark in white (variant C: the mask is the watermark behind, see `show`).
         if let Some((logo, _)) = art {
-            let lw = 340.0 * k;
+            let lw = if web { 300.0 } else { 340.0 } * k;
             let (rect, _) = ui.allocate_exact_size(vec2(lw, lw * 266.0 / 1200.0), Sense::hover());
             image(ui, logo, rect, theme::TEXT);
-            ui.add_space(22.0 * k);
+            ui.add_space(if web { 18.0 } else { 22.0 } * k);
         }
         ui.label(spaced_job("MAATWERK", 13.0, theme::TEXT2, 4.0));
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("partituren uitschrijven voor de revue")
-                .size(14.0)
-                .color(theme::TEXT_DIM),
-        );
-        ui.add_space(34.0 * k);
-        let web = app.ctrl.is_web();
-        // Room for a second button beside it (packages and projects, step 2). The browser version opens no files:
-        // its list is the show's songs.
-        let open = Button::new(RichText::new("Openen…").size(15.0).color(theme::BG).strong())
-            .fill(theme::ACCENT)
-            .corner_radius(8)
-            .min_size(vec2(160.0, 40.0));
-        if !web
-            && ui
-                .add(open)
-                .on_hover_text("Een pakket, project, nummer, audiobestand of map met sporen")
-                .clicked()
-        {
-            app.pick(DialogKind::Open);
+        if web {
+            web_top(app, ui, info.as_ref(), k);
+        } else {
+            desktop_top(app, ui, k);
         }
+        let w = LIST_W.min(ui.available_width());
         if web && recent.is_empty() {
             let text = match &app.ctrl.show {
                 None => "De nummers worden opgehaald…",
-                Some(_) => "Dit project heeft nog geen nummers.",
+                Some(_) => "Deze show heeft nog geen nummers.",
             };
             ui.label(RichText::new(text).size(14.0).color(theme::TEXT_DIM));
         }
         if !recent.is_empty() {
             ui.add_space(if web { 0.0 } else { 40.0 * k });
-            let w = LIST_W.min(ui.available_width());
             let (rect, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+            // The browser version lists the show's songs (the desktop keeps "project" for its own files).
             let header = match &app.ctrl.show {
-                Some(o) if web => format!("PROJECT · {}", o.show.title.to_uppercase()),
+                Some(o) if web => format!("SHOW · {}", o.show.title.to_uppercase()),
+                _ if web => String::new(),
                 _ => "RECENT".to_owned(),
             };
             let galley = ui
@@ -260,47 +258,10 @@ fn content(
                 }
             }
         }
-        ui.add_space(28.0 * k);
-        // The small links, centred on one row: the demo, and the manual when the build knows its repo (step 4).
-        let manual = super::support::manual_url(app);
-        let text_w = |ui: &Ui, t: &str| {
-            (ui.painter())
-                .layout_no_wrap(t.to_owned(), theme::prop(12.0), theme::TEXT_DIM)
-                .size()
-                .x
-        };
-        // The browser version has no demo (its engine plays the server's songs only).
-        let mut row_w = if web { 0.0 } else { text_w(ui, DEMO_LINK) };
-        if manual.is_some() {
-            if !web {
-                row_w += text_w(ui, LINK_SEP);
-            }
-            row_w += text_w(ui, super::support::MANUAL);
-        }
-        let (mut demo, mut open_manual) = (false, false);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(((ui.available_width() - row_w) / 2.0).max(0.0));
-            if !web {
-                demo = small_link(ui, DEMO_LINK).clicked();
-            }
-            if manual.is_some() {
-                if !web {
-                    ui.label(RichText::new(LINK_SEP).size(12.0).color(theme::TEXT_DIM));
-                }
-                open_manual = small_link(ui, super::support::MANUAL)
-                    .on_hover_text("De handleiding op GitHub (in de browser)")
-                    .clicked();
-            }
-        });
-        if demo {
-            app.open_demo();
-        }
-        if open_manual && let Some(url) = manual {
-            super::support::open_url(app, &url);
-        }
+        ui.add_space(if web { 24.0 } else { 28.0 } * k);
+        small_links(app, ui);
         // The fallback when the file dialog failed (also in the menu).
-        if app.tools.path_field {
+        if !web && app.tools.path_field {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 480.0).max(0.0) / 2.0);
@@ -322,6 +283,209 @@ fn content(
         ui.ctx().request_repaint();
     }
     ui.add_space(24.0);
+}
+
+/// The desktop's part under the wordmark: the tagline, the time of day, "Openen…".
+fn desktop_top(app: &mut MaatwerkApp, ui: &mut Ui, k: f32) {
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("partituren uitschrijven voor de revue")
+            .size(14.0)
+            .color(theme::TEXT_DIM),
+    );
+    // The time of day (web extras phase D: the browser's start screen greets; the desktop briefly too).
+    ui.add_space(14.0);
+    let clock = crate::greet::Clock::at(crate::diag::unix_now());
+    ui.label(
+        RichText::new(crate::greet::desktop(&clock))
+            .size(16.0)
+            .color(theme::TEXT2),
+    );
+    ui.add_space(26.0 * k);
+    // Room for a second button beside it (packages and projects, step 2).
+    let open = Button::new(RichText::new("Openen…").size(15.0).color(theme::BG).strong())
+        .fill(theme::ACCENT)
+        .corner_radius(8)
+        .min_size(vec2(160.0, 40.0));
+    if ui
+        .add(open)
+        .on_hover_text("Een pakket, project, nummer, audiobestand of map met sporen")
+        .clicked()
+    {
+        app.pick(DialogKind::Open);
+    }
+}
+
+/// The browser version's part under the wordmark: the greeting, the offline line, "Verder met …", what changed, a
+/// beheerder's new meldingen.
+fn web_top(app: &mut MaatwerkApp, ui: &mut Ui, info: Option<&super::controller::StartInfo>, k: f32) {
+    ui.add_space(22.0 * k);
+    // The greeting (its line's height is kept while it is being decided: nothing jumps).
+    let greeting = info.map_or("", |i| i.greeting.as_str());
+    ui.add_sized(
+        vec2(ui.available_width(), 28.0),
+        egui::Label::new(RichText::new(greeting).size(21.0).color(theme::TEXT)),
+    );
+    // Started without the server (web extras phase F): said once, quietly, here.
+    if app.ctrl.web_offline() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(OFFLINE).size(13.0).color(theme::TEXT_DIM));
+    }
+    ui.add_space(26.0 * k);
+    let w = LIST_W.min(ui.available_width());
+    if let Some(go) = info.and_then(|i| i.go.as_ref()) {
+        let button = Button::new(
+            RichText::new(format!("▶   {}", go.label))
+                .size(17.0)
+                .color(theme::BG)
+                .strong(),
+        )
+        .fill(theme::ACCENT)
+        .corner_radius(10)
+        .min_size(vec2(w.min(420.0), 50.0));
+        let r = ui
+            .add_enabled(!app.ctrl.loading(), button)
+            .on_hover_text("Of druk op Enter");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, GO));
+        if r.clicked() {
+            app.ctrl.web_continue();
+        }
+        ui.add_space(5.0);
+        ui.label(RichText::new("Enter").size(11.0).color(theme::TEXT_DIM));
+    }
+    if let Some(c) = info.and_then(|i| i.changes.as_ref()) {
+        ui.add_space(26.0 * k);
+        boxed(ui, w, |ui| {
+            caps(ui, &c.header);
+            for (title, what) in &c.lines {
+                two_columns(ui, title, what);
+            }
+        });
+    }
+    if let Some(m) = info.and_then(|i| i.meldingen.as_ref()) {
+        ui.add_space(14.0);
+        let open = boxed(ui, w, |ui| {
+            let n = if m.nieuw == 1 {
+                "1 NIEUWE MELDING".to_owned()
+            } else {
+                format!("{} NIEUWE MELDINGEN", m.nieuw)
+            };
+            caps(ui, &n);
+            for t in m.laatste.iter().take(3) {
+                two_columns(ui, t, "");
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                small_link(ui, "Naar Beheer → Meldingen")
+                    .on_hover_text("Opent in een nieuw tabblad")
+                    .clicked()
+            })
+            .inner
+        });
+        if open {
+            app.ctrl.web_page(super::controller::PageRequest::Open(
+                super::controller::MELDINGEN.to_owned(),
+            ));
+        }
+    }
+    ui.add_space(30.0 * k);
+}
+
+/// The small links, centred on one row. The desktop: the demo, and the manual when the build knows its repo (step
+/// 4). The browser version: the help page in the web bundle (review fix 2; it has no demo: its engine plays the
+/// server's songs only).
+fn small_links(app: &mut MaatwerkApp, ui: &mut Ui) {
+    if app.ctrl.is_web() {
+        if small_link(ui, HELP_LINK)
+            .on_hover_text("De uitleg van Maatwerk (in een nieuw tabblad)")
+            .clicked()
+        {
+            app.ctrl.web_page(super::controller::PageRequest::Open(
+                super::controller::HELP.to_owned(),
+            ));
+        }
+        return;
+    }
+    let manual = super::support::manual_url(app);
+    let text_w = |ui: &Ui, t: &str| {
+        (ui.painter())
+            .layout_no_wrap(t.to_owned(), theme::prop(12.0), theme::TEXT_DIM)
+            .size()
+            .x
+    };
+    let mut row_w = text_w(ui, DEMO_LINK);
+    if manual.is_some() {
+        row_w += text_w(ui, LINK_SEP) + text_w(ui, super::support::MANUAL);
+    }
+    let (mut demo, mut open_manual) = (false, false);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(((ui.available_width() - row_w) / 2.0).max(0.0));
+        demo = small_link(ui, DEMO_LINK).clicked();
+        if manual.is_some() {
+            ui.label(RichText::new(LINK_SEP).size(12.0).color(theme::TEXT_DIM));
+            open_manual = small_link(ui, super::support::MANUAL)
+                .on_hover_text("De handleiding op GitHub (in de browser)")
+                .clicked();
+        }
+    });
+    if demo {
+        app.open_demo();
+    }
+    if open_manual && let Some(url) = manual {
+        super::support::open_url(app, &url);
+    }
+}
+
+/// The browser version's start screen link to the help page.
+pub const HELP_LINK: &str = "Help";
+
+/// The accessible name of the start screen's big button (tests press it).
+pub const GO: &str = "Verder";
+
+/// The start screen's line when the app started without the server (web extras phase F).
+pub const OFFLINE: &str = "Offline: je wijzigingen gaan naar de server zodra je weer verbinding hebt.";
+
+/// A quiet box `w` wide on the start screen (left-aligned contents).
+fn boxed<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(theme::SURFACE2)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(8, 10))
+        .show(ui, |ui| {
+            ui.set_width(w - 16.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), add)
+                .inner
+        })
+        .inner
+}
+
+/// A small-caps header in a box.
+fn caps(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(spaced_job(text, 11.0, theme::TEXT_DIM, 2.0));
+    });
+    ui.add_space(4.0);
+}
+
+/// One line of a box: `left` in the text colour, `right` dim and right-aligned.
+fn two_columns(ui: &mut Ui, left: &str, right: &str) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(10.0);
+            if !right.is_empty() {
+                ui.label(RichText::new(right).size(12.5).color(theme::TEXT_DIM));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(left).size(14.0).color(theme::TEXT)).truncate());
+            });
+        });
+    });
 }
 
 /// The demo link of the start screen.

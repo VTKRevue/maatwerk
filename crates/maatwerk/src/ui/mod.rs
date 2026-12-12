@@ -5,7 +5,7 @@
 //! - [`app`]: the main window per layout 1 "Mengtafel onderaan": [`topbar`], [`timeline`] (overview + lanes),
 //!   [`console`] (mixer), [`menu`] (☰ and its windows), [`eq`] (EQ panel and thumbnails), [`overlay`] (`?`) with
 //!   [`keys`] (own shortcuts), [`piano`] (drawer), [`settings`] (window, config folder), [`input`] (keyboard),
-//!   [`theme`]; [`start`] (the start screen in the empty window).
+//!   [`theme`]; [`start`] (the start screen in the empty window); [`tour`] (the "Rondleiding").
 //! - [`demo`]: `MAATWERK_DEMO=1`, a synthetic song without audio.
 //! - [`remote`]: IPC glue (single instance, requests, mini-window process); [`mini`]: the mini window
 //!   (`maatwerk --mini`, its own process). Unix only.
@@ -15,6 +15,7 @@
 //! its fake vblank paces at ~1 Hz), `MAATWERK_TIMING=1` (print the time to the first frame).
 
 pub mod app;
+pub mod calibrate;
 pub mod console;
 pub mod controller;
 pub mod demo;
@@ -26,7 +27,9 @@ pub mod eq;
 pub mod grid_edit;
 pub mod input;
 pub mod keys;
+pub mod link_dialog;
 pub mod loop_strip;
+pub mod melding;
 pub mod menu;
 pub mod midi;
 #[cfg(unix)]
@@ -46,6 +49,7 @@ pub mod support;
 pub mod theme;
 pub mod timeline;
 pub mod topbar;
+pub mod tour;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -77,6 +81,8 @@ mod tests_show;
 mod tests_stems;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tests_tour;
 
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +118,8 @@ impl eframe::App for EframeApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.0.ctrl.piano_hold(None);
+        // A calibration running: the song's click goes back before it is saved.
+        self.0.ctrl.finish_calibration(false);
         self.0.ctrl.flush_save_on_exit();
         self.0.ctrl.remember_song();
         if let Some(e) = self.0.ctrl.save_error() {
@@ -163,6 +171,8 @@ pub fn build_app(file: Option<PathBuf>, t0: Instant) -> MaatwerkApp {
         }
     }
     app.ctrl.state_dir = crate::sessie::state_dir_for(demo::requested());
+    // The tour is offered once, the first time a song is open (never in the demo: its scenes are screenshots).
+    app.tour.auto_offer = !demo::requested();
     open_at_start(app, file, demo::requested())
 }
 

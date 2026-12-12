@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Privacy · Maatwerk{% endblock %}
+{% block content %}
+<div class="prose">
+<h1>Wat Maatwerk over je bewaart</h1>
+<p>Zo weinig mogelijk, en enkel om de app te laten werken. Alles staat op de server van de Revue, en een kopie in
+je browser (je eigen gegevens, en de nummers die je opende om zonder internet te oefenen) tot die ze wist.</p>
+
+<ul>
+  <li id="login"><strong>Inloggen</strong>: je naam, e-mailadres, Google-id, eerste en laatste login, en per toestel
+    de browser en je laatste bezoek. Een toestel zonder bezoek valt na een jaar af.</li>
+  <li id="toegang"><strong>Toegang</strong>: bij het inloggen en daarna dagelijks vraagt Maatwerk aan Shiften (met je
+    e-mailadres) of je in een werkgroep zit die binnen mag; het onthoudt enkel hoe je binnenkwam.</li>
+  <li id="eigen"><strong>Je eigen gegevens</strong>: wat je in de app aanpast (per nummer je loops, markers, notities,
+    mixer; je EQ-presets, sneltoetsen, laatste nummer; hoeveel je elk nummer en elk geloopt stuk speelde, voor de
+    begroeting op het startscherm), zodat je op een ander toestel verder kan. Enkel jij ziet ze,
+    tot je ze wist.</li>
+  <li id="meldingen"><strong>Meldingen</strong>: een probleem of idee dat je doorstuurt, met je naam en wat het venster
+    toonde (een schermafbeelding enkel als je ze aanvinkt; je notities niet, tenzij ze op die schermafbeelding
+    staan). Ze blijven tot een beheerder ze verwijdert.</li>
+  <li id="crash"><strong>Crashmeldingen</strong>: loopt de app vast (of kies je zelf "Metingen doorsturen"), dan
+    stuurt je browser een technisch verslag met je naam; met <code>?debug=1</code> ook de stappen bij het opstarten.
+    Een jaar.</li>
+  <li id="statistieken"><strong>Statistieken</strong>: anoniem, per keer dat je de app opent: hoe lang, welke
+    functies (EQ, klavier, loops, snelheid, …), haperingen, laadtijden, browser, systeem en scherm. Zonder naam;
+    om mensen te tellen houdt de server een onleesbare code bij tot het einde van de dag, week of maand. Na 90 dagen
+    blijven enkel maandtotalen.</li>
+  <li id="logboek"><strong>Logboek</strong>: logins, weigeringen, uploads, wijzigingen aan de toegang, met je naam.
+    Een jaar, ook na het verwijderen van je account; het zit niet in "Download alles".</li>
+  <li id="serverlogs"><strong>Serverlogs</strong>: technische gegevens van elke vraag (pagina, tijd, IP-adres); ze
+    rollen door.</li>
+  <li id="backups"><strong>Back-ups</strong>: elke nacht een kopie van de databank (14 dagen), en een bij elke
+    update (30 dagen). Wat je wist of verwijdert, kan zo lang in die kopieën blijven.</li>
+</ul>
+
+<h2>Wie het ziet</h2>
+<p>De beheerders zien wie Maatwerk gebruikt, het logboek, de meldingen en de statistieken (enkel totalen), niet je
+eigen gegevens. Wie de server onderhoudt kan technisch aan alles, enkel om problemen op te lossen.</p>
+
+<h2>Zelf</h2>
+<p>In <a href="{% url 'mijn_gegevens' %}">Mijn gegevens</a> zie en download je wat Maatwerk over je bewaart, en wis
+je je eigen gegevens of je account (Shiften blijft). Je meldingen blijven dan zonder je naam. Voor iets anders vraag
+je het aan een beheerder.</p>
+</div>
+{% endblock %}

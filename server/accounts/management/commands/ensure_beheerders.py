@@ -5,13 +5,12 @@ from accounts.models import User
 
 
 class Command(BaseCommand):
-    help = "Makes the addresses of INITIAL_BEHEERDERS beheerder (at every start, deploy/entrypoint.sh)."
+    help = ("Makes the addresses of INITIAL_BEHEERDERS beheerder when they have no user yet (at every start, "
+            "deploy/entrypoint.sh). An existing user is left alone: a beheerder switched off in Beheer stays off.")
 
     def handle(self, *args, **options):
         for email in settings.INITIAL_BEHEERDERS:
             email = email.strip().lower()
-            user = User.objects.filter(email=email).first() or User.objects.create_user(email)
-            if not user.beheerder or not user.is_active:
-                user.beheerder = user.is_active = True
-                user.save(update_fields=["beheerder", "is_active"])
+            if email and not User.objects.filter(email=email).exists():
+                User.objects.create_user(email, beheerder=True, access_via=User.Via.BEHEERDER)
                 self.stdout.write(f"{email} is beheerder")

@@ -1,0 +1,8 @@
+{% extends "entrance.html" %}
+{% block title %}Inloggen · Maatwerk{% endblock %}
+{% block entrance %}
+<form method="post">
+  {% csrf_token %}
+  <button class="google">{% include "google-g.svg" %}<span>Verder met Google</span></button>
+</form>
+{% endblock %}

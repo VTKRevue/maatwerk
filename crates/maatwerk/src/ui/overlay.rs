@@ -1,5 +1,9 @@
 //! The `?` overlay: every action with its Dutch label and bindings (SPEC B1), and in edit mode ("Aanpassen…")
 //! the bindings as buttons to rebind them (SPEC B2; logic in [`super::keys`]).
+//!
+//! Grouped (user, 11 dec.: "nogal overweldigend"): [`COMMON`] first and open, then the other groups
+//! ([`sections_for`]) folded; a search field filters the rows (label or keys) and opens every group, and so does
+//! edit mode.
 
 use egui::{Button, RichText, Stroke, Ui};
 use mw_core::Action;
@@ -111,6 +115,88 @@ pub fn rows_for(keymap: &Keymap, web: bool) -> Vec<Row> {
     }
     out
 }
+
+/// The keys most people use, the overlay's first group ("Meest gebruikt", open).
+pub const COMMON: [Action; 12] = [
+    Action::PlayPause,
+    Action::Restart,
+    Action::SongStart,
+    Action::BarPrev,
+    Action::BarNext,
+    Action::LoopToggle,
+    Action::SpeedUp,
+    Action::SpeedDown,
+    Action::ClickToggle,
+    Action::CmdFocus,
+    Action::PanelPiano,
+    Action::HelpShortcuts,
+];
+
+/// The groups after "Meest gebruikt": their titles and the action id prefixes they take (in this order; the last
+/// takes the rest, also T and Esc).
+const GROUPS: [(&str, &[&str]); 7] = [
+    ("Afspelen en springen", &["transport.", "nav."]),
+    ("Snelheid en toonhoogte", &["speed.", "pitch."]),
+    ("Loops", &["loop."]),
+    ("Mixer en klik", &["mix.", "click."]),
+    ("Secties, markers en rooster", &["section.", "marker.", "grid."]),
+    ("Panelen en beeld", &["panel.", "eq.", "view.", "cmd."]),
+    ("Overige", &[]),
+];
+
+/// The title of the first group.
+pub const COMMON_TITLE: &str = "Meest gebruikt";
+
+/// A group of the overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub title: &'static str,
+    pub rows: Vec<Row>,
+}
+
+/// [`rows_for`] in groups: [`COMMON`] (in its order), then [`GROUPS`]; empty groups left out.
+pub fn sections_for(keymap: &Keymap, web: bool) -> Vec<Section> {
+    let rows = rows_for(keymap, web);
+    let mut common = Vec::new();
+    for a in COMMON {
+        if let Some(r) = rows.iter().find(|r| r.action == Some(a)) {
+            common.push(r.clone());
+        }
+    }
+    let mut out = vec![Section {
+        title: COMMON_TITLE,
+        rows: common,
+    }];
+    let mut groups: Vec<Section> = GROUPS
+        .iter()
+        .map(|(t, _)| Section {
+            title: t,
+            rows: Vec::new(),
+        })
+        .collect();
+    for r in rows
+        .into_iter()
+        .filter(|r| r.action.is_none_or(|a| !COMMON.contains(&a)))
+    {
+        let id = r.action.map(Action::id).unwrap_or_default();
+        let g = GROUPS
+            .iter()
+            .position(|(_, prefixes)| prefixes.iter().any(|p| id.starts_with(p)))
+            .unwrap_or(GROUPS.len() - 1);
+        groups[g].rows.push(r);
+    }
+    out.extend(groups);
+    out.retain(|s| !s.rows.is_empty());
+    out
+}
+
+/// Whether `row` matches the search `q` (lower case; empty: all).
+fn matches(row: &Row, q: &str) -> bool {
+    q.is_empty() || row.label.to_lowercase().contains(q) || row.keys.to_lowercase().contains(q)
+}
+
+/// The search field's label.
+pub const SEARCH: &str = "Zoeken";
 
 /// What the user asked for in the overlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -237,21 +323,57 @@ pub fn shortcuts(
     manual: bool,
     web: bool,
 ) -> Option<OverlayRequest> {
-    let rows = rows_for(keymap, web);
+    let sections = sections_for(keymap, web);
     let screen = ui.ctx().content_rect();
     // Narrow windows: one column; small ones (1280×720 and less): tighter rows.
     let columns = if screen.width() < ONE_COLUMN_W { 1 } else { 2 };
-    let per_column = rows.len().div_ceil(columns);
     let mut req = None;
     let small = screen.height() < SMALL_H;
     if small {
         ui.spacing_mut().interact_size.y = 20.0;
     }
     let (gap, row_h) = if small { (2.0, 26.0) } else { (4.0, 28.0) };
-    // The buttons row; in edit mode also the help line and the note.
+    // The search field, then the list; the buttons row (in edit mode also the help line and the note) below.
+    let search_row = ui.horizontal(|ui| {
+        let l = ui.label(RichText::new(SEARCH).color(theme::TEXT3));
+        let r = ui
+            .add(
+                egui::TextEdit::singleline(&mut edit.search)
+                    .hint_text("bv. loop, solo, Ctrl")
+                    .desired_width(240.0),
+            )
+            .labelled_by(l.id);
+        // Typing goes to the field from the start (not to the song's shortcuts underneath), except while a new
+        // chord is awaited.
+        if !edit.shown {
+            r.request_focus();
+        }
+        if edit.capture.is_some() && r.has_focus() {
+            r.surrender_focus();
+        }
+    });
+    let q = edit.search.trim().to_lowercase();
+    // Every group open while searching or editing; else the first one, and what the user opened. When the
+    // overlay opens and when searching or editing ends, the groups fold back to how they start.
+    let forcing = !q.is_empty() || edit.on;
+    let fold_back = !edit.shown || (edit.forced && !forcing);
+    edit.shown = true;
+    edit.forced = forcing;
     let lines = if edit.on { 3.0 } else { 1.0 };
     let footer_h = lines * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 8.0;
-    let list_h = size.y - footer_h;
+    let search_h = search_row.response.rect.height() + ui.spacing().item_spacing.y;
+    let list_h = size.y - footer_h - search_h;
+    // The groups over the columns, about evenly by their rows.
+    let total: usize = sections.iter().map(|s| s.rows.len() + 1).sum();
+    let mut split = sections.len();
+    let mut acc = 0;
+    for (k, sec) in sections.iter().enumerate() {
+        if columns > 1 && acc * 2 >= total {
+            split = k;
+            break;
+        }
+        acc += sec.rows.len() + 1;
+    }
     let list = egui::ScrollArea::vertical()
         .id_salt("sneltoetsen-lijst")
         .auto_shrink([false, false])
@@ -264,37 +386,60 @@ pub fn shortcuts(
                 ui.scroll_with_delta(egui::vec2(0.0, dy));
             }
             ui.horizontal_top(|ui| {
-                for (k, col) in rows.chunks(per_column.max(1)).enumerate() {
+                for (k, col) in [&sections[..split], &sections[split..]].into_iter().enumerate() {
+                    if col.is_empty() {
+                        continue;
+                    }
                     ui.vertical(|ui| {
-                        egui::Grid::new(("sneltoetsen-kolom", k))
-                            .num_columns(2)
-                            .spacing([18.0, gap])
-                            .min_row_height(row_h)
-                            .min_col_width(if small { 200.0 } else { 270.0 })
-                            .show(ui, |ui| {
-                                for row in col {
-                                    match row.action.filter(|a| edit.on && editable(*a)) {
-                                        Some(a) => {
-                                            ui.horizontal(|ui| {
-                                                if let Some(r) = edit_buttons(ui, keymap, a, edit) {
-                                                    req = Some(r);
-                                                }
-                                            });
-                                        }
-                                        None => {
-                                            ui.label(RichText::new(&row.keys).font(theme::mono(13.0)).color(
-                                                if row.keys == NO_KEY {
-                                                    theme::TEXT_DIM
-                                                } else {
-                                                    theme::ACCENT_SOFT
-                                                },
-                                            ));
-                                        }
-                                    }
-                                    ui.label(RichText::new(&row.label).color(theme::TEXT));
-                                    ui.end_row();
-                                }
+                        for (g, sec) in col.iter().enumerate() {
+                            let rows: Vec<&Row> = sec.rows.iter().filter(|r| matches(r, &q)).collect();
+                            if rows.is_empty() {
+                                continue;
+                            }
+                            let header = egui::CollapsingHeader::new(
+                                RichText::new(sec.title).strong().color(theme::TEXT2),
+                            )
+                            .id_salt(("sneltoetsen-groep", sec.title))
+                            .default_open(k == 0 && g == 0)
+                            .open(if forcing {
+                                Some(true)
+                            } else {
+                                fold_back.then_some(k == 0 && g == 0)
                             });
+                            header.show(ui, |ui| {
+                                egui::Grid::new(("sneltoetsen-rijen", sec.title))
+                                    .num_columns(2)
+                                    .spacing([18.0, gap])
+                                    .min_row_height(row_h)
+                                    .min_col_width(if small { 200.0 } else { 250.0 })
+                                    .show(ui, |ui| {
+                                        for row in rows {
+                                            match row.action.filter(|a| edit.on && editable(*a)) {
+                                                Some(a) => {
+                                                    ui.horizontal(|ui| {
+                                                        if let Some(r) = edit_buttons(ui, keymap, a, edit) {
+                                                            req = Some(r);
+                                                        }
+                                                    });
+                                                }
+                                                None => {
+                                                    ui.label(
+                                                        RichText::new(&row.keys)
+                                                            .font(theme::mono(13.0))
+                                                            .color(if row.keys == NO_KEY {
+                                                                theme::TEXT_DIM
+                                                            } else {
+                                                                theme::ACCENT_SOFT
+                                                            }),
+                                                    );
+                                                }
+                                            }
+                                            ui.label(RichText::new(&row.label).color(theme::TEXT));
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        }
                     });
                     if k == 0 {
                         ui.add_space(24.0);

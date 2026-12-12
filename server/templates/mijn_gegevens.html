@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Mijn gegevens · Maatwerk{% endblock %}
+{% block content %}
+<h1>Mijn gegevens</h1>
+<p class="muted">Wat Maatwerk over jou bewaart. Niemand anders ziet je eigen gegevens, ook de beheerders niet.
+Meer uitleg: <a href="{% url 'privacy' %}">privacy</a>.</p>
+
+<h2>Je account</h2>
+<div class="card">
+<dl class="facts">
+  <dt>Naam</dt><dd>{{ me.full_name }}{% if me.beheerder %} <span class="chip">beheerder</span>{% endif %}</dd>
+  <dt>Adres</dt><dd>{{ me.email }}</dd>
+  <dt>Binnen via</dt><dd>{{ me.get_access_via_display|default:"–" }}</dd>
+  <dt>Eerste keer</dt><dd>{{ me.date_joined|date:"j F Y H:i" }}</dd>
+  <dt>Laatst ingelogd</dt><dd>{{ me.last_login|date:"j F Y H:i"|default:"–" }}</dd>
+</dl>
+</div>
+
+<h2>Je eigen gegevens</h2>
+<p class="muted">Wat je in de app aanpast, bewaart Maatwerk voor jou op de server, zodat je op een ander toestel
+verder kan: je eigen kopie van elk nummer (loops, markers, notities, mixer, secties, waar je was), je EQ-presets,
+je sneltoetsen, het laatste nummer en hoeveel je oefende (voor het startscherm).
+{% if data.count %}Samen {{ data.count }} item{{ data.count|pluralize:"s" }}, {{ data.size|filesizeformat }}.{% endif %}</p>
+{% for show in data.shows %}
+<h3>{{ show.title }}</h3>
+<table>
+  <tr><th>Nummer</th><th>Grootte</th><th>Laatst gewijzigd</th></tr>
+  {% for s in show.songs %}
+  <tr><td>{{ s.title }}</td><td class="muted">{{ s.size|filesizeformat }}</td><td class="muted">{{ s.updated|date:"j M Y H:i" }}</td></tr>
+  {% endfor %}
+</table>
+{% empty %}
+<p>Nog geen eigen kopie van een nummer.</p>
+{% endfor %}
+<p>EQ-presets: {% for p in data.presets %}{{ p.name }}{% if not forloop.last %}, {% endif %}{% empty %}geen{% endfor %}.<br>
+Eigen sneltoetsen: {% if data.keymap %}ja (gewijzigd {{ data.keymap.updated|date:"j M Y" }}){% else %}nee{% endif %}.<br>
+Laatste nummer en scherm: {% if data.sessie %}ja (gewijzigd {{ data.sessie.updated|date:"j M Y" }}){% else %}nee{% endif %}.<br>
+Hoeveel je oefende (per nummer de speeltijd, per geloopt stuk het aantal keer): {% if data.oefenen %}ja (gewijzigd {{ data.oefenen.updated|date:"j M Y" }}){% else %}nee{% endif %}.</p>
+
+<h2>Je meldingen</h2>
+{% if meldingen %}
+<table>
+  <tr><th>Wanneer</th><th>Soort</th><th>Waarover</th><th>Status</th></tr>
+  {% for m in meldingen %}
+  <tr><td class="muted" style="white-space:nowrap">{{ m.created|date:"j M Y H:i" }}</td><td>{{ m.kind }}</td><td>{{ m.heading }}</td><td class="{% if m.status == 'opgelost' %}status-ok{% else %}muted{% endif %}">{{ m.status }}</td></tr>
+  {% endfor %}
+</table>
+<p class="muted">Problemen en ideeën die je doorstuurde, en crashmeldingen van de app. De beheerders zien ze, met je naam.</p>
+{% else %}
+<p>Geen meldingen.</p>
+{% endif %}
+
+<p><a class="btn" href="{% url 'mijn_gegevens_download' %}">Download alles</a>
+<span class="muted">één JSON-bestand met je account, je eigen gegevens en je meldingen</span></p>
+
+<h2>Wissen</h2>
+<form class="card" method="post" action="{% url 'mijn_gegevens_wissen' %}">
+  {% csrf_token %}
+  <p style="margin-top:0"><strong>Wis mijn gegevens</strong>: al je eigen gegevens hierboven verdwijnen van de server en
+  uit je browsers (bij hun volgende start). Je account blijft; je kan gewoon verder.</p>
+  <label><input type="checkbox" name="bevestig" value="ja" required> Ja, wis al mijn eigen gegevens</label>
+  <button class="danger">Wis mijn gegevens</button>
+</form>
+
+<form class="card" method="post" action="{% url 'mijn_gegevens_verwijderen' %}" style="margin-top:1rem">
+  {% csrf_token %}
+  <p style="margin-top:0"><strong>Verwijder mijn Maatwerk-account</strong>: je account, je eigen gegevens en je
+  aanmeldingen op alle toestellen verdwijnen; je wordt uitgelogd. Dit raakt enkel Maatwerk. Je account in Shiften
+  blijft. Log je later opnieuw in (en mag je binnen), dan begint Maatwerk met een nieuw, leeg account.</p>
+  {% if me.beheerder %}
+  <p class="muted">Je bent beheerder: vraag eerst een andere beheerder om je geen beheerder meer te maken (Beheer →
+  Toegang). Zo blijft er altijd iemand die Maatwerk kan beheren.</p>
+  {% else %}
+  <label><input type="checkbox" name="bevestig" value="ja" required> Ja, verwijder mijn Maatwerk-account</label>
+  <button class="danger">Verwijder mijn account</button>
+  {% endif %}
+</form>
+{% endblock %}

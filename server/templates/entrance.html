@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% load static %}
+{% comment %}The pages before you are in (login, a refusal, a one-time link, Google's errors): the Maatwerk logo and
+name in a calm column on the app's dark background, as the desktop app's start screen (crates/maatwerk/src/ui/start.rs).{% endcomment %}
+{% block body_class %} class="entrance"{% endblock %}
+{% block header %}{% endblock %}
+{% block main %}
+<main class="entrance">
+  <div class="entrance-col">
+    <img class="entrance-logo" src="{% static 'img/maatwerk.svg' %}" alt="" width="80" height="80">
+    <h1 class="entrance-name">Maatwerk</h1>
+    <p class="entrance-tagline">oefenen met de nummers van de revue</p>
+    {% block entrance %}{% endblock %}
+  </div>
+  <footer class="entrance-foot">
+    <img src="{% static 'img/revue.svg' %}" alt="Revue" width="69" height="16">
+    <a href="{% url 'privacy' %}">Privacy</a>
+  </footer>
+</main>
+{% endblock %}
