@@ -353,7 +353,11 @@ fn a_package_without_audio_has_a_name_of_its_own() {
     wait(&mut c);
     let (dir, full) = c.package_dest(false).unwrap();
     let (_, none) = c.package_dest(true).unwrap();
-    assert_eq!(dir, f.show_file.parent().unwrap());
+    // Canonical on both sides: Windows' temp folder can come as an 8.3 name (RUNNER~1).
+    assert_eq!(
+        crate::project_io::canonical(&dir),
+        crate::project_io::canonical(f.show_file.parent().unwrap())
+    );
     assert_eq!(full, "Revue 2027.maatwerkpakket");
     assert_eq!(none, "Revue 2027 (zonder audio).maatwerkpakket");
 }
