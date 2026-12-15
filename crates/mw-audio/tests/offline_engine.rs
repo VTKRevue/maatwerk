@@ -594,7 +594,7 @@ fn mute_solo_changes_ramp_without_clicks() {
     let step = max_step(&l, 2 * XF..l.len());
     // Natural max step of the signal is ≈ 0.006; an unramped mute would step by up to 0.3.
     assert!(step < 0.012, "step {step}");
-    // No epoch restarts: all listed tracks are rendered while muted (≤ 6 visible).
+    // No epoch restarts: all listed tracks are rendered while muted (≤ 8 visible strips).
     let epochs: std::collections::BTreeSet<u64> = r.blocks.iter().map(|b| b.epoch).collect();
     assert_eq!(epochs.len(), 1, "{epochs:?}");
 }
@@ -788,8 +788,8 @@ fn speed_key_repeats_are_debounced() {
 }
 
 #[test]
-fn unmuting_a_skipped_track_restarts_only_above_six_visible() {
-    for n in [4usize, 8] {
+fn unmuting_a_skipped_track_restarts_only_above_eight_visible() {
+    for n in [4usize, 8, 10] {
         let ids: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
         let tracks = ids
             .iter()
@@ -815,7 +815,159 @@ fn unmuting_a_skipped_track_restarts_only_above_six_visible() {
         ];
         let r = run(&cfg(), tracks, script, 0.6);
         let epochs: std::collections::BTreeSet<u64> = r.blocks.iter().map(|b| b.epoch).collect();
-        assert_eq!(epochs.len(), if n <= 6 { 1 } else { 2 }, "{n} tracks");
+        assert_eq!(epochs.len(), if n <= 8 { 1 } else { 2 }, "{n} tracks");
+    }
+}
+
+/// A 6-stem song (original hidden) whose vocals strip offers "reverb uit" and shows its parts.
+fn six_stems_with_parts() -> Vec<mw_core::mixer::Track> {
+    use mw_core::mixer::{Parts, Track, TrackRole};
+    let mut tracks = vec![Track::new("orig", TrackRole::Original)];
+    for (id, r) in [
+        ("vocals", TrackRole::Vocals),
+        ("drums", TrackRole::Drums),
+        ("bass", TrackRole::Bass),
+        ("guitar", TrackRole::Guitar),
+        ("piano", TrackRole::Piano),
+        ("other", TrackRole::Other),
+    ] {
+        tracks.push(Track::new(id, r));
+    }
+    tracks[1].dry_offered = true;
+    tracks[1].parts = Some(Parts {
+        shown: true,
+        ..Parts::default()
+    });
+    tracks
+}
+
+/// The app's mix (`Controller::desired_mix`) of `tracks`, every vocals variant loaded.
+fn app_mix(tracks: &[mw_core::mixer::Track]) -> mw_audio::facade::MixSpec {
+    use mw_audio::facade::TrackMix;
+    use mw_core::mixer::{self, ListenSource, TrackRole, Variant};
+    let heard = mixer::audibility(tracks, ListenSource::Stems);
+    let mut m = mix_all(&[]);
+    for (t, h) in tracks.iter().zip(heard) {
+        let loaded = |_: Variant| t.role == TrackRole::Vocals;
+        for e in mixer::strip_mix(t, h, 0.0, loaded) {
+            m.tracks.push(TrackMix {
+                id: e.id,
+                visible: e.render,
+                standby: e.standby,
+                gain_db: e.gain_db,
+                channel: t.channel,
+                eq: t.eq.clone(),
+            });
+        }
+    }
+    m
+}
+
+/// Fix 0.7 F2.2: `render_muted` counts strips, not engine tracks: a 6-stem song with its parts shown (the two
+/// parts play instead of the vocals stem, their dry pair rendered on standby: 9 visible engine tracks, 6 strips)
+/// keeps every muted strip rendered, so un-soloing one needs no new epoch (no gap).
+#[test]
+fn unsolo_with_the_parts_shown_needs_no_new_epoch() {
+    let mut tracks = six_stems_with_parts();
+    let base = app_mix(&tracks);
+    assert_eq!(base.tracks.iter().filter(|t| t.visible).count(), 9);
+    tracks[2].solo = true;
+    let solo = app_mix(&tracks);
+    let pcm = (base.tracks.iter())
+        .enumerate()
+        .map(|(i, t)| track(t.id.as_str(), noise(3 * RATE as usize, 0.02, i as u64)))
+        .collect();
+    // Solo, then a seek (a new epoch decides what is rendered while soloed), then unsolo.
+    let script = vec![
+        (0.0, C::SetMix(base.clone())),
+        (0.0, C::Play),
+        (0.3, C::SetMix(solo)),
+        (0.5, C::Seek(secs(0.2))),
+        (0.9, C::SetMix(base)),
+    ];
+    let r = run(&cfg(), pcm, script, 1.3);
+    let epochs: std::collections::BTreeSet<u64> = r.blocks.iter().map(|b| b.epoch).collect();
+    assert_eq!(epochs.len(), 2, "the seek's only: {epochs:?}");
+}
+
+/// 0.7 laptop test: "reverb uit" and a part's mute/solo switch while playing without a new epoch (no gap, no
+/// click, the playhead does not jump): what one click switches to is rendered on standby, and the switch is a
+/// crossfade (`dsp::XFADE_MS`). Each vocal engine track is its own tone, so a hard switch would step by up to
+/// twice the amplitude; through the stretcher (0.8×) like on the laptop.
+#[test]
+fn reverb_uit_and_parts_switch_without_a_new_epoch() {
+    use mw_core::mixer::Track;
+    for shown in [false, true] {
+        let mut tracks = six_stems_with_parts();
+        tracks[1].parts.as_mut().unwrap().shown = shown;
+        let mut mixes = vec![app_mix(&tracks)];
+        let mut switch = |f: &dyn Fn(&mut Vec<Track>)| {
+            f(&mut tracks);
+            mixes.push(app_mix(&tracks));
+        };
+        switch(&|t| t[1].dry = true);
+        switch(&|t| t[1].dry = false);
+        switch(&|t| t[1].dry = true);
+        if shown {
+            switch(&|t| t[1].parts.as_mut().unwrap().lead.mute = true);
+            switch(&|t| t[1].parts.as_mut().unwrap().lead.mute = false);
+            switch(&|t| t[1].parts.as_mut().unwrap().backing.solo = true);
+            switch(&|t| t[1].dry = false);
+            switch(&|t| t[1].parts.as_mut().unwrap().backing.solo = false);
+        }
+        // Vocal engine tracks: tones of 0.2 (110 Hz × their index); the other stems silent.
+        let n = 4 * RATE as usize;
+        let pcm: Vec<_> = (mixes[0].tracks.iter())
+            .enumerate()
+            .map(|(i, t)| {
+                let amp = if t.id.as_str().starts_with("vocals") {
+                    0.2
+                } else {
+                    0.0
+                };
+                track(t.id.as_str(), sine(n, 110.0 * (i + 1) as f64, amp))
+            })
+            .collect();
+        let mut script = vec![
+            (0.0, C::SetSpeed(0.8)),
+            (0.0, C::SetMix(mixes[0].clone())),
+            (0.0, C::Play),
+        ];
+        let switches: Vec<f64> = (1..mixes.len()).map(|k| 0.2 * k as f64).collect();
+        for (k, &at) in switches.iter().enumerate() {
+            script.push((at, C::SetMix(mixes[k + 1].clone())));
+        }
+        let r = run(&cfg(), pcm, script, switches.last().unwrap() + 0.3);
+        let epochs: std::collections::BTreeSet<u64> = r.blocks.iter().map(|b| b.epoch).collect();
+        assert_eq!(epochs.len(), 1, "parts shown {shown}: {epochs:?}");
+        // No click: the largest sample step stays near the tones' own (0.2·2π·770/48000 ≈ 0.02 per tone, two
+        // parts at once); a hard switch steps by up to 0.4.
+        let l = left(&r.pcm);
+        let worst = max_step(&l, (0.1 * RATE as f64) as usize..l.len());
+        assert!(worst < 0.05, "parts shown {shown}: step {worst}");
+        // No gap: the level (0.14 for one tone) never drops out around a switch (a crossfade of two tones dips to
+        // ≈ 0.7 of it), in 10 ms windows.
+        let win = (0.01 * RATE as f64) as usize;
+        for &at in &switches {
+            let c = (at * RATE as f64) as usize;
+            for w in (c - win..c + 5 * win).step_by(win / 2) {
+                let rms = (l[w..w + win].iter().map(|x| x * x).sum::<f32>() / win as f32).sqrt();
+                assert!(
+                    rms > 0.06,
+                    "parts shown {shown}: gap at {at} s (+{w} frames): rms {rms}"
+                );
+            }
+        }
+        // The playhead moves on steadily: 0.8 s of source per output second, block by block.
+        let started: Vec<_> = r.blocks.iter().filter(|b| b.position.secs() > 0.05).collect();
+        for w in started.windows(2) {
+            let out = (w[1].out_frame - w[0].out_frame) as f64 / RATE as f64;
+            let moved = w[1].position.secs() - w[0].position.secs();
+            assert!(
+                (moved - 0.8 * out).abs() < 1e-3,
+                "parts shown {shown}: the playhead moved {moved} s in {out} s"
+            );
+        }
     }
 }
 
@@ -889,4 +1041,39 @@ fn the_click_has_its_own_meter() {
     let off = render(false);
     assert_eq!(off.status.click_meter.rms, 0.0);
     assert_eq!(off.status.click_meter.peak, 0.0);
+}
+
+/// After 0.7.0 part 2 (review): every fader's bottom (`GAIN_FLOOR_DB`, shown as −∞) is silent, not −60 dB: the
+/// Master's and the Klik's.
+#[test]
+fn the_master_and_klik_faders_at_their_bottom_are_silent() {
+    let floor = mw_core::mixer::GAIN_FLOOR_DB;
+    let beats: Vec<f64> = (1..30).map(|i| 0.1 * f64::from(i)).collect();
+    let frames = 3 * RATE as usize;
+    let render = |master: f64, klik: f64| {
+        let mut mix = mix_all(&["a"]);
+        mix.master_gain_db = master;
+        let mut spec = click_spec(&beats, 4);
+        spec.gain_db = klik;
+        run(
+            &cfg(),
+            vec![track("a", sine(2 * frames, 200.0, 0.5))],
+            vec![(0.0, C::SetMix(mix)), (0.0, C::SetClick(spec)), (0.0, C::Play)],
+            2.0,
+        )
+    };
+    // After the first second (the master ramps from its initial unity gain).
+    let peak = |pcm: &[f32]| {
+        pcm[2 * RATE as usize..]
+            .iter()
+            .fold(0.0f32, |m, x| m.max(x.abs()))
+    };
+    let master_down = render(floor, 0.0);
+    assert_eq!(peak(&master_down.pcm), 0.0, "the master at its bottom");
+    let klik_down = render(0.0, floor);
+    assert_eq!(klik_down.status.click_meter.rms, 0.0, "the click at its bottom");
+    assert!(
+        render(0.0, floor + 1.0).status.click_meter.rms > 0.0,
+        "just above it, it sounds"
+    );
 }

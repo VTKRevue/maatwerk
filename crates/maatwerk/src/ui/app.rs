@@ -96,6 +96,10 @@ pub struct MaatwerkApp {
     pub link_dialog: Option<super::link_dialog::LinkDialog>,
     /// The "Rondleiding" (web extras phase E): its question, its step, where the window drew its parts.
     pub tour: super::tour::Tour,
+    /// The phone layout (after 0.7.0, part 2; the browser version on a phone, [`crate::web::WebHost::phone`]): a
+    /// two-row top bar, slim mixer strips, no piano, no EQ panel, no rondleiding. Read where each piece is drawn;
+    /// what it hides keeps sounding as saved. Never on the desktop. Held wider than tall: [`Self::phone_landscape`].
+    pub phone: bool,
     /// Tests: what the next file dialog answers (no real dialog is opened).
     #[cfg(test)]
     pub dialog_answer: Option<Option<PathBuf>>,
@@ -160,6 +164,13 @@ impl std::fmt::Debug for MaatwerkApp {
 }
 
 impl MaatwerkApp {
+    /// The phone layout on a phone held wider than tall (after 0.7.0, part 2, landscape): the top bar in one row,
+    /// lower mixer strips, so the timeline keeps its ruler and loop lane.
+    pub fn phone_landscape(&self, ctx: &egui::Context) -> bool {
+        let r = ctx.content_rect();
+        self.phone && r.width() > r.height()
+    }
+
     /// A window around a controller.
     pub fn new(ctrl: Controller) -> Self {
         MaatwerkApp {
@@ -210,6 +221,7 @@ impl MaatwerkApp {
             melding: None,
             link_dialog: None,
             tour: Default::default(),
+            phone: false,
             close_asked: false,
             close_confirmed: false,
             close_after_package: false,
@@ -278,12 +290,14 @@ impl MaatwerkApp {
         #[cfg(unix)]
         self.poll_desktop();
 
+        // A phone held wider than tall: the top bar in one row, low mixer strips (after 0.7.0, part 2).
+        let low = self.phone_landscape(&ctx);
         egui::Panel::top("bovenbalk")
             .frame(
                 Frame::new()
                     .fill(theme::BAR_BG)
                     // 6 above and below: the command field's label and preview line reach into it (topbar).
-                    .inner_margin(Margin::symmetric(16, 6))
+                    .inner_margin(Margin::symmetric(16, if low { 3 } else { 6 }))
                     .stroke(Stroke::new(1.0, theme::BORDER)),
             )
             .show(ui, |ui| topbar::show(self, ui));
@@ -303,18 +317,13 @@ impl MaatwerkApp {
             let central_fixed = CENTRAL_MARGIN_Y + banner + timeline::fixed_h(&self.ctrl, ui.ctx());
             self.docked = self.docked_panel();
             let middle = self.docked.map_or(console::DRAG_H, |d| d.want);
-            let layout = console::Layout::for_height(below.height(), central_fixed, middle);
+            let layout = console::Layout::for_height(below.height(), central_fixed, middle, self.phone, low);
             timeline_area = Some(egui::Rect::from_min_max(
                 below.min,
                 egui::pos2(below.right(), below.bottom() - layout.panel_h),
             ));
             egui::Panel::bottom("mengtafel")
-                .frame(Frame::new().fill(theme::BG).inner_margin(Margin {
-                    left: 16,
-                    right: 16,
-                    top: console::PANEL_MARGIN_TOP as i8,
-                    bottom: console::PANEL_MARGIN_BOTTOM as i8,
-                }))
+                .frame(Frame::new().fill(theme::BG).inner_margin(layout.panel_margin()))
                 .resizable(false)
                 .exact_size(layout.panel_h)
                 .show(ui, |ui| console::show(self, ui, layout));
@@ -335,7 +344,12 @@ impl MaatwerkApp {
 
         let has = self.ctrl.has_session();
         let zone = self.geom.and_then(|g| g.panel).filter(|_| has);
-        piano::show(self, &ctx, zone.filter(|_| self.ctrl.state.view.piano_open));
+        // A phone has neither the piano (K1, K2) nor the EQ panel (after 0.7.0, part 2): only hidden, not closed.
+        piano::show(
+            self,
+            &ctx,
+            zone.filter(|_| self.ctrl.state.view.piano_open && !self.phone),
+        );
         grid_edit::show(self, &ctx, zone.filter(|_| self.ctrl.state.view.grid_edit_open));
         grid_edit::ramp_window(self, &ctx);
         // The EQ panel floats over the timeline area, above the console.
@@ -390,7 +404,7 @@ impl MaatwerkApp {
                 self.grid_edit.more && self.ctrl.state.grid().is_some(),
             ));
         }
-        v.piano_open.then_some(timeline::Docked {
+        (v.piano_open && !self.phone).then_some(timeline::Docked {
             want: console::DRAG_H,
             min: piano::DRAWER_H,
             max: piano::DRAWER_MAX_H,
@@ -1149,6 +1163,72 @@ impl MaatwerkApp {
                 self.ctrl.seek(SourceTime(74.0));
                 self.view.center_on_secs = Some((60.0, 110.0));
             }
+            Scene::StemMoves => {
+                use mw_core::{StemMove, StemMoveCmd, TrackId};
+                let title = Some(super::demo::DEMO_TITLE.to_owned());
+                self.ctrl.install(super::demo::six_stem_session(), false, title);
+                let mv = |from: &str, to: &str, start: f64, end: f64| {
+                    StemMoveCmd::Add(StemMove {
+                        from: TrackId::new(from),
+                        to: TrackId::new(to),
+                        start,
+                        end,
+                    })
+                };
+                self.ctrl.execute_or_toast(mv("guitar", "vocals", 83.4, 91.0));
+                self.ctrl.execute_or_toast(mv("vocals", "other", 129.0, 139.0));
+                self.tools.move_from = Some(TrackId::new("guitar"));
+                run(self, "63-66");
+                self.tools.tracks = true;
+                self.view.center_on_bars = Some((55, 77));
+            }
+            Scene::ConsoleParts(dry, parts) => {
+                use mw_core::command::MixerCmd;
+                use mw_core::mixer::{Part, TrackId};
+                let title = Some(super::demo::DEMO_TITLE.to_owned());
+                self.ctrl.install(super::demo::six_stem_session(), false, title);
+                if let Some(s) = self.ctrl.session.as_mut() {
+                    s.autosave = false;
+                }
+                // With `MAATWERK_DEMO_MIDI` its strip too (the widest console of a real song).
+                if let Some(p) = std::env::var_os("MAATWERK_DEMO_MIDI") {
+                    self.ctrl.load_midi_file(PathBuf::from(p));
+                }
+                let v = || TrackId::new("vocals");
+                let c = &mut self.ctrl;
+                c.mixer(MixerCmd::SetDryOffered {
+                    track: v(),
+                    on: dry.is_some(),
+                });
+                c.mixer(MixerCmd::SetDry {
+                    track: v(),
+                    on: dry == Some(true),
+                });
+                c.mixer(MixerCmd::SetPartsShown {
+                    track: v(),
+                    on: parts.is_some(),
+                });
+                c.mixer(MixerCmd::SetPartsOpen {
+                    track: v(),
+                    open: parts == Some(true),
+                });
+                if dry.is_some() && parts.is_some() {
+                    c.mixer(MixerCmd::SetPartGain {
+                        track: v(),
+                        part: Part::Backing,
+                        db: -4.5,
+                    });
+                    c.mixer(MixerCmd::SetPartMute {
+                        track: v(),
+                        part: Part::Lead,
+                        on: true,
+                    });
+                }
+                run(self, "63-66");
+                self.ctrl.run_action(Action::ClickToggle);
+                self.ctrl.play_pause();
+                self.view.center_on_bars = Some((55, 77));
+            }
             Scene::EqPanel | Scene::EqConsole | Scene::EqSave => {
                 use mw_core::command::{EqCmd, MixerCmd};
                 use mw_core::mixer::{CutSlope, Eq, EqBand, EqTarget, TrackId};
@@ -1550,23 +1630,27 @@ impl MaatwerkApp {
                 ui.set_width(380.0);
                 ui.add(egui::ProgressBar::new(p.fraction).show_percentage());
                 ui.label(RichText::new(p.text).color(theme::TEXT3));
-                ui.label(
-                    RichText::new("Afspelen en springen kan intussen met het toetsenbord.")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
+                // Not on a phone (after 0.7.0, part 2): no keyboard there.
+                if !self.phone {
+                    ui.label(
+                        RichText::new("Afspelen en springen kan intussen met het toetsenbord.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
                 theme::window_title(ui, &p.title, None);
             });
     }
 
-    /// Closing the window while stems are being separated or a package task runs asks first: it stops the
-    /// separation (which starts over the next time the song is opened) or the package task (which cleans up its
-    /// temp files before the window closes).
+    /// Closing the window while a heavy analysis job runs (a separation, a re-run, a vocal extra) or a package task
+    /// runs asks first: it stops the job (a first separation starts over the next time the song is opened; the
+    /// others say where to start them again: `Controller::close_question`) or the package task (which cleans up
+    /// its temp files before the window closes).
     fn close_guard(&mut self, ctx: &egui::Context) {
         let package = self.ctrl.package_progress();
         if ctx.input(|i| i.viewport().close_requested())
             && !self.close_confirmed
-            && (self.ctrl.separating().is_some() || package.is_some())
+            && (self.ctrl.close_question().is_some() || package.is_some())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_asked = true;
@@ -1579,16 +1663,13 @@ impl MaatwerkApp {
         if !self.close_asked || self.close_after_package {
             return;
         }
-        let text = match (&package, self.ctrl.separating()) {
+        let text = match (&package, self.ctrl.close_question()) {
             (Some(p), _) => format!(
                 "{} is bezig ({:.0} %). Afsluiten stopt het; er blijft niets half achter.",
                 p.title,
                 (p.fraction * 100.0).floor()
             ),
-            (None, Some(f)) => format!(
-                "Sporen scheiden is bezig ({:.0} %). Afsluiten stopt het; de volgende keer begint het opnieuw.",
-                (f * 100.0).floor()
-            ),
+            (None, Some(text)) => text,
             (None, None) => {
                 // Done in the meantime: nothing to lose any more.
                 self.close_asked = false;
@@ -1648,7 +1729,8 @@ impl MaatwerkApp {
                 .fixed_pos(egui::pos2(top_right.x, y))
                 .interactable(sticky)
                 .show(ctx, |ui| {
-                    ui.set_max_width(460.0);
+                    // A phone's screen is narrower (after 0.7.0, part 2): the toast wraps within it.
+                    ui.set_max_width(460.0f32.min(top_right.x - 12.0));
                     let toasts = self.ctrl.toasts.iter().enumerate();
                     for (i, t) in toasts.filter(|(_, t)| t.lifetime().is_none() == sticky) {
                         let (fill, border, color) = match t.kind {

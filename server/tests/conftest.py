@@ -65,10 +65,15 @@ def flac(seconds=1.0, hz=440):
 KEY = "34f0" + "0" * 60
 
 
+#: The stems of a 0.7 separation (`fv4_sw`) with the dry vocals and the lead/backing parts.
+SIX_STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other", "vocals_dry", "vocals_lead", "vocals_backing",
+             "vocals_lead_dry", "vocals_backing_dry")
+
+
 def package_bytes(show_id="revue-2027", title="Revue 2027", songs=(("rosanna", "Rosanna", "Toto"),),
-                  extra=None, manifest_override=None):
+                  extra=None, manifest_override=None, stems=("bass", "vocals"), stems_gain=None):
     """A .maatwerkpakket as the desktop app makes it: per song a song file, its audio (FLAC) and an analysis
-    folder with a stems manifest and two FLAC stems."""
+    folder with a stems manifest and its FLAC stems (`stems`: their roles; `stems_gain`: the manifest's, 0.7)."""
     buf = io.BytesIO()
     show_songs = []
     with zipfile.ZipFile(buf, "w") as z:
@@ -81,11 +86,13 @@ def package_bytes(show_id="revue-2027", title="Revue 2027", songs=(("rosanna", "
             z.writestr(f"{folder}/{song_key}.maatwerk.json", json.dumps(project))
             z.writestr(f"{folder}/{song_key}.flac", flac(1.0, 330 + i))
             entry = f"{folder}/analyse/{key}"
-            z.writestr(f"{entry}/manifest.json", json.dumps({
-                "stems": [{"role": "bass", "path": "stems/bass.flac"}, {"role": "vocals", "path": "stems/vocals.flac"}],
-                "alignment": {"shift_frames": 0, "sample_rate": 44100}}))
-            z.writestr(f"{entry}/stems/bass.flac", flac(1.0, 110))
-            z.writestr(f"{entry}/stems/vocals.flac", flac(1.0, 660))
+            manifest = {"stems": [{"role": r, "path": f"stems/{r}.flac"} for r in stems],
+                        "alignment": {"shift_frames": 0, "sample_rate": 44100}}
+            if stems_gain is not None:
+                manifest["stems_gain"] = stems_gain
+            z.writestr(f"{entry}/manifest.json", json.dumps(manifest))
+            for k, r in enumerate(stems):
+                z.writestr(f"{entry}/stems/{r}.flac", flac(1.0, {"bass": 110, "vocals": 660}.get(r, 200 + 50 * k)))
             z.writestr(f"{entry}/beats.json", "[]")
             show_songs.append({"id": song_key, "number": i, "path": f"{folder}/{song_key}.maatwerk.json"})
         manifest = {"format": "maatwerk-package", "version": 1, "show": {

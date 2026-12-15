@@ -98,8 +98,12 @@ fn config(f: &Fixture, beats: &str, separate: &str, files: &str) -> JobConfig {
         providers,
         python: PathBuf::from("/geen/python"),
         data: f.root.clone(),
-        env: vec![("FILES".into(), files.into())],
+        env: vec![
+            ("FILES".into(), files.into()),
+            ("OMP_NUM_THREADS".into(), "2".into()),
+        ],
         separation_model: "htdemucs".into(),
+        heavy_threads: 3,
         timing: Timing {
             cancel_grace: Duration::from_millis(300),
             term_grace: Duration::from_millis(300),
@@ -946,4 +950,612 @@ fn the_beat_curve_is_stored_when_the_worker_sends_it() {
     assert!(!e.manifest.grid.as_ref().unwrap().extra.contains_key("curve"));
     let log = std::fs::read_to_string(log_path(&f.entry, Job::Beats)).unwrap();
     assert!(log.contains("zekerheid van de tellen niet bewaard"), "{log}");
+}
+
+// ------------------------------------------------------------------------------------------ 0.7.0
+
+/// The six stems of `fv4_sw`, in the worker's `files`.
+const SIX_FILES: &str = r#"{"vocals":"vocals.flac","drums":"drums.flac","bass":"bass.flac","guitar":"guitar.flac","piano":"piano.flac","other":"other.flac"}"#;
+
+/// A separator like `fv4_sw` with `"gain": <gain>`: the vocals are the mix at half the level (as a separation
+/// scaled by 0.5 would store them), the others silent. Its thread count goes to the log.
+fn six_stems_body(fixtures: &Path, gain: &str) -> String {
+    format!(
+        r#"read req
+out=$(printf '%s' "$req" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p')
+echo "omp=$OMP_NUM_THREADS" >&2
+cp '{f}/half.flac' "$out/vocals.flac"
+for s in drums bass guitar piano other; do cp '{f}/silence.flac' "$out/$s.flac"; done
+echo '{{"v":1,"id":"'"$ID"'","result":{{"files":'"$FILES"',"sample_rate":44100,"gain":{gain}}}}}'"#,
+        f = fixtures.display()
+    )
+}
+
+/// The parts of `split_vocals`: lead = its vocals, backing = silence, the dry ones likewise; `$SPLIT` = the
+/// result's `files` object. Its request and thread count go to the log.
+fn split_body(fixtures: &Path) -> String {
+    format!(
+        r#"read req
+out=$(printf '%s' "$req" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p')
+voc=$(printf '%s' "$req" | sed -n 's/.*"vocals":"\([^"]*\)".*/\1/p')
+dry=$(printf '%s' "$req" | sed -n 's/.*"vocals_dry":"\([^"]*\)".*/\1/p')
+echo "omp=$OMP_NUM_THREADS voc=$voc dry=$dry" >&2
+cp "$voc" "$out/lead.flac"
+cp '{f}/silence.flac' "$out/backing.flac"
+cp "$voc" "$out/lead_dry.flac"
+cp '{f}/silence.flac' "$out/backing_dry.flac"
+echo '{{"v":1,"id":"'"$ID"'","result":{{"files":'"$SPLIT"',"sample_rate":44100}}}}'"#,
+        f = fixtures.display()
+    )
+}
+
+const SPLIT_ALL: &str = r#"{"vocals_lead":"lead.flac","vocals_backing":"backing.flac","vocals_lead_dry":"lead_dry.flac","vocals_backing_dry":"backing_dry.flac"}"#;
+
+/// `dereverb` (0.7.0 amendment): dry = its vocals, the dry parts lead = its lead, backing = silence; `$DEREVERB` =
+/// the result's `files` object. Its request and thread count go to the log.
+fn dereverb_body(fixtures: &Path) -> String {
+    format!(
+        r#"read req
+field() {{ printf '%s' "$req" | sed -n 's/.*"'"$1"'":"\([^"]*\)".*/\1/p'; }}
+out=$(field out_dir); voc=$(field vocals); lead=$(field vocals_lead); back=$(field vocals_backing)
+echo "omp=$OMP_NUM_THREADS voc=$voc lead=$lead backing=$back" >&2
+cp "$voc" "$out/dry.flac"
+cp "${{lead:-$voc}}" "$out/lead_dry.flac"
+cp '{f}/silence.flac' "$out/backing_dry.flac"
+echo '{{"v":1,"id":"'"$ID"'","result":{{"files":'"$DEREVERB"',"sample_rate":44100}}}}'"#,
+        f = fixtures.display()
+    )
+}
+
+const DEREVERB_DRY: &str = r#"{"vocals_dry":"dry.flac"}"#;
+const DEREVERB_ALL: &str =
+    r#"{"vocals_dry":"dry.flac","vocals_lead_dry":"lead_dry.flac","vocals_backing_dry":"backing_dry.flac"}"#;
+
+/// The `fv4_sw` configuration: [`six_stems_body`] with `gain`, the split answering `split_files`, the dereverb
+/// [`DEREVERB_DRY`].
+fn six_config(f: &Fixture, gain: &str, split_files: &str) -> JobConfig {
+    let mut cfg = config(f, BEATS_OK, &six_stems_body(&f.fixtures, gain), SIX_FILES);
+    cfg.separation_model = "fv4_sw".into();
+    let s = script(&f.fixtures, "split.sh", &with_id(&split_body(&f.fixtures)));
+    cfg.providers.split_vocals.command = vec!["/bin/sh".into(), s];
+    set_split(&mut cfg, split_files);
+    let d = script(&f.fixtures, "dereverb.sh", &with_id(&dereverb_body(&f.fixtures)));
+    cfg.providers.dereverb.command = vec!["/bin/sh".into(), d];
+    set_env(&mut cfg, "DEREVERB", DEREVERB_DRY);
+    // `half.flac`: the mix at half the level.
+    let mix = decode_file(&f.fixtures.join("mix.flac")).unwrap();
+    let half: Vec<i32> = (mix.pcm.iter())
+        .map(|&s| i32::from(crate::analysis::cache::f32_to_i16(s * 0.5)))
+        .collect();
+    flac::write(&f.fixtures.join("half.flac"), &half, 2, 16, 44_100).unwrap();
+    cfg
+}
+
+/// The split's answer (`$SPLIT`).
+fn set_split(cfg: &mut JobConfig, files: &str) {
+    set_env(cfg, "SPLIT", files);
+}
+
+fn set_env(cfg: &mut JobConfig, key: &str, value: &str) {
+    cfg.env.retain(|(k, _)| k != key);
+    cfg.env.push((key.into(), value.into()));
+}
+
+fn stem_files(entry: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(entry.join("stems"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// 0.7.0: six stems with a gain: stored in mixer order, the gain in the manifest, the alignment with the gain
+/// undone, more threads for the separation (beats keeps 2).
+#[test]
+fn six_stems_with_a_gain_are_stored_and_checked_without_the_variants() {
+    let f = fixture(10.0);
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    let beats = BEATS_OK.replacen("read req\n", "read req\necho \"omp=$OMP_NUM_THREADS\" >&2\n", 1);
+    let b = script(&f.fixtures, "beats-omp.sh", &with_id(&beats));
+    cfg.providers.beats.command = vec!["/bin/sh".into(), b];
+    let (out, _) = run(&f, &[Job::Beats, Job::Separate], &cfg, &AtomicBool::new(false));
+    assert!(
+        matches!(&out[1].1, JobOutcome::Done(s) if s.starts_with("6 sporen (fv4_sw)")),
+        "{out:?}"
+    );
+    let e = load_entry(&f.entry).unwrap();
+    let m = &e.manifest;
+    let roles: Vec<&str> = m.stems_in_order().iter().map(|s| s.role.as_str()).collect();
+    assert_eq!(roles, ["vocals", "drums", "bass", "guitar", "piano", "other"]);
+    assert_eq!(m.stems_gain, Some(0.5));
+    let a = m.alignment.as_ref().unwrap();
+    assert_eq!(a.verdict, AlignVerdict::Aligned);
+    // vocals / 0.5 = the mix: (nearly) nothing left. Without undoing the gain the residual would be −6 dB.
+    assert!(a.residual_db < -30.0, "{a:?}");
+    assert!(m.jobs.values().any(|j| j.provider == "roformer"));
+    let log = |job| std::fs::read_to_string(log_path(&f.entry, job)).unwrap();
+    assert!(log(Job::Separate).contains("omp=3"), "{}", log(Job::Separate));
+    assert!(log(Job::Beats).contains("omp=2"), "{}", log(Job::Beats));
+    // The vocal extras are never "missing".
+    assert_eq!(missing_jobs(Some(&e)), Vec::<Job>::new());
+}
+
+#[test]
+fn an_invalid_gain_is_ignored_with_a_log_line() {
+    for gain in ["1.5", "0", "\"x\""] {
+        let f = fixture(2.0);
+        let cfg = six_config(&f, gain, SPLIT_ALL);
+        let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+        assert!(matches!(&out[0].1, JobOutcome::Done(_)), "{gain}: {out:?}");
+        assert_eq!(load_entry(&f.entry).unwrap().manifest.stems_gain, None, "{gain}");
+        let log = std::fs::read_to_string(log_path(&f.entry, Job::Separate)).unwrap();
+        assert!(log.contains("genegeerd"), "{gain}: {log}");
+    }
+}
+
+/// The split: the parts next to the stems (in the vocals' scale: the gain, the alignment and the grid stay);
+/// another split replaces them; only part roles are accepted, lead and backing both needed.
+#[test]
+fn the_split_stores_the_parts_next_to_the_stems() {
+    let f = fixture(2.0);
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    // Without a vocals stem: nothing to split.
+    let (out, _) = run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+    assert!(
+        matches!(&out[0].1, JobOutcome::Failed(e) if e.contains("geen zangspoor")),
+        "{out:?}"
+    );
+    run(&f, &[Job::Separate, Job::Dereverb], &cfg, &AtomicBool::new(false));
+    let before = load_entry(&f.entry).unwrap().manifest;
+    let (out, _) = run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+    assert_eq!(
+        out[0].1,
+        JobOutcome::Done("lead en backing (ook zonder galm)".into())
+    );
+    let m = load_entry(&f.entry).unwrap().manifest;
+    assert_eq!(m.stems.len(), 11);
+    for r in [
+        "vocals_lead",
+        "vocals_backing",
+        "vocals_lead_dry",
+        "vocals_backing_dry",
+    ] {
+        assert_eq!(m.stem(r).unwrap().path, format!("stems/{r}.flac"));
+    }
+    assert_eq!(m.stems_gain, before.stems_gain);
+    assert_eq!(m.alignment, before.alignment);
+    assert_eq!(m.grid, before.grid);
+    assert!((m.jobs.values()).any(|j| j.provider == "roformer"
+        && j.params["files"]
+            == json!([
+                "vocals_backing",
+                "vocals_backing_dry",
+                "vocals_lead",
+                "vocals_lead_dry"
+            ])));
+    let log = std::fs::read_to_string(log_path(&f.entry, Job::SplitVocals)).unwrap();
+    let stems = f.entry.join("stems");
+    assert!(
+        log.contains(&format!(
+            "omp=3 voc={} dry={}",
+            stems.join("vocals.flac").display(),
+            stems.join("vocals_dry.flac").display()
+        )),
+        "{log}"
+    );
+    assert!(leftovers(&f.entry).is_empty());
+    // Again, without the dry parts: those go.
+    set_split(
+        &mut cfg,
+        r#"{"vocals_lead":"lead.flac","vocals_backing":"backing.flac"}"#,
+    );
+    let (out, _) = run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+    assert_eq!(out[0].1, JobOutcome::Done("lead en backing".into()));
+    let m = load_entry(&f.entry).unwrap().manifest;
+    assert_eq!(m.stems.len(), 9);
+    assert!(m.stem("vocals_lead_dry").is_none() && !stems.join("vocals_lead_dry.flac").exists());
+    // Refused: another role (the dry vocals are the dereverb's), or no backing. Nothing changes.
+    for files in [
+        r#"{"vocals_lead":"lead.flac","vocals_backing":"backing.flac","drums":"backing.flac"}"#,
+        r#"{"vocals_lead":"lead.flac","vocals_dry":"backing.flac"}"#,
+        r#"{"vocals_lead":"lead.flac"}"#,
+    ] {
+        set_split(&mut cfg, files);
+        let (out, _) = run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+        assert!(matches!(&out[0].1, JobOutcome::Failed(_)), "{files}: {out:?}");
+        let now = load_entry(&f.entry).unwrap().manifest;
+        assert_eq!(now.stems, m.stems, "{files}");
+        assert!(leftovers(&f.entry).is_empty(), "{files}");
+    }
+}
+
+/// The dereverb (0.7.0 amendment): the dry vocals next to the stems (the gain, the alignment and the grid stay);
+/// with the parts there, their dry pair too (the parts go to the worker); again: replaced; only the dry roles are
+/// accepted, `vocals_dry` needed.
+#[test]
+fn the_dereverb_stores_the_dry_vocals_and_with_the_parts_their_dry_pair() {
+    let f = fixture(2.0);
+    let mut cfg = six_config(
+        &f,
+        "0.5",
+        r#"{"vocals_lead":"lead.flac","vocals_backing":"backing.flac"}"#,
+    );
+    let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+    assert!(
+        matches!(&out[0].1, JobOutcome::Failed(e) if e.contains("geen zangspoor")),
+        "{out:?}"
+    );
+    run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+    let before = load_entry(&f.entry).unwrap().manifest;
+    let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+    assert_eq!(out[0].1, JobOutcome::Done("zang zonder galm".into()));
+    let m = load_entry(&f.entry).unwrap().manifest;
+    assert_eq!(m.stems.len(), 7);
+    assert_eq!(m.stem("vocals_dry").unwrap().path, "stems/vocals_dry.flac");
+    assert_eq!(m.stems_gain, before.stems_gain);
+    assert_eq!(m.alignment, before.alignment);
+    assert_eq!(m.grid, before.grid);
+    let stems = f.entry.join("stems");
+    let log = || std::fs::read_to_string(log_path(&f.entry, Job::Dereverb)).unwrap();
+    let voc = stems.join("vocals.flac");
+    assert!(
+        log().contains(&format!("omp=3 voc={} lead= backing=", voc.display())),
+        "{}",
+        log()
+    );
+    // The split (answering without the dry parts), then the dereverb again: the parts go to the worker, their dry
+    // pair comes back, the old dry vocals are replaced.
+    run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+    set_env(&mut cfg, "DEREVERB", DEREVERB_ALL);
+    let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+    assert_eq!(
+        out[0].1,
+        JobOutcome::Done("zang zonder galm (ook lead en backing)".into())
+    );
+    assert!(
+        log().contains(&format!(
+            "voc={} lead={} backing={}",
+            voc.display(),
+            stems.join("vocals_lead.flac").display(),
+            stems.join("vocals_backing.flac").display()
+        )),
+        "{}",
+        log()
+    );
+    let m = load_entry(&f.entry).unwrap().manifest;
+    assert_eq!(m.stems.len(), 11);
+    assert_eq!(stem_files(&f.entry).len(), 11);
+    assert!(m.stem("vocals_lead_dry").is_some() && m.stem("vocals_backing_dry").is_some());
+    assert!(leftovers(&f.entry).is_empty());
+    // Refused: a part or a stem, or no dry vocals. Nothing changes.
+    for files in [
+        r#"{"vocals_dry":"dry.flac","vocals_lead":"lead_dry.flac"}"#,
+        r#"{"vocals_dry":"dry.flac","drums":"lead_dry.flac"}"#,
+        r#"{"vocals_lead_dry":"lead_dry.flac"}"#,
+    ] {
+        set_env(&mut cfg, "DEREVERB", files);
+        let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+        assert!(matches!(&out[0].1, JobOutcome::Failed(_)), "{files}: {out:?}");
+        assert_eq!(load_entry(&f.entry).unwrap().manifest.stems, m.stems, "{files}");
+        assert!(leftovers(&f.entry).is_empty(), "{files}");
+    }
+    assert!(Job::Dereverb.heavy());
+}
+
+/// `maatwerk analyze --extras`: the vocal extras the entry lacks, all of them after a new separation; run after
+/// the separation (the jobs' order).
+#[test]
+fn the_cli_adds_the_missing_vocal_extras() {
+    let f = fixture(2.0);
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    // The dereverb runs after the split: it gets the parts and answers with their dry pair too.
+    set_env(&mut cfg, "DEREVERB", DEREVERB_ALL);
+    let entry = || load_entry(&f.entry).unwrap();
+    let jobs = with_extras(&entry(), &missing_jobs(Some(&entry())));
+    assert_eq!(jobs, [Job::Beats, Job::Separate, Job::SplitVocals, Job::Dereverb]);
+    let (out, _) = run(&f, &jobs, &cfg, &AtomicBool::new(false));
+    assert!(
+        out.iter().all(|(_, o)| matches!(o, JobOutcome::Done(_))),
+        "{out:?}"
+    );
+    assert_eq!(load_entry(&f.entry).unwrap().manifest.stems.len(), 11);
+    assert_eq!(with_extras(&entry(), &[]), []);
+    assert_eq!(
+        with_extras(&entry(), &[Job::Beats, Job::Separate]),
+        [Job::Beats, Job::Separate, Job::SplitVocals, Job::Dereverb]
+    );
+    let mut e = entry();
+    e.manifest.stems.retain(|s| s.role != "vocals_dry");
+    assert_eq!(with_extras(&e, &[]), [Job::Dereverb]);
+}
+
+/// A separation without `gain` into 4 stems after the 6-stem one and both vocal extras: guitar, piano, the dry
+/// vocals and the parts go (files too), the gain is cleared.
+#[test]
+fn a_separation_again_drops_the_old_variants_and_the_gain() {
+    let f = fixture(2.0);
+    let cfg = six_config(&f, "0.5", SPLIT_ALL);
+    run(&f, &[Job::Separate, Job::Dereverb], &cfg, &AtomicBool::new(false));
+    run(&f, &[Job::SplitVocals], &cfg, &AtomicBool::new(false));
+    assert_eq!(stem_files(&f.entry).len(), 11);
+    let demucs = config(&f, BEATS_OK, &separator_body(&f.fixtures), GOOD_FILES);
+    let (out, _) = run(&f, &[Job::Separate], &demucs, &AtomicBool::new(false));
+    assert!(
+        matches!(&out[0].1, JobOutcome::Done(s) if s.starts_with("4 sporen (htdemucs)")),
+        "{out:?}"
+    );
+    let m = load_entry(&f.entry).unwrap().manifest;
+    assert_eq!(m.stems.len(), 4);
+    assert_eq!(m.stems_gain, None);
+    assert_eq!(
+        stem_files(&f.entry),
+        ["bass.flac", "drums.flac", "other.flac", "vocals.flac"]
+    );
+    // The separation never takes a variant from a worker (those come from the vocal extras).
+    for bad in [
+        r#"{"vocals":"vocals.flac","vocals_lead":"drums.flac"}"#,
+        r#"{"vocals":"vocals.flac","vocals_dry":"drums.flac"}"#,
+    ] {
+        let cfg = config(&f, BEATS_OK, &separator_body(&f.fixtures), bad);
+        let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+        assert!(matches!(&out[0].1, JobOutcome::Failed(_)), "{bad}: {out:?}");
+    }
+}
+
+/// Opening another song stops its split like its separation (heavy jobs), without an update.
+#[test]
+fn opening_another_song_stops_its_split_too() {
+    let a = fixture(1.0);
+    let mut ca = config(&a, BEATS_OK, SLOW, GOOD_FILES);
+    let s = script(&a.fixtures, "split-slow.sh", SLOW);
+    ca.providers.split_vocals.command = vec!["/bin/sh".into(), s];
+    // A vocals stem to split.
+    let mut e = load_entry(&a.entry).unwrap();
+    std::fs::create_dir_all(a.entry.join("stems")).unwrap();
+    let vocals = a.entry.join("stems/vocals.flac");
+    std::fs::copy(a.fixtures.join("mix.flac"), &vocals).unwrap();
+    e.manifest.stems.push(StemEntry {
+        role: "vocals".into(),
+        path: "stems/vocals.flac".into(),
+        sha256: sha256_file(&vocals).unwrap(),
+        extra: Map::new(),
+    });
+    e.save_manifest().unwrap();
+    let o = Orchestrator::start(None);
+    o.focus(Some("a"));
+    o.enqueue(song("a", &a, &ca, vec![Job::SplitVocals]));
+    let mut seen = Vec::new();
+    wait_until(&o, &mut seen, "a splits", &|o, _| {
+        o.running()
+            .is_some_and(|r| r.key == "a" && r.job == Some(Job::SplitVocals))
+    });
+    o.focus(Some("b"));
+    wait_until(&o, &mut seen, "stopped", &|o, _| !o.busy());
+    seen.extend(o.poll());
+    assert!(seen.is_empty(), "{seen:?}");
+    assert!(Job::SplitVocals.heavy() && Job::Separate.heavy() && !Job::Beats.heavy());
+}
+
+// ------------------------------------------------------------------------------------------ 0.7.0 review round
+
+/// `maatwerk analyze --model`: another model than the stems' separates again (and `--extras` then makes both
+/// extras on the new vocals); the same model, or none given, does not. `--threads` reaches the heavy jobs' env.
+#[test]
+fn the_cli_separates_again_with_another_model_and_its_thread_count() {
+    let f = fixture(2.0);
+    let demucs = config(&f, BEATS_OK, &separator_body(&f.fixtures), GOOD_FILES);
+    run(&f, &[Job::Beats, Job::Separate], &demucs, &AtomicBool::new(false));
+    let entry = || load_entry(&f.entry).unwrap();
+    assert_eq!(entry().manifest.stems_model.as_deref(), Some("htdemucs"));
+    assert_eq!(cli_jobs(&entry(), None, false, false), []);
+    assert_eq!(cli_jobs(&entry(), Some("htdemucs"), false, false), []);
+    assert_eq!(cli_jobs(&entry(), Some("fv4_sw"), false, false), [Job::Separate]);
+    let jobs = cli_jobs(&entry(), Some("fv4_sw"), false, true);
+    assert_eq!(jobs, [Job::Separate, Job::SplitVocals, Job::Dereverb]);
+    assert_eq!(
+        cli_jobs(&entry(), Some("htdemucs"), true, false),
+        [Job::Beats, Job::Separate]
+    );
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    // The dereverb runs after the split: it gets the parts and answers with their dry pair too.
+    set_env(&mut cfg, "DEREVERB", DEREVERB_ALL);
+    cfg.separation_model = "htdemucs".into();
+    let opts = CliOptions {
+        model: Some("fv4_sw".into()),
+        threads: Some(5),
+        ..CliOptions::default()
+    };
+    opts.apply(&mut cfg);
+    assert_eq!(cfg.separation_model, "fv4_sw");
+    let (out, _) = run(&f, &jobs, &cfg, &AtomicBool::new(false));
+    assert!(
+        out.iter().all(|(_, o)| matches!(o, JobOutcome::Done(_))),
+        "{out:?}"
+    );
+    let m = entry().manifest;
+    assert_eq!(m.stems_model.as_deref(), Some("fv4_sw"));
+    // 6 stems, the dry vocals, the 4 parts.
+    assert_eq!(m.stems.len(), 11);
+    for job in [Job::Separate, Job::SplitVocals] {
+        let log = std::fs::read_to_string(log_path(&f.entry, job)).unwrap();
+        assert!(log.contains("omp=5"), "{job:?}: {log}");
+    }
+    let beats_env = cfg.command(Job::Beats).env;
+    assert!(
+        beats_env.contains(&("OMP_NUM_THREADS".into(), "2".into())),
+        "beats keeps 2"
+    );
+    assert_eq!(cli_jobs(&entry(), Some("fv4_sw"), false, true), []);
+}
+
+/// A separator that waits until it is cancelled the first time (and then takes a moment to stop, like a real
+/// worker within its cancel grace), and separates (`six_stems_body`) the next time.
+fn stop_once_body(fixtures: &Path) -> String {
+    let marker = fixtures.join("once");
+    let separate = six_stems_body(fixtures, "0.5").replacen("read req\n", "", 1);
+    format!(
+        "read req\nif [ -e '{m}' ]; then\n{separate}\nelse\ntouch '{m}'\n\
+         echo '{{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.3,\"message\":\"segment\"}}'\n\
+         while read line; do case \"$line\" in *cancel*) sleep 0.2; exit 0;; esac; done\nfi",
+        m = marker.display()
+    )
+}
+
+/// A → B → A within the cancel grace: the heavy job that B stopped, and A's heavy job B dropped, are queued again
+/// for A (no update for the stop) and run before B's beats.
+#[test]
+fn reopening_a_song_while_its_stopped_job_ends_queues_it_again() {
+    let a = fixture(2.0);
+    let b = fixture(1.0);
+    let mut ca = six_config(&a, "0.5", SPLIT_ALL);
+    let s = script(
+        &a.fixtures,
+        "separate-once.sh",
+        &with_id(&stop_once_body(&a.fixtures)),
+    );
+    ca.providers.separator.command = vec!["/bin/sh".into(), s];
+    let cb = config(&b, BEATS_OK, SLOW, GOOD_FILES);
+    let o = Orchestrator::start(None);
+    o.focus(Some("a"));
+    o.enqueue(song("a", &a, &ca, vec![Job::Separate, Job::SplitVocals]));
+    let mut seen = Vec::new();
+    wait_until(&o, &mut seen, "a separates", &|_, _| {
+        a.fixtures.join("once").exists()
+    });
+    o.focus(Some("b"));
+    o.enqueue(song("b", &b, &cb, vec![Job::Beats]));
+    o.focus(Some("a"));
+    assert!(
+        o.has("a"),
+        "still running: the controller does not queue it itself"
+    );
+    wait_until(&o, &mut seen, "all done", &|o, _| !o.busy());
+    seen.extend(o.poll());
+    let order: Vec<(String, Job)> = seen
+        .iter()
+        .map(|u| match u {
+            Update::Finished { key, job, outcome } => {
+                assert!(matches!(outcome, JobOutcome::Done(_)), "{u:?}");
+                (key.clone(), *job)
+            }
+            u => panic!("{u:?}"),
+        })
+        .collect();
+    let k = |s: &str, j| (s.to_owned(), j);
+    assert_eq!(
+        order,
+        [
+            k("a", Job::Separate),
+            k("a", Job::SplitVocals),
+            k("b", Job::Beats)
+        ]
+    );
+    assert_eq!(load_entry(&a.entry).unwrap().manifest.stems.len(), 10);
+}
+
+/// Without coming back in time the stopped job is not queued again (the controller does that on reopening), and
+/// "Analyse stoppen" never queues anything again.
+#[test]
+fn a_stopped_job_stays_stopped_without_its_song_or_after_cancel_all() {
+    for cancel in [false, true] {
+        let a = fixture(1.0);
+        let mut ca = config(&a, BEATS_OK, SLOW, GOOD_FILES);
+        let s = script(
+            &a.fixtures,
+            "separate-once.sh",
+            &with_id(&stop_once_body(&a.fixtures)),
+        );
+        ca.providers.separator.command = vec!["/bin/sh".into(), s];
+        let o = Orchestrator::start(None);
+        o.focus(Some("a"));
+        o.enqueue(song("a", &a, &ca, vec![Job::Separate]));
+        let mut seen = Vec::new();
+        wait_until(&o, &mut seen, "a separates", &|_, _| {
+            a.fixtures.join("once").exists()
+        });
+        o.focus(Some("b"));
+        if cancel {
+            o.focus(Some("a"));
+            o.cancel_all();
+        }
+        wait_until(&o, &mut seen, "stopped", &|o, _| !o.busy());
+        seen.extend(o.poll());
+        let expected: &[Update] = if cancel {
+            &[Update::Finished {
+                key: "a".into(),
+                job: Job::Separate,
+                outcome: JobOutcome::Cancelled,
+            }]
+        } else {
+            &[]
+        };
+        assert_eq!(seen, expected, "cancel_all {cancel}");
+        assert!(!o.has("a"));
+    }
+}
+
+/// The dereverb gets the parts only as a pair: with one of them missing it works on the vocals alone.
+#[test]
+fn the_dereverb_gets_the_parts_only_as_a_pair() {
+    let f = fixture(2.0);
+    let cfg = six_config(&f, "0.5", SPLIT_ALL);
+    run(
+        &f,
+        &[Job::Separate, Job::SplitVocals],
+        &cfg,
+        &AtomicBool::new(false),
+    );
+    let mut e = load_entry(&f.entry).unwrap();
+    e.manifest.stems.retain(|s| s.role != "vocals_backing");
+    e.save_manifest().unwrap();
+    let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+    assert_eq!(out[0].1, JobOutcome::Done("zang zonder galm".into()));
+    let log = std::fs::read_to_string(log_path(&f.entry, Job::Dereverb)).unwrap();
+    let voc = f.entry.join("stems/vocals.flac");
+    assert!(
+        log.contains(&format!("voc={} lead= backing=", voc.display())),
+        "{log}"
+    );
+}
+
+/// A vocal extra whose vocals changed while it ran (an import) stores nothing.
+#[test]
+fn a_vocal_extra_of_vocals_that_changed_meanwhile_stores_nothing() {
+    let f = fixture(2.0);
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+    let sha = load_entry(&f.entry)
+        .unwrap()
+        .manifest
+        .stem("vocals")
+        .unwrap()
+        .sha256
+        .clone();
+    // The worker changes the vocals' checksum in the manifest, as new vocals would.
+    let body = dereverb_body(&f.fixtures).replacen(
+        "read req\n",
+        &format!(
+            "read req\nsed -i 's/{sha}/{}/' '{}'\n",
+            "0".repeat(64),
+            f.entry.join("manifest.json").display()
+        ),
+        1,
+    );
+    let d = script(&f.fixtures, "dereverb-change.sh", &with_id(&body));
+    cfg.providers.dereverb.command = vec!["/bin/sh".into(), d];
+    let (out, _) = run(&f, &[Job::Dereverb], &cfg, &AtomicBool::new(false));
+    assert!(
+        matches!(&out[0].1, JobOutcome::Failed(e) if e.contains("zangspoor is intussen veranderd")),
+        "{out:?}"
+    );
+    assert!(
+        load_entry(&f.entry)
+            .unwrap()
+            .manifest
+            .stem("vocals_dry")
+            .is_none()
+    );
+    assert!(!f.entry.join("stems/vocals_dry.flac").exists());
+    assert!(leftovers(&f.entry).is_empty());
 }

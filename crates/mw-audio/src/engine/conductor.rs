@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use mw_core::mixer::{Eq, EqTarget, TrackId};
+use mw_core::mixer::{Eq, EqTarget, TrackId, gain_or_silent, strip_of};
 
 use super::midi::{MidiMark, MidiPlayer};
 use super::render::{Op, RenderPool, SliceOps, TrackRender, TrackSet};
@@ -52,12 +52,15 @@ const SCRUB_FAR_S: f64 = 2.0;
 /// A target that has not moved for this long (seconds; more than one 60 Hz UI frame) is a pointer that stopped.
 const SCRUB_STILL_S: f64 = 0.02;
 
+/// Default `render_muted` threshold (DESIGN §4.3), in strips (0.7.0): six stems, the original shown, one spare.
+pub const RENDER_MUTED_MAX_VISIBLE: usize = 8;
+
 /// Conductor tuning.
 #[derive(Debug, Clone)]
 pub struct ConductorConfig {
     /// Audio queued ahead of RT, in output frames.
     pub lead_frames: u64,
-    /// Render muted (listed) tracks while at most this many tracks are visible (DESIGN §4.3).
+    /// Render muted (listed) tracks while at most this many strips are visible (DESIGN §4.3).
     pub render_muted_max_visible: usize,
 }
 
@@ -1213,16 +1216,18 @@ impl Conductor {
                 .filter(|b| is_target(&b.target))
                 .map(|b| b.band)
         };
-        // A band solo on a track: only that track is heard (the others ramp to silence; a master band solo
-        // silences nothing).
+        // A band solo on a track: only that strip is heard (the others ramp to silence; a master band solo
+        // silences nothing). A strip's variants (`vocals~dry`, 0.7.0) are members of its chain: the solo applies
+        // to them and does not silence them.
         let solo_track = match self.band_solo.as_ref().map(|b| &b.target) {
             Some(EqTarget::Track(id)) => Some(id),
             _ => None,
         };
         for tm in &self.mix.tracks {
             if let Some(i) = self.track_index(&tm.id) {
-                let solo = solo(&|t| matches!(t, EqTarget::Track(id) if *id == tm.id));
-                let silenced = solo_track.is_some_and(|id| *id != tm.id);
+                let strip = strip_of(&tm.id);
+                let solo = solo(&|t| matches!(t, EqTarget::Track(id) if id.as_str() == strip));
+                let silenced = solo_track.is_some_and(|id| id.as_str() != strip);
                 s.tracks[i] = TrackParams {
                     gain: if silenced { 0.0 } else { dsp::db_to_lin(tm.gain_db) },
                     matrix: dsp::flat(tm.channel),
@@ -1234,22 +1239,22 @@ impl Conductor {
         s.master_eq = ChainCoeffs::new(&self.mix.master_eq, rate, solo);
         s.piano_gain = dsp::db_to_lin(Some(self.mix.piano_gain_db));
         s.midi_gain = if self.midi.has_song() && solo_track.is_none() {
-            dsp::db_to_lin(self.midi_spec.gain_db)
+            dsp::db_to_lin(self.midi_spec.gain_db.and_then(gain_or_silent))
         } else {
             0.0
         };
         s.spectrum_tap = match &self.spectrum_tap {
             None => TAP_NONE,
             Some(EqTarget::Master) => TAP_MASTER,
-            Some(EqTarget::Track(id)) => self.track_index(id).map_or(TAP_NONE, |i| i as u8),
+            Some(EqTarget::Track(id)) => self.tap_mask(id),
         };
-        s.master_gain = dsp::db_to_lin(Some(self.mix.master_gain_db));
+        s.master_gain = dsp::db_to_lin(gain_or_silent(self.mix.master_gain_db));
         s.click_gain = if self.click.enabled {
-            dsp::db_to_lin(Some(self.click.gain_db))
+            dsp::db_to_lin(gain_or_silent(self.click.gain_db))
         } else {
             0.0
         };
-        s.count_in_gain = dsp::db_to_lin(Some(self.click.gain_db));
+        s.count_in_gain = dsp::db_to_lin(gain_or_silent(self.click.gain_db));
         s.piano_transpose = self.piano_transpose as f32;
         s.extra_latency_s = (self.output_latency_ms / 1000.0) as f32;
         s
@@ -1260,22 +1265,38 @@ impl Conductor {
         self.io.params.write(s);
     }
 
+    /// The spectrum tap of strip `strip`: its engine tracks the mix plays or renders (the base stem, the playing
+    /// variant or the parts, 0.7.0), summed, without those on `standby`; the base stem alone when none is.
+    fn tap_mask(&self, strip: &TrackId) -> u32 {
+        let members = (self.mix.tracks.iter())
+            .filter(|tm| {
+                strip_of(&tm.id) == strip.as_str() && !tm.standby && (tm.visible || tm.gain_db.is_some())
+            })
+            .filter_map(|tm| self.track_index(&tm.id))
+            .fold(0u32, |m, i| m | 1 << i);
+        if members != 0 {
+            return members;
+        }
+        self.track_index(strip).map_or(TAP_NONE, |i| 1 << i)
+    }
+
     /// DESIGN §4.3 `render_muted`: audible tracks are always rendered; while at most `render_muted_max_visible`
-    /// tracks are visible, visible muted ones are rendered too (instant unmute). Hidden and unlisted tracks never.
+    /// strips are visible, visible muted tracks are rendered too (instant unmute). Hidden and unlisted tracks
+    /// never. A strip counts once, whichever of its engine tracks are visible (its variants, 0.7.0).
     fn render_mask(&self) -> u16 {
         let Some(set) = &self.set else { return 0 };
         // (gain, visible) per loaded track; None = not listed in the MixSpec.
         let mut listed: [Option<(Option<f64>, bool)>; MAX_TRACKS] = [None; MAX_TRACKS];
+        let mut strips: Vec<&str> = Vec::new();
         for tm in &self.mix.tracks {
             if let Some(i) = set.ids.iter().position(|t| t == &tm.id) {
                 listed[i] = Some((tm.gain_db, tm.visible));
+                if tm.visible && !strips.contains(&strip_of(&tm.id)) {
+                    strips.push(strip_of(&tm.id));
+                }
             }
         }
-        let visible = listed
-            .iter()
-            .take(set.len())
-            .filter(|l| matches!(l, Some((_, true))))
-            .count();
+        let visible = strips.len();
         let mut mask = 0u16;
         for (i, l) in listed.iter().enumerate().take(set.len()) {
             let render = match l {
@@ -2319,7 +2340,7 @@ mod tests {
         let (io, rt) = pipeline(rate, 32, &shared);
         let cfg = ConductorConfig {
             lead_frames: 4096,
-            render_muted_max_visible: 6,
+            render_muted_max_visible: RENDER_MUTED_MAX_VISIBLE,
         };
         let mut c = Conductor::new(rate, shared, io, 0, cfg, Loader::Sync);
         let pcm: Vec<f32> = vec![0.2; 2 * (secs * rate) as usize];
@@ -2384,6 +2405,7 @@ mod tests {
                     gain_db: Some(0.0),
                     channel: ChannelMode::Stereo,
                     visible: true,
+                    standby: false,
                     eq: Default::default(),
                 }],
                 master_gain_db: 0.0,

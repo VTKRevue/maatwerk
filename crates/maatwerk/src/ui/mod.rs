@@ -50,6 +50,7 @@ pub mod theme;
 pub mod timeline;
 pub mod topbar;
 pub mod tour;
+pub mod web_bar;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -65,10 +66,14 @@ mod tests_integration;
 mod tests_loops;
 #[cfg(all(test, unix))]
 mod tests_midi;
+#[cfg(all(test, unix))]
+mod tests_moves;
 #[cfg(test)]
 mod tests_notes;
 #[cfg(test)]
 mod tests_package;
+#[cfg(test)]
+mod tests_parts;
 #[cfg(test)]
 mod tests_piano_keys;
 #[cfg(test)]

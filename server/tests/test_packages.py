@@ -1,5 +1,6 @@
 """Packages: checked, unpacked, tracks to Opus, the song list, served behind the login (library.processing)."""
 
+import io
 import json
 import re
 import subprocess
@@ -11,7 +12,7 @@ from django.conf import settings
 
 from library import processing
 from library.models import Package, Show
-from tests.conftest import KEY, flac, package_bytes
+from tests.conftest import KEY, SIX_STEMS, flac, package_bytes
 
 
 def upload(client, data, name="Revue 2027.maatwerkpakket"):
@@ -67,6 +68,19 @@ def test_not_a_package(tmp_path):
             manifest_override={"format": "maatwerk-package", "version": 9})))
 
 
+def test_both_package_versions_are_read(tmp_path):
+    # 0.7 writes version 2 (a 0.6 app refuses it); the server reads 1 (0.6) and 2.
+    for version in (1, 2):
+        m = json.loads(zipfile.ZipFile(io.BytesIO(package_bytes())).read("pakket.json"))
+        m["version"] = version
+        show = processing.inspect(write(tmp_path, package_bytes(manifest_override=m)))
+        assert show["id"] == "revue-2027"
+    for version in (3, True, "2", None):
+        m["version"] = version
+        with pytest.raises(processing.PackageError, match="te nieuw"):
+            processing.inspect(write(tmp_path, package_bytes(manifest_override=m)))
+
+
 def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, beheerder):
     response = upload(beheer_client, package_bytes(songs=(("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel"))))
     assert response.status_code == 200, response.content
@@ -102,6 +116,19 @@ def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, behe
     assert r.status_code == 200 and r["Content-Type"] == "audio/ogg"
     assert b"".join(r)[:4] == b"OggS"
     assert "immutable" in r["Cache-Control"] and r["Cross-Origin-Embedder-Policy"] == "require-corp"
+
+
+def test_six_stems_and_their_variants_are_all_converted(beheer_client):
+    # 0.7: no role list on the server: the six stems, the dry vocals and the parts all become Opus, the gain stays.
+    upload(beheer_client, package_bytes(stems=SIX_STEMS, stems_gain=0.724))
+    run_worker()
+    package = Package.objects.get()
+    assert package.status == Package.Status.READY, package.error
+    entry = package.root / "nummers/01 Rosanna/analyse" / KEY
+    manifest = json.loads((entry / "manifest.json").read_text())
+    assert [(s["role"], s["path"]) for s in manifest["stems"]] == [(r, f"stems/{r}.opus") for r in SIX_STEMS]
+    assert manifest["stems_gain"] == 0.724
+    assert sorted(f.name for f in (entry / "stems").iterdir()) == sorted(f"{r}.opus" for r in SIX_STEMS)
 
 
 def test_a_newer_package_replaces_the_show_and_keeps_one_before(beheer_client):

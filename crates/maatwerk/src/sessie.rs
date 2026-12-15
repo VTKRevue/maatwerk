@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::analysis::cache::write_atomic;
-use crate::project_io::canonical;
+use crate::project_io::{PROBE_LIMIT, Probe, canonical, exist_within, exists_soon};
 
 /// Environment variable overriding the state folder.
 pub const STATE_ENV: &str = "MAATWERK_STATE_DIR";
@@ -224,13 +224,13 @@ impl Sessie {
             opened,
             extra: Map::new(),
         };
-        if let Some(i) = self.recent.iter().position(|r| canonical(&r.path) == path) {
+        // The stored paths are canonical already (written here): compared as they are, never looked up again. A
+        // recent file on a mount that hangs (FUSE, a network share) would block every song switch otherwise.
+        if let Some(i) = self.recent.iter().position(|r| r.path == path) {
             entry.extra = self.recent.remove(i).extra;
         }
-        self.recent.retain(|r| {
-            let p = canonical(&r.path);
-            p != path && Some(&p) != gone.as_ref()
-        });
+        self.recent
+            .retain(|r| r.path != path && Some(&r.path) != gone.as_ref());
         self.recent.insert(0, entry);
         self.recent.truncate(MAX_RECENT);
         if kind == PROJECT {
@@ -242,14 +242,14 @@ impl Sessie {
 
     /// The song to open at a start without a file argument: `last.song` if it still exists.
     pub fn startup_song(&self) -> Option<PathBuf> {
-        self.last.song.clone().filter(|p| p.exists())
+        (self.last.song.clone()).filter(|p| exists_soon(p, Probe::Exists))
     }
 
     /// What a start without a file argument opens: `last.project` if it still exists (it opens its own last
     /// song), else [`Sessie::startup_song`].
     pub fn startup(&self) -> Option<PathBuf> {
         (self.last.project.clone())
-            .filter(|p| p.exists())
+            .filter(|p| exists_soon(p, Probe::Exists))
             .or_else(|| self.startup_song())
     }
 }
@@ -292,9 +292,13 @@ pub fn remember_project(dir: &Path, path: &Path, title: &str) {
 
 /// The show files of the recent list that still exist, newest first.
 pub fn recent_projects(dir: &Path) -> Vec<PathBuf> {
-    (Sessie::load(dir).recent.into_iter())
-        .filter(|r| r.kind == PROJECT && r.path.is_file())
+    let paths: Vec<PathBuf> = (Sessie::load(dir).recent.into_iter())
+        .filter(|r| r.kind == PROJECT)
         .map(|r| r.path)
+        .collect();
+    let found = exist_within(&paths, Probe::File, PROBE_LIMIT);
+    (paths.into_iter().zip(found))
+        .filter_map(|(p, yes)| yes.then_some(p))
         .collect()
 }
 

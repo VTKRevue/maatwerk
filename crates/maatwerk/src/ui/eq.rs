@@ -310,7 +310,8 @@ impl PresetFor {
                 Some(R::Vocals) => Some(Self::Vocals),
                 Some(R::Drums) => Some(Self::Drums),
                 Some(R::Bass) => Some(Self::Bass),
-                Some(R::Other) => Some(Self::Other),
+                // 0.7.0: guitar and piano use the "Rest" tab (what was in "other" before).
+                Some(R::Other | R::Guitar | R::Piano) => Some(Self::Other),
                 _ => None,
             },
         }
@@ -723,7 +724,8 @@ fn readout_rect(plot: Rect, text: Vec2, dot: Rect) -> Rect {
 /// Draws the EQ panel when it is open, floating over `area` (the main window's timeline area, above the console),
 /// and keeps band listen in step (every frame, also when closed).
 pub fn show(app: &mut MaatwerkApp, ctx: &egui::Context, area: Option<Rect>) {
-    if !(app.ctrl.state.view.eq_open && app.ctrl.has_session()) {
+    // Not on a phone (after 0.7.0, part 2): the saved EQ keeps sounding, the panel is not shown.
+    if !(app.ctrl.state.view.eq_open && app.ctrl.has_session() && !app.phone) {
         if app.eq.was_open {
             // Edits after reopening are new undo steps.
             app.ctrl.history.break_coalescing();
@@ -1952,6 +1954,14 @@ mod preset_kind_tests {
             Some(PresetFor::Drums)
         );
         assert_eq!(PresetFor::of(&EqTarget::Track(TrackId::new("o")), &tracks), None);
+        let six = vec![
+            mw_core::Track::new("guitar", mw_core::TrackRole::Guitar),
+            mw_core::Track::new("piano", mw_core::TrackRole::Piano),
+        ];
+        for id in ["guitar", "piano"] {
+            let of = PresetFor::of(&EqTarget::Track(TrackId::new(id)), &six);
+            assert_eq!(of, Some(PresetFor::Other), "{id}: the Rest tab");
+        }
         assert_eq!(PresetFor::of(&EqTarget::Master, &tracks), Some(PresetFor::Master));
         let _ = std::fs::remove_dir_all(&dir);
     }

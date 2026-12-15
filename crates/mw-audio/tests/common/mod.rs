@@ -62,6 +62,7 @@ pub fn mix_all(ids: &[&str]) -> MixSpec {
             .map(|id| TrackMix {
                 id: TrackId::new(*id),
                 visible: true,
+                standby: false,
                 gain_db: Some(0.0),
                 channel: ChannelMode::Stereo,
                 eq: Default::default(),
@@ -80,6 +81,7 @@ pub fn mix_with(entries: &[(&str, Option<f64>, ChannelMode)]) -> MixSpec {
             .map(|(id, g, c)| TrackMix {
                 id: TrackId::new(*id),
                 visible: true,
+                standby: false,
                 gain_db: *g,
                 channel: *c,
                 eq: Default::default(),

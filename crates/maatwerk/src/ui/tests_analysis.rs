@@ -6,8 +6,8 @@ use web_time::{Duration, Instant};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::controller::{
-    BANNER_TEXT, GRID_TIME, INSTALL_BUTTON, REDO_GRID, REDO_STEMS, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION,
-    STEMS_READY,
+    BANNER_TEXT, GRID_TIME, INSTALL_BUTTON, REDO_GRID, REDO_STEMS, SETUP_CONFIRM, SETUP_MODEL_QUESTION,
+    SETUP_QUESTION, STEMS_READY,
 };
 use super::test_support::{T, fake_analysis, noise_wav, open_with_analysis, script, setup_with, temp_dir};
 use crate::settings::SeparationModel;
@@ -63,7 +63,7 @@ fn the_banner_offers_the_installation_and_the_jobs_follow() {
     t.h.get_by_label(BANNER_TEXT);
     t.press(INSTALL_BUTTON);
     // The window says what and where, and installs on request.
-    t.h.get_by_label_contains("PyTorch (enkel CPU), Demucs en beat_this");
+    t.h.get_by_label_contains("PyTorch (enkel CPU), beat_this en de modellen");
     t.press(SETUP_CONFIRM);
     assert!(t.app().ctrl.analysis_setup_running() || t.app().ctrl.analysis_installed());
     assert!(
@@ -106,13 +106,30 @@ fn nothing_is_downloaded_before_the_question_is_answered() {
     };
     t.press(INSTALL_BUTTON);
     t.frames(3);
-    // One question with the download size, then the disk space.
-    t.h.get_by_label(SETUP_QUESTION);
-    assert!(SETUP_QUESTION.contains("downloaden?") && SETUP_QUESTION.contains("GB"));
-    t.h.get_by_label_contains(&format!(
-        "Nodig: {SETUP_DISK} vrije schijfruimte in {}",
-        data.display()
-    ));
+    // 0.7.0: the model first ("goed" is the default), then one question with the download size and the disk
+    // space of that model.
+    t.h.get_by_label(SETUP_MODEL_QUESTION);
+    let question = |m: SeparationModel| format!("{SETUP_QUESTION} {}", m.setup_download());
+    let disk = |m: SeparationModel| {
+        format!(
+            "Nodig: {} vrije schijfruimte in {}",
+            m.setup_disk(),
+            data.display()
+        )
+    };
+    t.h.get_by_label(&question(SeparationModel::Best));
+    t.h.get_by_label_contains(&disk(SeparationModel::Best));
+    assert!(SETUP_QUESTION.ends_with("downloaden?"));
+    assert!(SeparationModel::Best.setup_download().ends_with("GB"));
+    assert!(
+        t.h.query_by_label(SeparationModel::Fast.label()).is_none(),
+        "two choices"
+    );
+    // Choosing "snel" is the setting; the sizes follow.
+    t.press(SeparationModel::Good.label());
+    assert_eq!(t.app().ctrl.settings.separation_model, SeparationModel::Good);
+    t.h.get_by_label(&question(SeparationModel::Good));
+    t.h.get_by_label_contains(&disk(SeparationModel::Good));
     assert!(untouched(&t), "the window alone starts nothing");
     t.press("Annuleren");
     t.frames(3);
@@ -124,11 +141,11 @@ fn nothing_is_downloaded_before_the_question_is_answered() {
     t.press(INSTALL_BUTTON);
     t.app_mut().settings_open = false;
     t.frames(2);
-    t.h.get_by_label(SETUP_QUESTION);
+    t.h.get_by_label_contains(SETUP_QUESTION);
     assert!(untouched(&t));
     t.press("Annuleren");
     t.menu(INSTALL_BUTTON);
-    t.h.get_by_label(SETUP_QUESTION);
+    t.h.get_by_label_contains(SETUP_QUESTION);
     assert!(untouched(&t));
     t.press(SETUP_CONFIRM);
     assert!(t.app().ctrl.analysis_setup_running() || t.app().ctrl.analysis_installed());
@@ -178,7 +195,10 @@ fn analysing_again_asks_first() {
     // The stems: the model of Instellingen, named, with its time.
     t.app_mut().ctrl.settings.separation_model = SeparationModel::Fast;
     t.menu(REDO_STEMS);
-    t.h.get_by_label_contains("met het model uit Instellingen: snel (htdemucs). Dat duurt ±4 min");
+    t.h.get_by_label_contains(&format!(
+        "met het model uit Instellingen: {}. Dat duurt ±4 min",
+        SeparationModel::Fast.label()
+    ));
     t.press("Annuleren");
     assert!(t.app().ctrl.analysis.redo_confirm.is_none());
     // Enter starts; the rows are disabled while it runs, with the reason on hover.
@@ -238,6 +258,103 @@ fn enter_in_a_field_or_on_cancel_does_not_start_analysing_again() {
     );
     t.frames(1);
     assert_eq!(t.app().ctrl.undo_key.as_deref(), Some("U"));
+}
+
+/// 0.7.0: the vocal extras are in the Sporen window (not in ☰: it fits 720 px only as it is). "Zang splitsen in
+/// lead en backing…" asks first (with the time); once the parts are there the button makes way for the check box
+/// "Lead en backing tonen" (on after the split).
+#[test]
+fn splitting_the_vocals_from_the_tracks_window() {
+    use super::controller::{PARTS_SHOWN, SPLIT_TIME};
+    let (mut t, _d) = song(true, false);
+    frames_until_analysed(&mut t);
+    let split = super::controller::Redo::Split.row();
+    t.press(super::menu::MENU);
+    assert!(t.h.query_by_label(split).is_none(), "not in the menu");
+    t.press("Sporen…");
+    assert!(t.h.query_by_label(PARTS_SHOWN).is_none(), "no parts yet");
+    // Fix 0.7 F2.4: only stems from a separation get the extras' buttons.
+    fn analysis(t: &mut T) -> &mut mw_core::project::Analysis {
+        t.app_mut().ctrl.state.project.analysis.as_mut().unwrap()
+    }
+    let model = analysis(&mut t).stems_model.take();
+    assert!(model.is_some());
+    t.frames(2);
+    assert!(t.h.query_by_label(split).is_none());
+    // The heading stays for "Stuk verplaatsen" (0.7 laptop test), which needs no separation.
+    t.h.get_by_label(super::menu::MOVE_TITLE);
+    analysis(&mut t).stems_model = model;
+    t.frames(2);
+    t.h.get_by_label(super::menu::FOR_THE_BAND);
+    t.press(split);
+    t.h.get_by_label_contains(&format!("gesplitst in lead en backing. Dat duurt {SPLIT_TIME}"));
+    t.press(super::menu::SPLIT_START);
+    assert!(t.app().ctrl.analysis_busy());
+    frames_until(&mut t, "the parts", |t| {
+        let c = &t.app().ctrl;
+        c.parts_track().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    t.frames(2);
+    let vocals = mw_core::mixer::TrackId::new("vocals");
+    assert!(t.app().ctrl.parts_shown(&vocals));
+    assert!(t.h.query_by_label(split).is_none());
+    assert_eq!(
+        t.h.get_by_label(PARTS_SHOWN).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    t.press(PARTS_SHOWN);
+    assert!(!t.app().ctrl.parts_shown(&vocals));
+}
+
+/// 0.7.0 amendment: "Reverb uit toevoegen…" (Sporen window) asks first (with the time); then the vocals strip has
+/// its "reverb uit" button (off) and the button makes way for the check box "Reverb uit aanbieden" (on); off: the
+/// strip's button goes and "reverb uit" is off.
+#[test]
+fn adding_reverb_uit_from_the_tracks_window() {
+    use super::controller::{DEREVERB_TIME, DRY_OFFERED};
+    let (mut t, _d) = song(true, false);
+    frames_until_analysed(&mut t);
+    let row = super::controller::Redo::Dereverb.row();
+    assert!(
+        t.h.query_by_label("Reverb uit op Zang").is_none(),
+        "no button yet"
+    );
+    t.press(super::menu::MENU);
+    t.press("Sporen…");
+    assert!(t.h.query_by_label(DRY_OFFERED).is_none());
+    t.press(row);
+    t.h.get_by_label_contains(&format!("ook zonder galm berekend. Dat duurt {DEREVERB_TIME}"));
+    t.press(super::menu::DEREVERB_START);
+    assert!(t.app().ctrl.analysis_busy());
+    frames_until(&mut t, "the dry vocals", |t| {
+        let c = &t.app().ctrl;
+        c.loaded_tracks.iter().any(|id| id.as_str() == "vocals~dry") && !c.loading() && !c.analysis_busy()
+    });
+    t.frames(2);
+    assert_eq!(
+        t.h.get_by_label("Reverb uit op Zang").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    assert!(t.h.query_by_label(row).is_none());
+    t.press("Reverb uit op Zang");
+    let vocals = |t: &T| {
+        let p = &t.app().ctrl.state.project;
+        p.tracks
+            .iter()
+            .find(|t| t.id.as_str() == "vocals")
+            .unwrap()
+            .clone()
+    };
+    assert!(vocals(&t).dry);
+    assert_eq!(
+        t.h.get_by_label(DRY_OFFERED).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    t.press(DRY_OFFERED);
+    t.frames(2);
+    assert!(!vocals(&t).dry_offered && !vocals(&t).dry);
+    assert!(t.h.query_by_label("Reverb uit op Zang").is_none());
+    assert!(t.app().ctrl.save_pending(), "saved with the song");
 }
 
 #[test]
@@ -324,7 +441,8 @@ fn closing_while_the_stems_are_separated_asks_first() {
     request_close(&mut t);
     assert!(close_cancelled(&t));
     t.frames(2);
-    t.h.get_by_label_contains("Sporen scheiden is bezig (30 %). Afsluiten stopt het");
+    let restarts = super::controller::CLOSE_RESTARTS;
+    t.h.get_by_label(&format!("Sporen scheiden is bezig (30 %). {restarts}"));
     t.press("Annuleren");
     assert!(!t.app().close_asked);
     assert!(t.app().ctrl.separating().is_some(), "still separating");

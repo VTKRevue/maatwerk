@@ -81,7 +81,7 @@ fn inbox_str(s: &State, len: u32) -> Result<String, String> {
 /// ABI version; the worker checks it after instantiating.
 #[unsafe(no_mangle)]
 pub extern "C" fn mwe_version() -> u32 {
-    4
+    5
 }
 
 /// Creates the engine at `rate` with `lead_ms` of conductor lead (≤ 0: the default 250 ms).
@@ -241,6 +241,16 @@ pub extern "C" fn mwe_tracks(len: u32) -> i32 {
             serde_json::to_string(&loaded).map_err(|e| e.to_string())
         });
         answer(s, r)
+    })
+}
+
+/// Lets go of the open song (`Worker::release`, after 0.7.0 R1): transport stopped, every store dropped.
+#[unsafe(no_mangle)]
+pub extern "C" fn mwe_release() {
+    with(|s| {
+        if let Some(w) = &mut s.worker {
+            w.release();
+        }
     })
 }
 

@@ -62,6 +62,18 @@ function step(name, detail) {
 	jsLog('INFO', 'stap: ' + name + (detail == null ? '' : ' ' + (typeof detail === 'string' ? detail : JSON.stringify(detail))));
 }
 step('start', navigator.userAgent);
+
+// What kind of device this is (after 0.7.0, DESIGN "The web on phones, and memory"). One definition for the page and
+// the wasm (crates/mw-web web/device.rs reads window.mwDevice): `phone` = a touch screen whose short side is under
+// PHONE_MAX_SHORT_SIDE CSS px (a phone, not a tablet): the app's phone layout, and once per browser a toast that not
+// everything is there (after 0.7.0, part 2; the app remembers it in localStorage mw-gsm-ok); `limitRam` = a phone or
+// little memory (navigator.deviceMemory, Chromium only, rounded GB, at most 4): "RAM-gebruik beperken" on by default.
+const PHONE_MAX_SHORT_SIDE = 600;
+const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < PHONE_MAX_SHORT_SIDE;
+const lowMemory = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
+const device = { phone, limitRam: phone || lowMemory };
+window.mwDevice = device;
+step('toestel', { ...device, lowMemory });
 const loading = document.getElementById('mw-loading');
 
 if (q.has('debug') && q.get('debug') !== '0') document.getElementById('mw-debug').style.display = 'block';

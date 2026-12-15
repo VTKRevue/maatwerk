@@ -1,5 +1,5 @@
 // Maatwerk in the browser, web extras phase F: the service worker that lets the app start without a network (a
-// rehearsal room with bad Wi-Fi, a train). Registered by main.js; its scope is the app's folder (/maatwerk/ behind
+// room with bad Wi-Fi, a train). Registered by main.js; its scope is the app's folder (/maatwerk/ behind
 // the proxy, / on localhost). DESIGN "Web F offline".
 //
 // - The app shell (version.json's `files`: the page, main.js, the wasm modules, the workers, the help page) is kept

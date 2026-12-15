@@ -3,7 +3,7 @@
 import re
 
 #: The synced store keys: a song copy and its base fingerprint, EQ presets, the keymap, the last session and the
-#: practice counts (phase D's start screen).
+#: play counts (phase D's start screen).
 #: `maatwerk/settings.toml` is not among them: it holds per-device things.
 SYNCED = re.compile(r"^maatwerk/(?:(?:song|basis)/[^/]+/[^/]+|eq-presets/[^/]+\.json|keymap\.toml|sessie\.json|oefenen\.json)$")
 MAX_KEY = 300

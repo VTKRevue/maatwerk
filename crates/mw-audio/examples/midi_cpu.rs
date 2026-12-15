@@ -91,6 +91,7 @@ fn main() {
             gain_db: Some(0.0),
             channel: ChannelMode::Stereo,
             visible: true,
+            standby: false,
             eq: Default::default(),
         }],
         master_gain_db: 0.0,

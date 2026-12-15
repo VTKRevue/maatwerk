@@ -7,10 +7,13 @@
 //! [`plan_tracks`] decides, like `maatwerk::session` on the desktop, which file feeds which project track and
 //! by how much the stems are shifted to line up with the original (DESIGN §4.2): the shift recorded in the
 //! analysis manifest if it is valid, else the project's `alignment_lag_frames` (the desktop's last measurement;
-//! the web version does not measure).
+//! the web version does not measure). A track's variant stems (0.7.0: `vocals_dry`, `vocals_lead`, …) are planned
+//! after it with their engine ids (`mixer::variant_track_id`) and load with the song (0.7.0 amendment), unless
+//! "RAM-gebruik beperken" leaves out the ones the mix does not need ([`split_plan`]).
 
 use maatwerk::analysis::CANONICAL_SR;
 use maatwerk::session::ENVELOPE_HOP_S;
+use mw_core::mixer::{StripSource, Variant, stem_variant, variant_track_id};
 use mw_core::project::{AudioSource, Project};
 use mw_core::{TrackId, TrackRole};
 use serde::Deserialize;
@@ -146,6 +149,25 @@ pub struct Manifest {
     /// The original as the analysis decoded it.
     #[serde(default)]
     pub canonical: Option<ManifestCanonical>,
+    /// The factor the separation applied to every stem so none clips (0.7.0; absent = 1).
+    #[serde(default)]
+    pub stems_gain: Option<f64>,
+}
+
+impl Manifest {
+    /// The stem gain if it is a valid one (finite, 0 < g ≤ 1): the desktop's rule.
+    pub fn valid_stems_gain(&self) -> Option<f64> {
+        self.stems_gain
+            .and_then(maatwerk::analysis::cache::valid_stems_gain)
+    }
+}
+
+/// What the song's loading takes from its manifest into the project, as the desktop does (0.7.0): the stem gain
+/// (`analysis.stems_gain`, which the mix undoes; cleared when the manifest has none).
+pub fn apply_manifest(project: &mut Project, manifest: &Manifest) {
+    if let Some(a) = project.analysis.as_mut() {
+        a.stems_gain = manifest.valid_stems_gain();
+    }
 }
 
 /// `canonical` of a manifest: the decoded original's length.
@@ -244,25 +266,50 @@ pub fn plan_tracks(
         .or_else(|| project.analysis.as_ref().map(|a| a.alignment_lag_frames))
         .unwrap_or(0);
     let entry = manifest_path(song_path, project).map(|m| song_dir(&m).to_owned());
-    Ok(project
-        .tracks
-        .iter()
-        .filter_map(|t| {
-            let (path, shift, original) = if t.role == TrackRole::Original {
-                (join(dir, audio), 0, true)
-            } else {
-                let stem = manifest?.stems.iter().find(|s| s.role == t.role.as_str())?;
-                (join(entry.as_deref()?, &stem.path), shift, false)
-            };
-            Some(PlannedTrack {
+    let stem = |role: &str| {
+        let s = manifest?.stems.iter().find(|s| s.role == role)?;
+        Some(join(entry.as_deref()?, &s.path))
+    };
+    let mut plan = Vec::new();
+    for t in &project.tracks {
+        if t.role == TrackRole::Original {
+            plan.push(PlannedTrack {
                 id: t.id.clone(),
                 role: t.role.as_str().to_owned(),
-                path,
-                shift,
-                original,
-            })
-        })
-        .collect())
+                path: join(dir, audio),
+                shift: 0,
+                original: true,
+            });
+            continue;
+        }
+        let Some(path) = stem(t.role.as_str()) else {
+            continue;
+        };
+        plan.push(PlannedTrack {
+            id: t.id.clone(),
+            role: t.role.as_str().to_owned(),
+            path,
+            shift,
+            original: false,
+        });
+        // Its variant stems (only of the roles that have them: `stem_variant`).
+        for v in Variant::ALL {
+            let role = v.role(t.role.as_str());
+            if stem_variant(&role).is_none() {
+                continue;
+            }
+            if let Some(path) = stem(&role) {
+                plan.push(PlannedTrack {
+                    id: variant_track_id(&t.id, v),
+                    role,
+                    path,
+                    shift,
+                    original: false,
+                });
+            }
+        }
+    }
+    Ok(plan)
 }
 
 /// The song's length in frames at `rate` as the package records it, without decoding the original (web extras
@@ -283,25 +330,43 @@ pub fn recorded_frames(project: &Project, manifest: Option<&Manifest>, rate: u32
     })
 }
 
-/// Splits a song's plan into the tracks to load now and the original to fetch only when it is shown (web extras
-/// phase B: most people never listen to it, and it is ±20 % of a song's bytes). The original is left out when the
-/// project hides it (`Track::visible`; it is heard only through the A/B, which needs it shown), the song has stems
-/// to play and its length is known without it (`length_known`, [`recorded_frames`]).
-pub fn split_original(
+/// Splits a song's plan into the tracks to load now and the ones fetched only once the mix needs them
+/// (`WebHost::request_tracks`).
+///
+/// - The original (web extras phase B: most people never listen to it, and it is ±20 % of a song's bytes) is left
+///   out when the project hides it (`Track::visible`; it is heard only through the A/B, which needs it shown), the
+///   song has stems to play and its length is known without it (`length_known`, [`recorded_frames`]).
+/// - With "RAM-gebruik beperken" (`limit_ram`, after 0.7.0 R2) a variant stem is left out unless the mix needs it
+///   now: `StripSource::of(…).needs` of its track with the variants the plan has ("reverb uit" on, the parts
+///   shown; the dry parts need the plain ones too). Without
+///   it every variant loads now (0.7.0 amendment: "reverb uit" and the parts switch at once).
+pub fn split_plan(
     project: &Project,
     plan: Vec<PlannedTrack>,
     length_known: bool,
-) -> (Vec<PlannedTrack>, Option<PlannedTrack>) {
-    let hidden = |t: &PlannedTrack| (project.tracks.iter()).any(|p| p.id == t.id && !p.visible);
+    limit_ram: bool,
+) -> (Vec<PlannedTrack>, Vec<PlannedTrack>) {
     let stems = plan.iter().any(|t| !t.original);
-    match plan.iter().position(|t| t.original) {
-        Some(i) if length_known && stems && hidden(&plan[i]) => {
-            let mut plan = plan;
-            let original = plan.remove(i);
-            (plan, Some(original))
+    let in_plan = |id: &TrackId| plan.iter().any(|t| t.id == *id);
+    let later = |t: &PlannedTrack| {
+        if t.original {
+            let hidden = (project.tracks.iter()).any(|p| p.id == t.id && !p.visible);
+            return length_known && stems && hidden;
         }
-        _ => (plan, None),
-    }
+        let Some((_, v)) = stem_variant(&t.role).filter(|_| limit_ram) else {
+            return false;
+        };
+        let Some(track) = (project.tracks.iter()).find(|p| variant_track_id(&p.id, v) == t.id) else {
+            return false;
+        };
+        !StripSource::of(track, |w| in_plan(&variant_track_id(&track.id, w))).needs(Some(v))
+    };
+    let later: Vec<bool> = plan.iter().map(later).collect();
+    let (now, later): (Vec<_>, Vec<_>) = plan.into_iter().zip(later).partition(|(_, l)| !l);
+    (
+        now.into_iter().map(|(t, _)| t).collect(),
+        later.into_iter().map(|(t, _)| t).collect(),
+    )
 }
 
 /// A shift at [`CANONICAL_SR`] in frames at `rate` (the browser decodes at the AudioContext's rate).
@@ -357,6 +422,7 @@ mod tests {
                 sample_rate,
             }),
             canonical: None,
+            stems_gain: None,
         }
     }
 
@@ -453,23 +519,208 @@ mod tests {
         let plan = || plan_tracks(SONG, &p, Some(&manifest(None))).unwrap();
         let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
         // Hidden, stems, length known: left out.
-        let (now, later) = split_original(&p, plan(), true);
+        let (now, later) = split_plan(&p, plan(), true, false);
         assert_eq!(ids(&now), ["vocals", "drums"]);
         assert_eq!(
-            later.map(|t| t.path),
-            Some("nummers/01 Rosanna/rosanna.mp3".to_owned())
+            later.into_iter().map(|t| t.path).collect::<Vec<_>>(),
+            ["nummers/01 Rosanna/rosanna.mp3"]
         );
         // Length unknown: its decode sets it.
-        assert_eq!(split_original(&p, plan(), false).1, None);
+        assert!(split_plan(&p, plan(), false, false).1.is_empty());
         // Shown in the mixer: loaded with the song.
         let mut shown = p.clone();
         shown.tracks[0].visible = true;
         let plan_shown = plan_tracks(SONG, &shown, Some(&manifest(None))).unwrap();
-        assert_eq!(split_original(&shown, plan_shown, true).1, None);
+        assert!(split_plan(&shown, plan_shown, true, false).1.is_empty());
         // No stems: the original is what plays.
         let only = plan_tracks(SONG, &p, None).unwrap();
-        let (now, later) = split_original(&p, only, true);
-        assert_eq!((ids(&now), later), (vec!["orig".to_owned()], None));
+        let (now, later) = split_plan(&p, only, true, true);
+        assert_eq!(ids(&now), ["orig"]);
+        assert!(later.is_empty());
+    }
+
+    /// A 0.7.0 song: six stems, the dry vocals and the parts (with their dry pair).
+    fn six_stems() -> (Project, Manifest) {
+        let p = project(
+            r#"{"format":"maatwerk-project","version":1,
+            "audio":{"kind":"single","path":"sway.mp3","duration_s":188.0},
+            "analysis":{"cache_key":"5a1e","folder":"analyse","stems_model":"fv4_sw","stems_gain":0.5},
+            "tracks":[{"id":"orig","role":"original","visible":false},{"id":"vocals","role":"vocals"},
+                      {"id":"drums","role":"drums"},{"id":"bass","role":"bass"},{"id":"guitar","role":"guitar"},
+                      {"id":"piano","role":"piano"},{"id":"other","role":"other"}]}"#,
+        );
+        let roles = [
+            "vocals",
+            "drums",
+            "bass",
+            "guitar",
+            "piano",
+            "other",
+            "vocals_dry",
+            "vocals_lead",
+            "vocals_backing",
+            "vocals_lead_dry",
+            "vocals_backing_dry",
+        ];
+        let m = Manifest {
+            stems: (roles.iter())
+                .map(|r| ManifestStem {
+                    role: (*r).to_owned(),
+                    path: format!("stems/{r}.flac"),
+                })
+                .collect(),
+            stems_gain: Some(0.724),
+            ..Manifest::default()
+        };
+        (p, m)
+    }
+
+    const SWAY: &str = "nummers/03 Sway/sway.maatwerk.json";
+
+    #[test]
+    fn variant_stems_follow_their_track_with_its_shift_and_their_own_ids() {
+        let (p, m) = six_stems();
+        let plan = plan_tracks(SWAY, &p, Some(&m)).unwrap();
+        let got: Vec<_> = (plan.iter())
+            .map(|t| (t.id.as_str(), t.role.as_str(), stem_variant(&t.role)))
+            .collect();
+        assert_eq!(
+            got[..7],
+            [
+                ("orig", "original", None),
+                ("vocals", "vocals", None),
+                ("vocals~dry", "vocals_dry", Some(("vocals", Variant::Dry))),
+                ("vocals~lead", "vocals_lead", Some(("vocals", Variant::Lead))),
+                (
+                    "vocals~backing",
+                    "vocals_backing",
+                    Some(("vocals", Variant::Backing))
+                ),
+                (
+                    "vocals~lead_dry",
+                    "vocals_lead_dry",
+                    Some(("vocals", Variant::LeadDry))
+                ),
+                (
+                    "vocals~backing_dry",
+                    "vocals_backing_dry",
+                    Some(("vocals", Variant::BackingDry))
+                ),
+            ]
+        );
+        assert_eq!(plan[2].path, "nummers/03 Sway/analyse/5a1e/stems/vocals_dry.flac");
+        // Guitar and piano are stems like the others (their own tracks).
+        let rest: Vec<_> = plan[7..].iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(rest, ["drums", "bass", "guitar", "piano", "other"]);
+        assert!(plan.iter().all(|t| t.original || t.shift == plan[1].shift));
+    }
+
+    /// 0.7.0 amendment: every variant loads with the song, whatever the project plays; only the hidden original
+    /// waits.
+    #[test]
+    fn variants_load_with_the_song() {
+        let (mut p, m) = six_stems();
+        p.tracks[1].parts = Some(mw_core::mixer::Parts {
+            shown: true,
+            ..Default::default()
+        });
+        let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
+        let (now, later) = split_plan(&p, plan_tracks(SWAY, &p, Some(&m)).unwrap(), true, false);
+        assert_eq!(ids(&later), ["orig"]);
+        assert_eq!(now.len(), 11);
+        assert_eq!(
+            ids(&now)[..6],
+            [
+                "vocals",
+                "vocals~dry",
+                "vocals~lead",
+                "vocals~backing",
+                "vocals~lead_dry",
+                "vocals~backing_dry"
+            ]
+        );
+    }
+
+    /// After 0.7.0 R2, "RAM-gebruik beperken": only the variants the mix plays now load with the song, by the
+    /// mixer's own rules (`StripSource`); the others wait (with the hidden original) until the mix needs them.
+    #[test]
+    fn with_ram_limited_only_the_variants_the_mix_plays_load() {
+        let (mut p, m) = six_stems();
+        p.tracks[1].dry_offered = true;
+        let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
+        let split = |p: &Project| split_plan(p, plan_tracks(SWAY, p, Some(&m)).unwrap(), true, true);
+        // Nothing switched on: every variant waits.
+        let (now, later) = split(&p);
+        assert_eq!(ids(&now), ["vocals", "drums", "bass", "guitar", "piano", "other"]);
+        assert_eq!(
+            ids(&later),
+            [
+                "orig",
+                "vocals~dry",
+                "vocals~lead",
+                "vocals~backing",
+                "vocals~lead_dry",
+                "vocals~backing_dry"
+            ]
+        );
+        // "Reverb uit" on: the dry vocals load.
+        p.tracks[1].dry = true;
+        assert!(ids(&split(&p).0).contains(&"vocals~dry".to_owned()));
+        // Not offered by the maker: the mix does not play it, so it waits.
+        p.tracks[1].dry_offered = false;
+        assert!(!ids(&split(&p).0).contains(&"vocals~dry".to_owned()));
+        // The parts shown (with reverb uit on and offered): the dry parts and the plain ones (the dry parts play only
+        // with both loaded, review fix A2), not the dry vocals.
+        p.tracks[1].dry_offered = true;
+        p.tracks[1].parts = Some(mw_core::mixer::Parts {
+            shown: true,
+            ..Default::default()
+        });
+        let (now, later) = split(&p);
+        assert_eq!(
+            ids(&now)[..5],
+            [
+                "vocals",
+                "vocals~lead",
+                "vocals~backing",
+                "vocals~lead_dry",
+                "vocals~backing_dry"
+            ]
+        );
+        assert_eq!(now.len(), 10);
+        assert_eq!(ids(&later), ["orig", "vocals~dry"]);
+        // What that load gives: the dry parts play.
+        let loaded = |v| now.iter().any(|t| t.id == variant_track_id(&p.tracks[1].id, v));
+        assert_eq!(
+            StripSource::of(&p.tracks[1], loaded),
+            StripSource::Parts { dry: true }
+        );
+        // Reverb uit off: the plain parts only.
+        p.tracks[1].dry = false;
+        let now = ids(&split(&p).0);
+        assert_eq!(now[..3], ["vocals", "vocals~lead", "vocals~backing"]);
+        assert_eq!(now.len(), 8);
+        // Without the limit: everything but the hidden original.
+        let (now, later) = split_plan(&p, plan_tracks(SWAY, &p, Some(&m)).unwrap(), true, false);
+        assert_eq!((now.len(), ids(&later)), (11, vec!["orig".to_owned()]));
+    }
+
+    #[test]
+    fn the_stem_gain_comes_from_the_manifest() {
+        let (mut p, mut m) = six_stems();
+        apply_manifest(&mut p, &m);
+        assert_eq!(p.analysis.as_ref().unwrap().stems_gain, Some(0.724));
+        // Out of range: ignored; none (a Demucs separation): cleared.
+        m.stems_gain = Some(1.5);
+        apply_manifest(&mut p, &m);
+        assert_eq!(p.analysis.as_ref().unwrap().stems_gain, None);
+        m.stems_gain = None;
+        p.analysis.as_mut().unwrap().stems_gain = Some(0.5);
+        apply_manifest(&mut p, &m);
+        assert_eq!(p.analysis.as_ref().unwrap().stems_gain, None);
+        // Read from the manifest's JSON.
+        let m: Manifest = serde_json::from_str(r#"{"stems":[],"stems_gain":0.724}"#).unwrap();
+        assert_eq!(m.valid_stems_gain(), Some(0.724));
     }
 
     #[test]

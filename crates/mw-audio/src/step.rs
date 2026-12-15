@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use mw_core::mixer::TrackId;
 
 use crate::engine::conductor::{
-    Conductor, ConductorConfig, Loader, TrackSrc, compose_status, pipeline, pool_slices,
+    Conductor, ConductorConfig, Loader, RENDER_MUTED_MAX_VISIBLE, TrackSrc, compose_status, pipeline,
+    pool_slices,
 };
 use crate::engine::rt::RtMixer;
 use crate::engine::shared::Shared;
@@ -62,7 +63,7 @@ impl Default for StepConfig {
         Self {
             sample_rate: 48_000,
             lead_ms: 250.0,
-            render_muted_max_visible: 6,
+            render_muted_max_visible: RENDER_MUTED_MAX_VISIBLE,
             device_name: "Browser".into(),
         }
     }
@@ -396,6 +397,7 @@ mod tests {
                     gain_db: (!muted.contains(&id)).then_some(0.0),
                     channel: ChannelMode::Stereo,
                     visible: true,
+                    standby: false,
                     eq: Default::default(),
                 })
                 .collect(),
@@ -549,9 +551,13 @@ mod tests {
         e.send(EngineCommand::SetMix(mix(&IDS, &IDS)));
         run(&mut e, &mut ring, 0.3, 512, Duration::from_millis(5));
         let before = &ring.out[2 * (written - 1024)..2 * written];
-        let after = &ring.out[2 * (written + 960)..2 * (written + 4096)];
+        let after = &ring.out[2 * (written + 1440)..2 * (written + 4096)];
         assert!(rms(before) > 0.05);
-        assert!(rms(after) < 1e-4, "silent after the 10 ms ramp: {}", rms(after));
+        assert!(
+            rms(after) < 1e-4,
+            "silent after the 25 ms fade to silence: {}",
+            rms(after)
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ use mw_audio::facade::{EngineCommand, EngineStatus, TrackPcm, Transport};
 use mw_audio::step::{OutputRing, RenderStats, StepConfig, StepEngine, StoredTrack};
 use mw_audio::store::{PlanarStoreBuilder, TrackStore};
 use mw_core::mixer::TrackId;
+use mw_core::stem_move::{self, StemMove};
 use serde::{Deserialize, Serialize};
 
 /// Hop of the loudness envelopes (seconds): the UI's `maatwerk::session::ENVELOPE_HOP_S`.
@@ -41,11 +42,14 @@ pub struct TrackRef {
     pub shift: i64,
 }
 
-/// `{t:"tracks", song, tracks}`: the UI's `SetTracks`, of tracks already converted with their alignment.
+/// `{t:"tracks", song, tracks, moves?}`: the UI's `SetTracks`, of tracks already converted with their alignment;
+/// `moves`: the song's "Stuk verplaatsen" (0.7), applied to the stores before they play.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TracksMsg {
     pub song: String,
     pub tracks: Vec<TrackRef>,
+    #[serde(default)]
+    pub moves: Vec<StemMove>,
 }
 
 /// The answer to a `tracks` message (posted as `{t:"loaded", song, ms, …}`).
@@ -61,6 +65,8 @@ pub struct Loaded {
 struct Held {
     store: Arc<TrackStore>,
     shift: i64,
+    /// The song's stem moves are in the store (a `tracks` message applies them once).
+    moved: bool,
 }
 
 /// A track being converted (two passes over the same chunks: peak + envelope + mono sum, then i16).
@@ -142,8 +148,8 @@ pub struct Worker {
     pub engine: StepEngine,
     song: Option<String>,
     held: HashMap<String, Held>,
-    /// The stores the engine plays (the last `SetTracks`): during a song switch the old song's, while `held`
-    /// already fills with the new one's.
+    /// The stores the engine plays (the last `SetTracks`). A song request releases them first ([`Worker::release`]),
+    /// so a switch no longer keeps the old song's while `held` fills with the new one's.
     playing: Vec<Arc<TrackStore>>,
     job: Option<Job>,
     last_spectrum: u64,
@@ -246,6 +252,7 @@ impl Worker {
             Held {
                 store: Arc::new(job.store.finish()),
                 shift: job.meta.shift,
+                moved: false,
             },
         );
         Ok(Finished {
@@ -282,10 +289,38 @@ impl Worker {
         Ok(out)
     }
 
-    /// `{t:"tracks"}`: sends `SetTracks` with the stores (no copy: they were shifted while converting).
+    /// `{t:"release"}` (after 0.7.0, R1: a song request lets go of the open song first): stops the transport and
+    /// drops every store: the engine's tracks (it has none afterwards), `playing`, `held` and a conversion under way.
+    /// The next song then reuses the memory (wasm memory never shrinks).
+    pub fn release(&mut self) {
+        self.engine.set_tracks_stored(Vec::new());
+        self.playing.clear();
+        self.held.clear();
+        self.job = None;
+        self.song = None;
+    }
+
+    /// `{t:"tracks"}`: sends `SetTracks` with the stores (no copy: they were shifted while converting). No tracks
+    /// (the start screen, or a song that could not load) empties the engine whatever the song and lets go of the
+    /// song's stores (`held` too: review fix A6).
     pub fn tracks(&mut self, msg: TracksMsg) -> Result<Loaded, String> {
         let t0 = Instant::now();
+        if msg.tracks.is_empty() {
+            self.release();
+            return Ok(Loaded {
+                song: msg.song,
+                ms: 0.0,
+                tracks: 0,
+            });
+        }
+        // The song check first: a late `tracks` of the previous song must not move this song's stores.
         let out = self.stored(&msg)?;
+        self.apply_moves(&msg.moves);
+        let out = if msg.moves.is_empty() {
+            out
+        } else {
+            self.stored(&msg)?
+        };
         let n = out.len();
         self.playing = out.iter().map(|t| t.store.clone()).collect();
         self.engine.set_tracks_stored(out);
@@ -294,6 +329,43 @@ impl Worker {
             ms: t0.elapsed().as_secs_f64() * 1000.0,
             tracks: n,
         })
+    }
+
+    /// "Stuk verplaatsen" (0.7) on the held stores of the tracks the moves touch, once (their PCM arrived without
+    /// it): per move, the frames it covers of each of those tracks out of its store, [`stem_move::apply`] (the
+    /// desktop's function), back in. A store the engine still plays is copied first.
+    fn apply_moves(&mut self, moves: &[StemMove]) {
+        let touched = |id: &str| moves.iter().any(|m| m.touches(&TrackId::new(id)));
+        let mut ids: Vec<String> = (self.held.keys()).filter(|id| touched(id)).cloned().collect();
+        if ids.is_empty() || ids.iter().any(|id| self.held[id].moved) {
+            return;
+        }
+        ids.sort();
+        let ids: Vec<TrackId> = ids.into_iter().map(TrackId::new).collect();
+        for m in moves {
+            let mine: Vec<&TrackId> = ids.iter().filter(|id| m.touches(id)).collect();
+            let Some(rate) = mine.first().map(|id| self.held[id.as_str()].store.rate()) else {
+                continue;
+            };
+            let (a, b) = m.frames(rate);
+            let mut windows: Vec<Vec<f32>> = (mine.iter())
+                .map(|id| self.held[id.as_str()].store.window(a, b - a))
+                .collect();
+            let mut pcm: Vec<stem_move::MovePcm<'_>> = (mine.iter().zip(&mut windows))
+                .map(|(id, w)| stem_move::MovePcm { id, first: a, pcm: w })
+                .collect();
+            stem_move::apply(std::slice::from_ref(m), rate, &mut pcm);
+            for (id, w) in mine.iter().zip(&windows) {
+                if let Some(h) = self.held.get_mut(id.as_str()) {
+                    Arc::make_mut(&mut h.store).patch(a, w);
+                }
+            }
+        }
+        for id in &ids {
+            if let Some(h) = self.held.get_mut(id.as_str()) {
+                h.moved = true;
+            }
+        }
     }
 
     /// `{t:"addTracks", song, tracks}` (web extras phase B): adds converted tracks of the song the engine plays to
@@ -340,8 +412,8 @@ impl Worker {
         serde_json::to_string(&f).ok()
     }
 
-    /// Bytes of track memory held (i16 stores): the current song's and, during a switch, the stores the engine
-    /// still plays (each store once).
+    /// Bytes of track memory held (i16 stores): `held` and the stores the engine plays (each store once; the
+    /// engine's are `held`'s, except one "Stuk verplaatsen" replaced, until the next `SetTracks`).
     pub fn held_bytes(&self) -> usize {
         let held: usize = self.held.values().map(|h| h.store.bytes()).sum();
         let old: usize = (self.playing.iter())
@@ -470,6 +542,53 @@ mod tests {
         f.envelope
     }
 
+    /// "Stuk verplaatsen" (0.7): the `tracks` message's moves go into the stores once, as the desktop's
+    /// `stem_move::apply` on the whole tracks gives them.
+    #[test]
+    fn the_stem_moves_go_into_the_stores_once() {
+        let mut w = Worker::new(48_000, 250.0);
+        let (vl, vr) = planar(48_000, 440.0);
+        let (gl, gr) = planar(48_000, 150.0);
+        for (id, l, r) in [
+            ("orig", &vl, &vr),
+            ("vocals", &vl, &vr),
+            ("vocals~dry", &gl, &vr),
+            ("guitar", &gl, &gr),
+        ] {
+            send_pcm(&mut w, "s", id, l, r);
+        }
+        let inter = |w: &Worker, id: &str| w.held[id].store.to_f32();
+        let mut want: Vec<(TrackId, Vec<f32>)> = ["vocals", "vocals~dry", "guitar"]
+            .into_iter()
+            .map(|id| (TrackId::new(id), inter(&w, id)))
+            .collect();
+        let orig = inter(&w, "orig");
+        let json = r#"{"song":"s","tracks":[{"id":"orig"},{"id":"vocals"},{"id":"vocals~dry"},{"id":"guitar"}],
+            "moves":[{"from":"guitar","to":"vocals","start":0.25,"end":0.5},
+                     {"from":"vocals","to":"guitar","start":0.4,"end":0.6}]}"#;
+        let msg: TracksMsg = serde_json::from_str(json).unwrap();
+        let mut pcm: Vec<stem_move::MovePcm<'_>> = (want.iter_mut())
+            .map(|(id, p)| stem_move::MovePcm { id, first: 0, pcm: p })
+            .collect();
+        stem_move::apply(&msg.moves, 48_000, &mut pcm);
+        w.tracks(msg.clone()).unwrap();
+        for (id, p) in &want {
+            let got = inter(&w, id.as_str());
+            let err = got.iter().zip(p).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(err < 1e-4, "{id}: {err}");
+        }
+        assert_eq!(inter(&w, "orig"), orig);
+        assert!(
+            inter(&w, "guitar")[2 * 15_000..2 * 18_000]
+                .iter()
+                .all(|&x| x == 0.0)
+        );
+        // A second `tracks` message for the same stores does not move again.
+        let once = inter(&w, "vocals");
+        w.tracks(msg).unwrap();
+        assert_eq!(inter(&w, "vocals"), once);
+    }
+
     #[test]
     fn pcm_tracks_and_commands() {
         let mut w = Worker::new(48_000, 250.0);
@@ -534,6 +653,76 @@ mod tests {
         assert_eq!(w.held_bytes(), 4 * 30_000);
     }
 
+    /// R1: a release stops the song and lets go of every store (the engine's too: nothing keeps them alive), also
+    /// of a conversion under way; a late `tracks` of the old song is refused, an empty one is fine.
+    #[test]
+    fn a_release_lets_go_of_every_store() {
+        let mut w = Worker::new(48_000, 250.0);
+        let (l, r) = planar(48_000, 440.0);
+        send_pcm(&mut w, "rosanna", "vocals", &l, &r);
+        send_pcm(&mut w, "rosanna", "drums", &l, &r);
+        let msg = |json: &str| -> TracksMsg { serde_json::from_str(json).unwrap() };
+        w.tracks(msg(
+            r#"{"song":"rosanna","tracks":[{"id":"vocals"},{"id":"drums"}]}"#,
+        ))
+        .unwrap();
+        w.command(r#""Play""#).unwrap();
+        let mut ring = Ring { q: 0 };
+        w.render(&mut ring, Duration::from_millis(50));
+        assert!(w.status().1);
+        let weak: Vec<_> = w.held.values().map(|h| Arc::downgrade(&h.store)).collect();
+        // A track of the next song half converted.
+        w.pcm_begin(PcmMeta {
+            song: "piano-man".into(),
+            id: "orig".into(),
+            rate: 48_000,
+            frames: l.len(),
+            shift: 0,
+            len: l.len(),
+        });
+        w.pcm_chunk(&l[..1000], &r[..1000], 0).unwrap();
+        w.release();
+        assert!(
+            weak.iter().all(|s| s.upgrade().is_none()),
+            "a store is still held"
+        );
+        assert_eq!(w.held_bytes(), 0);
+        let (st, playing, _) = w.status();
+        let st: EngineStatus = serde_json::from_str(&st).unwrap();
+        assert!(!playing);
+        assert_eq!(st.track_count, 0);
+        assert!(
+            w.pcm_chunk(&l[..1000], &r[..1000], 0).is_err(),
+            "the conversion is gone"
+        );
+        assert!(
+            w.tracks(msg(r#"{"song":"rosanna","tracks":[{"id":"vocals"}]}"#))
+                .is_err()
+        );
+        assert_eq!(w.tracks(msg(r#"{"song":"","tracks":[]}"#)).unwrap().tracks, 0);
+        // The next song loads as before.
+        send_pcm(&mut w, "piano-man", "orig", &l, &r);
+        w.tracks(msg(r#"{"song":"piano-man","tracks":[{"id":"orig"}]}"#))
+            .unwrap();
+        assert_eq!(w.held_bytes(), 4 * 48_000);
+    }
+
+    /// An empty track set (the start screen, a song that could not load) lets go of the song's stores, `held` too
+    /// (review fix A6: before, `held` kept them until the next song).
+    #[test]
+    fn an_empty_track_set_lets_go_of_the_song() {
+        let mut w = Worker::new(48_000, 250.0);
+        let (l, r) = planar(48_000, 440.0);
+        send_pcm(&mut w, "rosanna", "vocals", &l, &r);
+        let msg = |json: &str| -> TracksMsg { serde_json::from_str(json).unwrap() };
+        w.tracks(msg(r#"{"song":"rosanna","tracks":[{"id":"vocals"}]}"#))
+            .unwrap();
+        let weak = Arc::downgrade(&w.held["vocals"].store);
+        assert_eq!(w.tracks(msg(r#"{"song":"","tracks":[]}"#)).unwrap().tracks, 0);
+        assert!(weak.upgrade().is_none(), "the store is still held");
+        assert_eq!(w.held_bytes(), 0);
+    }
+
     /// The original fetched after its song opened (web extras phase B): converted like any track, then added to
     /// the playing song without stopping it.
     #[test]
@@ -581,6 +770,7 @@ mod tests {
                 gain_db: Some(0.0),
                 channel: mw_core::mixer::ChannelMode::Stereo,
                 visible: true,
+                standby: false,
                 eq: Default::default(),
             }],
             master_gain_db: 0.0,

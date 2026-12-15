@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mw_audio::facade::TrackPcm;
+use mw_core::TrackId;
+use mw_core::mixer::{StripSource, Track, Variant};
 use mw_core::project::Project;
 use mw_core::time::SourceTime;
 use serde::{Deserialize, Serialize};
@@ -58,10 +60,18 @@ pub struct WebLink {
     pub unsynced: bool,
     /// The server was not reachable at the start (web extras phase F): the start screen says so, until it is.
     pub offline: bool,
-    /// The open song's original when the song opened without it (web extras phase B): fetched once it is shown.
-    pub original: OriginalFetch,
-    /// An original the app must ask the host for (show id, song key); taken by the app.
-    pub request_original: Option<(String, String)>,
+    /// The tracks the open song was loaded without ([`WebSong::deferred`]): its hidden original (web extras
+    /// phase B), with "RAM-gebruik beperken" the variant stems the mix did not play (after 0.7.0 R2).
+    pub deferred: Vec<TrackId>,
+    /// Those being fetched ([`Controller::web_deferred_due`]).
+    pub fetch: Option<DeferredFetch>,
+    /// The original and the parts that could not be loaded: asked again once the mix no longer needs them and needs
+    /// them again ("reverb uit" that could not be loaded is switched off instead; [`Controller::web_tracks`]).
+    pub failed: Vec<TrackId>,
+    /// Tracks the app must ask the host for (show id, song key, ids); taken by the app.
+    pub request_tracks: Option<(String, String, Vec<TrackId>)>,
+    /// The device's default of "RAM-gebruik beperken" (the host's [`crate::web::WebHost::ram_default`]).
+    pub ram_default: bool,
     /// `api/ik` (web extras phase D; `None`: no server); `ik_known`: it was answered (or there is none).
     pub ik: Option<crate::web::WebIk>,
     pub ik_known: bool,
@@ -70,8 +80,10 @@ pub struct WebLink {
     pub premiere: Option<String>,
     /// The package before the oldest one listed ([`crate::web::WebShow::vorige`]).
     pub vorige: Option<u64>,
-    /// The start screen, decided once ([`Controller::web_start`]).
+    /// The start screen, decided once ([`Controller::web_start`]); again after ☰ → Startscherm.
     pub start: Option<super::StartInfo>,
+    /// The greeting to show again when the start screen is decided anew ([`Controller::web_home`]).
+    pub keep_greeting: Option<String>,
     /// The link the page was opened with, until the show is known.
     pub link: Option<Result<crate::web::link::Link, String>>,
     /// The link whose song is being opened: applied once it is installed.
@@ -90,32 +102,28 @@ pub struct WebLink {
     pub logout_ask: bool,
 }
 
-/// Where the open song's original is, when the song opened without it ([`Controller::web_original_due`]).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum OriginalFetch {
-    /// Not asked for (in the engine, hidden, or a song that loads it with the rest).
-    #[default]
-    Idle,
-    /// Asked for (show id, song key): downloading, decoding, into the engine (0..=1). Playback goes on.
-    Loading {
-        show_id: String,
-        key: String,
-        fraction: f32,
-    },
-    /// It could not be loaded: asked again once it was hidden and is shown again.
-    Failed { show_id: String, key: String },
+/// Tracks of the open song being fetched after it opened ([`Controller::web_deferred_due`]): asked for (show id,
+/// song key, ids), downloading, decoding, into the engine (`fraction`, 0..=1). Playback goes on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeferredFetch {
+    pub show_id: String,
+    pub key: String,
+    pub ids: Vec<TrackId>,
+    pub fraction: f32,
 }
 
-impl OriginalFetch {
+impl DeferredFetch {
     fn of(&self, show: &str, song: &str) -> bool {
-        match self {
-            OriginalFetch::Idle => false,
-            OriginalFetch::Loading { show_id, key, .. } | OriginalFetch::Failed { show_id, key } => {
-                show_id == show && key == song
-            }
-        }
+        self.show_id == show && self.key == song
     }
 }
+
+/// [`Controller::web_error`] when the open song's changes could not be saved: it stays open, but silent.
+pub const UNSAVED_SILENT: &str =
+    "Je wijzigingen konden niet bewaard worden. Het nummer speelt niet meer: open het opnieuw.";
+
+/// The "reverb uit" variants: of the stem, and of its two parts.
+const DRY: [Variant; 3] = [Variant::Dry, Variant::LeadDry, Variant::BackingDry];
 
 impl WebLink {
     /// A link on `store`, no show yet.
@@ -130,14 +138,18 @@ impl WebLink {
             lost_waiting: Vec::new(),
             unsynced: false,
             offline: false,
-            original: OriginalFetch::Idle,
-            request_original: None,
+            deferred: Vec::new(),
+            fetch: None,
+            failed: Vec::new(),
+            request_tracks: None,
+            ram_default: false,
             ik: None,
             ik_known: false,
             pakketten: Vec::new(),
             premiere: None,
             vorige: None,
             start: None,
+            keep_greeting: None,
             link: None,
             link_song: None,
             link_override: None,
@@ -290,8 +302,8 @@ impl Controller {
             .and_then(|w| w.songs.iter().find(|s| s.key == id)))
         .map_or_else(|| id.to_owned(), |s| s.title.clone());
         let Some(w) = self.web.as_mut() else { return };
-        // A new load stops the host's load of an original (web extras phase B).
-        w.original = OriginalFetch::Idle;
+        // A new load stops the host's load of what the open song was loaded without (web extras phase B).
+        w.fetch = None;
         w.loading_key = Some(key::song(&show_id, id));
         w.request = Some((show_id, id.to_owned()));
         w.loading = Some(LoadProgress {
@@ -310,7 +322,10 @@ impl Controller {
         }
     }
 
-    /// The host could not load (or list) something: the overlay closes, the error stays as a toast.
+    /// The host could not load (or list) something: the overlay closes, the error stays as a toast. An open song
+    /// closes (saved first) and the start screen shows: a song request let go of its audio before the load (after
+    /// 0.7.0 R1), and an engine that refused or lost the tracks leaves it silent. Only when its changes could not
+    /// be saved it stays open (nothing unsaved is dropped).
     pub fn web_error(&mut self, message: String) {
         // A link whose song failed is done with (review fix 1): the start screen shows, the link never applies later.
         let what = (self.web.as_mut())
@@ -321,7 +336,18 @@ impl Controller {
             })
             .map(|l| format!("{} openen mislukt: ", l.what))
             .unwrap_or_default();
-        self.error(format!("{what}{message}"));
+        let mut text = format!("{what}{message}");
+        if self.is_web() && self.has_session() {
+            self.finish_calibration(false);
+            self.flush_save();
+            if self.save_error.is_none() {
+                self.web_close_song();
+            } else {
+                // It stays open, silent: the same toast says so.
+                text.push_str(&format!(". {UNSAVED_SILENT}"));
+            }
+        }
+        self.error(text);
     }
 
     /// Installs a song the host loaded: like a desktop song, with the given envelopes and tiny `TrackPcm`s (the
@@ -330,11 +356,13 @@ impl Controller {
         if let Some(w) = self.web.as_mut() {
             w.loading = None;
             w.loading_key = None;
-            // An original being fetched belongs to the song it was asked for (a load asked for with
+            // Tracks being fetched belong to the song they were asked for (a load asked for with
             // `request_web_song` stops it anyway).
-            if !w.original.of(&song.show_id, &song.key) {
-                w.original = OriginalFetch::Idle;
+            if !(w.fetch.as_ref()).is_some_and(|f| f.of(&song.show_id, &song.key)) {
+                w.fetch = None;
             }
+            w.deferred = song.deferred.clone();
+            w.failed.clear();
         }
         let WebSong {
             show_id,
@@ -342,6 +370,7 @@ impl Controller {
             title,
             project,
             tracks,
+            deferred: _,
         } = song;
         self.usage.song(&format!("{show_id}/{song_key}"));
         // The playhead from `sessie.json` (where this device, or another one, left the song).
@@ -352,10 +381,14 @@ impl Controller {
         {
             project.playback.position = (*t > 0.0).then_some(mw_core::time::SourceTime(*t));
         }
+        // A variant's role is its stem's (`vocals~dry` of track `vocals` → `vocals_dry`).
         let role = |id: &mw_core::TrackId| {
-            (project.tracks.iter())
-                .find(|t| &t.id == id)
-                .map(|t| t.role.as_str().to_owned())
+            let (base, suffix) = id.as_str().split_once('~').unwrap_or((id.as_str(), ""));
+            let t = project.tracks.iter().find(|t| t.id.as_str() == base)?;
+            Some(match suffix {
+                "" => t.role.as_str().to_owned(),
+                s => format!("{}_{s}", t.role.as_str()),
+            })
         };
         let empty: Arc<[f32]> = Arc::from(Vec::new());
         let (pcm, envelopes) = (tracks.into_iter())
@@ -571,10 +604,37 @@ impl Controller {
         ));
     }
 
-    /// The open song's original, when the song opened without it (it was hidden; web extras phase B): asked for
-    /// once it is shown (the user's "Origineel tonen in de mengtafel", an undo, another device's version), at most
-    /// once at a time; after a failure again only once it was hidden and is shown again. Each frame.
-    pub fn web_original_due(&mut self) {
+    /// The tracks the open song was loaded without that the mix needs now, not loaded yet: its original once it is
+    /// shown (`visible`, or the listen source "origineel"; web extras phase B), a variant stem once the mix plays it
+    /// (after 0.7.0 R2: "reverb uit" turned on, the parts shown; the mixer's own rule, `StripSource::needs`, with every
+    /// variant the song has).
+    fn web_wanted(&self) -> Vec<TrackId> {
+        let Some(w) = &self.web else { return Vec::new() };
+        let loaded = |id: &TrackId| self.loaded_tracks.contains(id);
+        let mut out = Vec::new();
+        for t in &self.state.project.tracks {
+            if t.is_original() {
+                let shown = t.visible || self.state.listen == mw_core::mixer::ListenSource::Original;
+                if shown && w.deferred.contains(&t.id) && !loaded(&t.id) {
+                    out.push(t.id.clone());
+                }
+                continue;
+            }
+            let id = |v| mw_core::mixer::variant_track_id(&t.id, v);
+            let source = StripSource::of(t, |v| loaded(&id(v)) || w.deferred.contains(&id(v)));
+            for v in Variant::ALL.into_iter().filter(|&v| source.needs(Some(v))) {
+                if !loaded(&id(v)) && w.deferred.contains(&id(v)) {
+                    out.push(id(v));
+                }
+            }
+        }
+        out
+    }
+
+    /// What the open song was loaded without, asked for once the mix needs it ([`Controller::web_wanted`]: the
+    /// user's "Origineel tonen in de mengtafel" or "reverb uit", an undo, another device's version), one request at
+    /// a time; after a failure again only once the mix stopped needing it and needs it again. Each frame.
+    pub fn web_deferred_due(&mut self) {
         if !self.is_web() || self.loading() {
             return;
         }
@@ -582,91 +642,153 @@ impl Controller {
         let Some(show) = self.show.as_ref().map(|o| o.show.id.clone()) else {
             return;
         };
-        let Some(orig) = self.state.project.tracks.iter().find(|t| t.is_original()) else {
-            return;
-        };
-        if self.loaded_tracks.contains(&orig.id) {
+        if self.web.as_ref().is_none_or(|w| w.fetch.is_some()) {
             return;
         }
-        let shown = orig.visible || self.state.listen == mw_core::mixer::ListenSource::Original;
+        let want = self.web_wanted();
         let Some(w) = self.web.as_mut() else { return };
-        match &w.original {
-            OriginalFetch::Idle if shown => {
-                w.original = OriginalFetch::Loading {
-                    show_id: show.clone(),
-                    key: song.clone(),
-                    fraction: 0.0,
-                };
-                w.request_original = Some((show, song));
-            }
-            OriginalFetch::Failed { .. } if !shown => w.original = OriginalFetch::Idle,
-            _ => {}
+        w.failed.retain(|id| want.contains(id));
+        let ids: Vec<TrackId> = want.into_iter().filter(|id| !w.failed.contains(id)).collect();
+        if ids.is_empty() {
+            return;
         }
+        w.fetch = Some(DeferredFetch {
+            show_id: show.clone(),
+            key: song.clone(),
+            ids: ids.clone(),
+            fraction: 0.0,
+        });
+        w.request_tracks = Some((show, song, ids));
     }
 
-    /// The host's progress of the original being fetched.
-    pub fn web_original_progress(&mut self, show_id: &str, key: &str, fraction: f32) {
-        if let Some(w) = self.web.as_mut()
-            && let OriginalFetch::Loading {
-                show_id: s,
-                key: k,
-                fraction: f,
-            } = &mut w.original
-            && s == show_id
-            && k == key
+    /// The host's progress of the tracks being fetched.
+    pub fn web_tracks_progress(&mut self, show_id: &str, key: &str, fraction: f32) {
+        if let Some(f) = (self.web.as_mut())
+            .and_then(|w| w.fetch.as_mut())
+            .filter(|f| f.of(show_id, key))
         {
-            *f = fraction.clamp(0.0, 1.0);
+            f.fraction = fraction.clamp(0.0, 1.0);
         }
     }
 
-    /// The original the host fetched is in the engine (playback went on): it joins the open song's loaded tracks
-    /// (appended: the engine appended it too, and the mixer's meters follow that order), with its envelope. A
-    /// failure is said once; it is asked again after hiding and showing it.
-    pub fn web_original(&mut self, show_id: &str, key: &str, result: Result<WebTrack, String>) {
+    /// The tracks the host fetched are in the engine (playback went on): they join the open song's loaded tracks
+    /// (appended: the engine appended them too, in this order, and the mixer's meters follow that order), with
+    /// their envelopes; the mix plays them from the next sync. A failure is said once. "Reverb uit" that could not
+    /// be loaded is switched off, so its button says what you hear (turning it on again asks again); the original
+    /// and the parts are asked again after the mix stopped needing them.
+    pub fn web_tracks(&mut self, show_id: &str, key: &str, result: Result<Vec<WebTrack>, String>) {
         let open = self.web_open_song().as_deref() == Some(key)
             && self.show.as_ref().is_some_and(|o| o.show.id == show_id);
         let Some(w) = self.web.as_mut() else { return };
-        if !w.original.of(show_id, key) {
+        let Some(DeferredFetch { ids, .. }) = w.fetch.take_if(|f| f.of(show_id, key)) else {
             return;
-        }
+        };
         match result {
-            Ok(track) if open && !self.loaded_tracks.contains(&track.id) => {
-                w.original = OriginalFetch::Idle;
-                self.loaded_tracks.push(track.id.clone());
-                self.lane_levels
-                    .push((track.id, crate::ui::timeline::lane_levels(&track.envelope)));
+            Ok(tracks) if open => {
+                for t in tracks {
+                    if !self.loaded_tracks.contains(&t.id) {
+                        self.loaded_tracks.push(t.id.clone());
+                        self.lane_levels
+                            .push((t.id, crate::ui::timeline::lane_levels(&t.envelope)));
+                    }
+                }
             }
-            Ok(_) => w.original = OriginalFetch::Idle,
+            Ok(_) => {}
             Err(e) => {
-                w.original = OriginalFetch::Failed {
-                    show_id: show_id.to_owned(),
-                    key: key.to_owned(),
-                };
+                let text = format!("{} {e}", self.web_what(&ids));
+                let (mut dry_off, mut failed) = (Vec::<TrackId>::new(), Vec::new());
+                for id in ids {
+                    match self.web_variant_of(&id) {
+                        Some((t, v)) if DRY.contains(&v) => {
+                            if !dry_off.contains(&t.id) {
+                                dry_off.push(t.id.clone());
+                            }
+                        }
+                        _ => failed.push(id),
+                    }
+                }
+                if let Some(w) = self.web.as_mut() {
+                    w.failed.extend(failed);
+                }
                 if open {
-                    self.error(format!("Het origineel kon niet geladen worden: {e}"));
+                    self.error(text);
+                    for track in dry_off {
+                        self.mixer(mw_core::command::MixerCmd::SetDry { track, on: false });
+                    }
                 }
             }
         }
     }
 
-    /// How far the open song's original is (0..=1) while it is being fetched (the top bar and Sporen say so).
-    pub fn web_original_loading(&self) -> Option<f32> {
-        match self.web.as_ref().map(|w| &w.original) {
-            Some(OriginalFetch::Loading { fraction, .. }) => Some(*fraction),
-            _ => None,
+    /// The strip and variant of engine track `id` (a [`mw_core::mixer::variant_track_id`] of a track of the open
+    /// song), if it is one.
+    fn web_variant_of(&self, id: &TrackId) -> Option<(&Track, Variant)> {
+        (self.state.project.tracks.iter()).find_map(|t| {
+            (Variant::ALL.into_iter())
+                .find(|&v| mw_core::mixer::variant_track_id(&t.id, v) == *id)
+                .map(|v| (t, v))
+        })
+    }
+
+    /// What could not be loaded, for the toast: the original, only "reverb uit" variants, else the parts.
+    fn web_what(&self, ids: &[TrackId]) -> &'static str {
+        let original = (self.state.project.tracks.iter()).any(|t| t.is_original() && ids.contains(&t.id));
+        let dry = |id: &TrackId| self.web_variant_of(id).is_some_and(|(_, v)| DRY.contains(&v));
+        if original {
+            "Het origineel kon niet geladen worden:"
+        } else if ids.iter().all(dry) {
+            "Reverb uit kon niet geladen worden:"
+        } else {
+            "Hoofdzang en koor konden niet geladen worden:"
         }
     }
 
-    /// The A/B to the original while it is still being fetched: refused (the stems would go silent with nothing
-    /// in their place).
+    /// How far the open song's original is (0..=1) while it is being fetched (the top bar and Sporen say so).
+    pub fn web_original_loading(&self) -> Option<f32> {
+        let original = self.state.project.tracks.iter().find(|t| t.is_original())?;
+        let f = self.web.as_ref()?.fetch.as_ref()?;
+        f.ids.contains(&original.id).then_some(f.fraction)
+    }
+
+    /// The browser version: the open song's original is shown but not among the loaded tracks (not asked for yet,
+    /// being fetched, or failed), whatever the fetch's state: the A/B to it is refused, its button disabled.
+    pub fn web_original_missing(&self) -> bool {
+        self.is_web()
+            && (self.state.project.tracks.iter())
+                .any(|t| t.is_original() && t.visible && !self.loaded_tracks.contains(&t.id))
+    }
+
+    /// The mix wants a variant stem of strip `t` that is not loaded (after 0.7.0 R2; [`Controller::web_wanted`]),
+    /// whatever the fetch's state, unless it failed: its button shows it is loading.
+    pub fn web_variant_loading(&self, t: &Track) -> bool {
+        let Some(w) = &self.web else { return false };
+        let wanted = self.web_wanted();
+        (Variant::ALL.into_iter())
+            .map(|v| mw_core::mixer::variant_track_id(&t.id, v))
+            .any(|id| wanted.contains(&id) && !w.failed.contains(&id))
+    }
+
+    /// Variant `v` of strip `t` is a track the open song has but was loaded without (after 0.7.0 R2).
+    pub fn web_variant_deferred(&self, t: &Track, v: Variant) -> bool {
+        (self.web.as_ref()).is_some_and(|w| w.deferred.contains(&mw_core::mixer::variant_track_id(&t.id, v)))
+    }
+
+    /// "RAM-gebruik beperken" as it applies on this device: the user's choice, else the device's default (after
+    /// 0.7.0 R2).
+    pub fn web_limit_ram(&self) -> bool {
+        let default = self.web.as_ref().is_some_and(|w| w.ram_default);
+        self.settings.ram_beperken.unwrap_or(default)
+    }
+
+    /// The A/B to the original while it is not loaded ([`Controller::web_original_missing`]): refused (the stems
+    /// would go silent with nothing in their place).
     pub(super) fn web_refuses(&self, cmd: &mw_core::command::Command) -> Option<String> {
         let ab = matches!(
             cmd,
             mw_core::command::Command::Mixer(mw_core::command::MixerCmd::ToggleOriginal)
         );
-        (ab && self.state.listen == mw_core::mixer::ListenSource::Stems
-            && self.web_original_loading().is_some())
-        .then(|| "Het origineel wordt nog geladen; even geduld.".to_owned())
+        (ab && self.state.listen == mw_core::mixer::ListenSource::Stems && self.web_original_missing())
+            .then(|| "Het origineel wordt nog geladen; even geduld.".to_owned())
     }
 
     /// After a flush: the playhead of the open song goes into `sessie.json` (0: the start), copy or not: "verder

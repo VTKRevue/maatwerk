@@ -90,12 +90,19 @@ def _reader(requests: "queue.Queue", cancel_event: threading.Event) -> None:
     requests.put(None)
 
 
+# How an allocation failure reads: Python's MemoryError aside, torch's CPU allocator raises a RuntimeError
+# "[enforce fail at alloc_cpu.cpp:…] … DefaultCPUAllocator: can't allocate memory: you tried to allocate … bytes".
+_OOM_TEXTS = ("out of memory", "not enough memory", "can't allocate memory", "cannot allocate memory",
+              "defaultcpuallocator")
+
+
 def _error_code(exc: BaseException) -> str:
     if isinstance(exc, Cancelled):
         return "cancelled"
     if isinstance(exc, BadRequest):
         return "bad_request"
-    if isinstance(exc, MemoryError) or "out of memory" in str(exc).lower() or "not enough memory" in str(exc).lower():
+    text = str(exc).lower()
+    if isinstance(exc, MemoryError) or any(t in text for t in _OOM_TEXTS):
         return "oom"
     return "internal"
 

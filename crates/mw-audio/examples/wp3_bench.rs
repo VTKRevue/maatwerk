@@ -80,6 +80,7 @@ fn mix() -> MixSpec {
             .map(|s| TrackMix {
                 id: TrackId::new(*s),
                 visible: true,
+                standby: false,
                 gain_db: Some(-3.0),
                 channel: ChannelMode::Stereo,
                 eq: Default::default(),

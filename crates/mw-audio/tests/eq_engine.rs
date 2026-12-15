@@ -805,3 +805,162 @@ mod no_alloc {
         }
     }
 }
+
+/// A strip's engine tracks as the app's mix sends them (0.7.0, `mixer::strip_mix`): `(id, gain, rendered)`, all
+/// with the strip's EQ `e`, after the tracks `others` at 0 dB without EQ.
+fn mix_members(members: &[(&str, Option<f64>, bool)], e: &Eq, others: &[&str]) -> MixSpec {
+    let mut m = mix_all(others);
+    for &(id, gain_db, visible) in members {
+        m.tracks.push(mw_audio::facade::TrackMix {
+            id: TrackId::new(id),
+            gain_db,
+            visible,
+            standby: false,
+            channel: mw_core::mixer::ChannelMode::Stereo,
+            eq: e.clone(),
+        });
+    }
+    m
+}
+
+/// Fix 0.7 F2.1: "beluister band" (B) on a strip that plays a variant ("reverb uit", or the parts) is heard: the
+/// variant is a member of the strip's chain (the band solo applies to it and does not silence it); the other
+/// strips are silenced.
+#[test]
+fn band_solo_on_a_strip_applies_to_the_variant_it_plays() {
+    let reference = reference();
+    let rate = RATE as f64;
+    let e = all_types();
+    let vocals = || EqTarget::Track(TrackId::new("vocals"));
+    // "Reverb uit": the base stem is silent and not rendered, `vocals~dry` plays the tones.
+    let tracks = || {
+        vec![
+            track("vocals", tones(&[777.0], 0.02, 1.8)),
+            track("vocals~dry", tones(&TONES, TONE_AMP, 1.8)),
+            track("drums", tones(&[333.0], 0.02, 1.8)),
+        ]
+    };
+    let mix = mix_members(
+        &[("vocals", None, false), ("vocals~dry", Some(0.0), true)],
+        &e,
+        &["drums"],
+    );
+    for (i, band) in e.bands.iter().enumerate() {
+        let out = render_mix(tracks(), mix.clone(), vec![solo(vocals(), i)]);
+        let s = band_solo_sections(band, rate);
+        let expect: Vec<f64> = TONES
+            .iter()
+            .map(|&f| 10.0 * (s.iter().map(|b: &Biquad| b.power(f, rate)).product::<f64>()).log10())
+            .collect();
+        assert_response(
+            &format!("solo of {band:?} on reverb uit"),
+            &measured(&out, &reference, &TONES),
+            &expect,
+            0.5,
+        );
+        assert!(amp_at(&out, 333.0, FROM) < 1e-6, "another strip heard");
+        assert!(amp_at(&out, 777.0, FROM) < 1e-6, "the silent base stem heard");
+    }
+    // The parts: both play, each through the band-pass (lead 1 kHz, backing 3 kHz; a 2 kHz bell's solo).
+    let bell = eq(vec![EqBand::Bell {
+        freq: 2000.0,
+        gain: 6.0,
+        q: 0.7,
+    }]);
+    let tracks = vec![
+        track("vocals", tones(&[777.0], 0.02, 1.8)),
+        track("vocals~lead", tones(&[1000.0], 0.02, 1.8)),
+        track("vocals~backing", tones(&[3000.0], 0.02, 1.8)),
+        track("drums", tones(&[333.0], 0.02, 1.8)),
+    ];
+    let mix = mix_members(
+        &[
+            ("vocals", None, false),
+            ("vocals~lead", Some(0.0), true),
+            ("vocals~backing", Some(0.0), true),
+        ],
+        &bell,
+        &["drums"],
+    );
+    let out = render_mix(tracks, mix, vec![solo(vocals(), 0)]);
+    let s = band_solo_sections(&bell.bands[0], rate);
+    for f in [1000.0, 3000.0] {
+        let want = 0.02
+            * s.iter()
+                .map(|b: &Biquad| b.power(f, rate))
+                .product::<f64>()
+                .sqrt();
+        let got = amp_at(&out, f, FROM);
+        assert!((db(got) - db(want)).abs() < 0.5, "{f} Hz: {got} vs {want}");
+    }
+    assert!(amp_at(&out, 333.0, FROM) < 1e-6 && amp_at(&out, 777.0, FROM) < 1e-6);
+}
+
+/// Fix 0.7 F2.1: the EQ panel's spectrum of a strip shows what it plays: the variant ("reverb uit") or the sum of
+/// the parts, not its silent base stem; stopped (computed from the stores) and while playing (RT's tap).
+#[test]
+fn the_spectrum_of_a_strip_reads_what_it_plays() {
+    let n = 20 * RATE as usize;
+    let mut eng = OfflineEngine::new(&cfg());
+    eng.send(C::SetTracks(vec![
+        track("vocals", sine(n, 500.0, 0.5)),
+        track("vocals~dry", sine(n, 8000.0, 0.5)),
+        track("vocals~lead", sine(n, 1000.0, 0.5)),
+        track("vocals~backing", sine(n, 3000.0, 0.5)),
+    ]));
+    let near = |i: usize, hz: f64| (spectrum_bin_freq(i) / hz).log2().abs() < 0.05;
+    let level = |f: &mw_audio::facade::SpectrumFrame, hz: f64| {
+        (0..SPECTRUM_BINS)
+            .filter(|&i| near(i, hz))
+            .map(|i| f.db[i])
+            .fold(f32::MIN, f32::max)
+    };
+    let parts = mix_members(
+        &[
+            ("vocals", None, false),
+            ("vocals~dry", None, false),
+            ("vocals~lead", Some(-12.0), true),
+            ("vocals~backing", Some(-12.0), true),
+        ],
+        &Eq::default(),
+        &[],
+    );
+    eng.send(C::SetMix(parts));
+    eng.send(C::Seek(secs(1.0)));
+    eng.send(C::SetSpectrumTap(Some(EqTarget::Track(TrackId::new("vocals")))));
+    // Stopped: both parts (pre-fader: −6 dBFS each), not the base stem.
+    let f = wait_spectrum(&mut eng, "the parts, stopped", |f| level(f, 1000.0) > -9.0);
+    assert!((level(&f, 1000.0) + 6.0).abs() < 1.5, "{}", level(&f, 1000.0));
+    assert!((level(&f, 3000.0) + 6.0).abs() < 1.5, "{}", level(&f, 3000.0));
+    assert!(level(&f, 500.0) < -60.0 && level(&f, 8000.0) < -60.0);
+    // Playing: the same from RT's tap.
+    eng.send(C::Play);
+    let f = wait_spectrum(&mut eng, "the parts, playing", |f| {
+        f.seq >= 10 && level(f, 3000.0) > -9.0 && level(f, 500.0) < -60.0
+    });
+    assert!((level(&f, 1000.0) + 6.0).abs() < 1.5, "{}", level(&f, 1000.0));
+    // "Reverb uit" without the parts: the dry stem, not the base stem rendered on standby (0.7 laptop test).
+    let mut dry = mix_members(
+        &[
+            ("vocals", None, true),
+            ("vocals~dry", Some(0.0), true),
+            ("vocals~lead", None, false),
+            ("vocals~backing", None, false),
+        ],
+        &Eq::default(),
+        &[],
+    );
+    dry.tracks[0].standby = true;
+    eng.send(C::SetMix(dry));
+    let f = wait_spectrum(&mut eng, "the dry stem, playing", |f| {
+        level(f, 8000.0) > -9.0 && level(f, 1000.0) < -60.0
+    });
+    assert!(level(&f, 500.0) < -60.0);
+    // After a seek the new epoch renders the standby base stem too: still not in the picture.
+    eng.send(C::Seek(secs(5.0)));
+    let seq = f.seq;
+    let f = wait_spectrum(&mut eng, "the dry stem after a seek", |f| {
+        f.seq >= seq + 20 && level(f, 8000.0) > -9.0
+    });
+    assert!(level(&f, 500.0) < -60.0, "{}", level(&f, 500.0));
+}

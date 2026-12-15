@@ -10,7 +10,7 @@ Meer uitleg: <a href="{% url 'privacy' %}">privacy</a>.</p>
 <dl class="facts">
   <dt>Naam</dt><dd>{{ me.full_name }}{% if me.beheerder %} <span class="chip">beheerder</span>{% endif %}</dd>
   <dt>Adres</dt><dd>{{ me.email }}</dd>
-  <dt>Binnen via</dt><dd>{{ me.get_access_via_display|default:"–" }}</dd>
+  <dt>Binnen via</dt><dd>{% if me.access_via == "shiften" %}{% if me.access_werkgroep %}werkgroep {{ me.access_werkgroep }}{% else %}een werkgroep{% endif %}{% else %}{{ me.get_access_via_display|default:"–" }}{% endif %}</dd>
   <dt>Eerste keer</dt><dd>{{ me.date_joined|date:"j F Y H:i" }}</dd>
   <dt>Laatst ingelogd</dt><dd>{{ me.last_login|date:"j F Y H:i"|default:"–" }}</dd>
 </dl>
@@ -19,7 +19,7 @@ Meer uitleg: <a href="{% url 'privacy' %}">privacy</a>.</p>
 <h2>Je eigen gegevens</h2>
 <p class="muted">Wat je in de app aanpast, bewaart Maatwerk voor jou op de server, zodat je op een ander toestel
 verder kan: je eigen kopie van elk nummer (loops, markers, notities, mixer, secties, waar je was), je EQ-presets,
-je sneltoetsen, het laatste nummer en hoeveel je oefende (voor het startscherm).
+je sneltoetsen, het laatste nummer en hoeveel je speelde (voor het startscherm).
 {% if data.count %}Samen {{ data.count }} item{{ data.count|pluralize:"s" }}, {{ data.size|filesizeformat }}.{% endif %}</p>
 {% for show in data.shows %}
 <h3>{{ show.title }}</h3>
@@ -35,9 +35,9 @@ je sneltoetsen, het laatste nummer en hoeveel je oefende (voor het startscherm).
 <p>EQ-presets: {% for p in data.presets %}{{ p.name }}{% if not forloop.last %}, {% endif %}{% empty %}geen{% endfor %}.<br>
 Eigen sneltoetsen: {% if data.keymap %}ja (gewijzigd {{ data.keymap.updated|date:"j M Y" }}){% else %}nee{% endif %}.<br>
 Laatste nummer en scherm: {% if data.sessie %}ja (gewijzigd {{ data.sessie.updated|date:"j M Y" }}){% else %}nee{% endif %}.<br>
-Hoeveel je oefende (per nummer de speeltijd, per geloopt stuk het aantal keer): {% if data.oefenen %}ja (gewijzigd {{ data.oefenen.updated|date:"j M Y" }}){% else %}nee{% endif %}.</p>
+Hoeveel je speelde (per nummer de speeltijd, per geloopt stuk het aantal keer): {% if data.oefenen %}ja (gewijzigd {{ data.oefenen.updated|date:"j M Y" }}){% else %}nee{% endif %}.</p>
 
-<h2>Je meldingen</h2>
+<h2 id="meldingen">Je meldingen</h2>
 {% if meldingen %}
 <table>
   <tr><th>Wanneer</th><th>Soort</th><th>Waarover</th><th>Status</th></tr>
@@ -65,8 +65,7 @@ Hoeveel je oefende (per nummer de speeltijd, per geloopt stuk het aantal keer): 
 <form class="card" method="post" action="{% url 'mijn_gegevens_verwijderen' %}" style="margin-top:1rem">
   {% csrf_token %}
   <p style="margin-top:0"><strong>Verwijder mijn Maatwerk-account</strong>: je account, je eigen gegevens en je
-  aanmeldingen op alle toestellen verdwijnen; je wordt uitgelogd. Dit raakt enkel Maatwerk. Je account in Shiften
-  blijft. Log je later opnieuw in (en mag je binnen), dan begint Maatwerk met een nieuw, leeg account.</p>
+  aanmeldingen op alle toestellen verdwijnen; je wordt uitgelogd. Dit raakt enkel Maatwerk. Log je later opnieuw in (en mag je binnen), dan begint Maatwerk met een nieuw, leeg account.</p>
   {% if me.beheerder %}
   <p class="muted">Je bent beheerder: vraag eerst een andere beheerder om je geen beheerder meer te maken (Beheer →
   Toegang). Zo blijft er altijd iemand die Maatwerk kan beheren.</p>

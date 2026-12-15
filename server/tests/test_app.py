@@ -127,14 +127,15 @@ def with_message(client, text):
     client.cookies["messages"] = CookieStorage(RequestFactory().get("/"))._encode([Message(40, text)])
 
 
-def test_the_login_page_is_the_logo_one_button_and_privacy(client, db, google, settings):
+def test_the_login_page_is_the_logo_and_one_button(client, db, google, settings):
     settings.DEV_LOGIN = False
     page = client.get("/login/?next=/%3Fnummer%3Drosanna%26maat%3D63").content.decode()
-    for text in ("img/maatwerk.svg", "Maatwerk", "oefenen met de nummers van de revue", "Inloggen met Google",
-                 "Met je VTK-account", "/privacy/",
+    for text in ("img/maatwerk.svg", "Maatwerk", "Inloggen met Google",
+                 "Met je VTK-account",
                  "img/revue.svg", 'name="next" value="/?nummer=rosanna&amp;maat=63"'):
         assert text in page, text
     assert page.count("<button") == 1 and "Ontwikkelaar" not in page and "refusal" not in page
+    assert "/privacy/" not in page and "Shiften" not in page and "entrance-tagline" not in page
 
 
 def test_a_refusal_shows_why_and_offers_to_try_again(client, db, google):

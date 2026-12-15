@@ -203,7 +203,8 @@ fn the_strip_level_and_mute_apply() {
     let mut quiet = spec(s.clone());
     quiet.gain_db = Some(-20.0);
     let mut muted = spec(s.clone());
-    muted.gain_db = None;
+    // The fader at its bottom: as silent as a mute (`None`; after 0.7.0 part 2, review).
+    muted.gain_db = Some(mw_core::mixer::GAIN_FLOOR_DB);
     let script = vec![
         (0.0, C::SetMix(mix_all(&["a"]))),
         (0.0, C::SetMidi(spec(s))),

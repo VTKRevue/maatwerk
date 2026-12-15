@@ -9,7 +9,7 @@
 #              next to the exe), LEESMIJ.txt, LICENSE, licenties/ (no folder inside the zip: "Alles uitpakken" makes
 #              one)
 # analysis/ = the parts of the analysis (DESIGN §6.5, §13): bin/uv (Windows bin/uv.exe, the pinned uv), workers/
-# (pyproject.toml, uv.lock, maatwerk_workers/*.py, vendor/<beat_this archive>) and SHA256SUMS. The app copies it
+# (pyproject.toml, uv.lock, maatwerk_workers/{,roformer/}*.py, vendor/<beat_this archive>) and SHA256SUMS. The app copies it
 # into its data folder (`DataDir::adopt_bundle`); the Linux install.sh does that too. Python, PyTorch, Demucs and
 # the models are downloaded only when the user confirms "Analyse installeren".
 # <v> is the workspace version (Cargo.toml). Needs in $MW_DEPS: the pinned SoundFont, Bungee sources, uv for the
@@ -70,14 +70,26 @@ Meegeleverd in de map analysis/:
 - uv (Astral), licentie MIT of Apache-2.0 naar keuze: uv-MIT.txt.
 - beat_this (Institute of Computational Perception, JKU Linz), broncode-archief in analysis/workers/vendor/,
   licentie MIT: beat_this-MIT.txt.
-- De Maatwerk-workers (analysis/workers/), GPL-2.0 of later zoals Maatwerk zelf (LICENSE).
+- De Maatwerk-workers (analysis/workers/), GPL-2.0 of later zoals Maatwerk zelf (LICENSE); daarin de
+  Roformer-modelcode uit audio-separator, lucidrains/BS-RoFormer en ZFTurbo/Music-Source-Separation-Training
+  (MIT; de licentietekst en de copyrightregels staan in workers/maatwerk_workers/roformer/__init__.py).
 
-Pas wanneer je "Analyse installeren" bevestigt, downloadt uv deze onderdelen van hun eigen servers; ze vallen
-onder hun eigen licenties en komen in de datamap van Maatwerk, niet in dit archief:
+Pas wanneer je "Analyse installeren" bevestigt, downloadt Maatwerk (met uv) deze onderdelen van hun eigen
+servers; ze vallen onder hun eigen licenties en komen in de datamap van Maatwerk, niet in dit archief:
 - Python 3.11 (python-build-standalone; PSF-licentie),
 - PyTorch en torchaudio 2.5.1, CPU-versie (BSD-3-Clause en BSD-2-Clause), Demucs 4.1.0 (MIT), NumPy, soundfile
   en hun afhankelijkheden (zie workers/uv.lock voor de volledige, vastgepinde lijst),
-- de modellen: het beat_this-checkpoint "final0" en het Demucs-model van de instelling "Sporen scheiden".
+- de modellen: het beat_this-checkpoint "final0" en de modellen van de instelling "Sporen scheiden" ("goed":
+  de Roformer-modellen FV4 (Gabox) en BS-Roformer SW, van de servers van audio-separator (GitHub) of Hugging
+  Face; "snel" en "snelst": een Demucs-model).
+
+Niet bij de installatie maar pas wanneer je ze voor het eerst gebruikt, downloadt Maatwerk nog:
+- voor "reverb uit": het dereverb-model van anvuew (Hugging Face), ±0,9 GB,
+- voor "zang splitsen in lead en backing": het karaoke-model van frazer en becruily, ±0,2 GB.
+
+De modelgewichten zitten niet in dit archief en Maatwerk verspreidt ze niet: je eigen computer downloadt ze
+rechtstreeks van de servers hierboven. Het dereverb-model (anvuew) staat er onder de licentie GPL-3.0; bij FV4,
+SW en het karaoke-model vermelden de makers geen licentie (onbekend).
 EOF
 [[ -z "$CRATES" ]] || install -m 0644 "$CRATES" "$D/licenties/rust-crates.html"
 
@@ -87,6 +99,7 @@ mkdir -p "$A/bin" "$A/workers/maatwerk_workers" "$A/workers/vendor"
 install -m 0755 "$UV" "$A/bin/"
 install -m 0644 "$ROOT/workers/pyproject.toml" "$ROOT/workers/uv.lock" "$A/workers/"
 install -m 0644 "$ROOT"/workers/maatwerk_workers/*.py "$A/workers/maatwerk_workers/"
+install -D -m 0644 -t "$A/workers/maatwerk_workers/roformer" "$ROOT"/workers/maatwerk_workers/roformer/*.py
 install -m 0644 "$BEAT_THIS" "$A/workers/vendor/"
 (cd "$A" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
 
@@ -108,10 +121,14 @@ site="${REPO:+https://github.com/$REPO}"
     echo "analyse en de MIDI-klanken."
   fi
   echo
-  echo "Analyse (sporen scheiden, maten tellen): open een nummer en kies \"Analyse installeren…\". Pas na je"
-  echo "bevestiging downloadt Maatwerk eenmalig ±0,7 GB (Python, PyTorch, Demucs, beat_this en de modellen);"
-  echo "dat neemt ±1,5 GB schijfruimte in, plus ±150 MB per geanalyseerd nummer, en duurt enkele minuten."
-  echo "Sporen scheiden duurt daarna ±15 minuten per nummer (afhankelijk van de computer)."
+  echo "Analyse (sporen scheiden, maten tellen): open een nummer en kies \"Analyse installeren…\". Je kiest eerst"
+  echo "hoe de sporen gescheiden worden; pas na je bevestiging downloadt Maatwerk eenmalig Python, PyTorch,"
+  echo "beat_this en de modellen:"
+  echo "- \"goed\" (6 sporen, ook gitaar en piano): ±2,0 GB downloaden, ±2,8 GB schijfruimte; sporen scheiden"
+  echo "  duurt ±1 uur per nummer op een laptop."
+  echo "- \"snel\" (Demucs, 4 sporen): ±0,7 GB downloaden, ±1,5 GB schijfruimte; ±15 minuten per nummer."
+  echo "Elk geanalyseerd nummer neemt daarna nog ±150 MB in. De extra's \"reverb uit\" (±0,9 GB) en"
+  echo "\"lead en backing\" (±0,2 GB) downloaden hun model pas wanneer je ze voor het eerst gebruikt."
   [[ "$KIND" == linux ]] || echo "Op Windows is de analyse nog experimenteel (nog niet getest)."
   echo
   [[ -z "$site" ]] || echo "Handleiding: $site/blob/main/docs/handleiding.md"

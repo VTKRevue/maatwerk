@@ -161,6 +161,31 @@ fn the_make_dialog_ticks_songs_and_writes_the_package() {
     assert_eq!(info.manifest.show.songs.len(), 1, "only the ticked song");
 }
 
+/// Review of 0.7 (F1 item 5): each song's row names the vocal extras it offers (they go along), so the maker sees
+/// them for every song at a glance.
+#[test]
+fn the_make_dialog_names_the_extras_each_song_offers() {
+    let f = fixture();
+    crate::package::tests::add_vocal_extras(&f);
+    let mut pa = crate::project_io::load(&f.a).unwrap();
+    let vi = pa.tracks.iter().position(|t| t.id.as_str() == "vocals").unwrap();
+    pa.tracks[vi].dry_offered = true;
+    crate::project_io::save_atomic(&f.a, &pa, false).unwrap();
+    let mut c = ctrl(&f.dir.join("maker-ui"));
+    c.cache_root = Some(f.root.clone());
+    c.open_path(f.show_file.clone());
+    wait(&mut c);
+    let mut t = setup_with(1600.0, 1000.0, move |app| app.ctrl = c);
+    t.menu(super::menu::SHOW_WINDOW);
+    t.press(MAKE);
+    assert_eq!(t.h.query_all_by_label_contains("+ reverb uit").count(), 1);
+    assert!(t.h.query_by_label_contains("lead/backing").is_none());
+    assert!(
+        t.h.query_by_label_contains("Te groot voor de Maatwerk-server")
+            .is_none()
+    );
+}
+
 #[test]
 fn the_update_dialog_names_the_changes_and_the_grid() {
     let f = fixture();

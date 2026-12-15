@@ -18,15 +18,16 @@ use crate::anchors::{
     resnap_loop, section_base, section_index_at,
 };
 use crate::command::{
-    Command, EqCmd, GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, ScoreMapCmd, SectionCmd, TransportCmd,
-    ViewCmd,
+    Command, EqCmd, GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, ScoreMapCmd, SectionCmd, StemMoveCmd,
+    TransportCmd, ViewCmd,
 };
 use crate::grid::{
     BarLabel, Grid, GridDerive, GridError, LabeledAnchor, ManualGridParams, build_manual_grid,
 };
-use crate::mixer::{self, Eq, EqTarget, ListenSource, MAX_EQ_BANDS, Track, TrackId};
+use crate::mixer::{self, Eq, EqTarget, ListenSource, MAX_EQ_BANDS, Parts, Track, TrackId};
 use crate::project::{Pitch, Project, SPEED_RANGE, ScoreLink};
 use crate::score_map::{AfterGridChange, ScoreMap, ScoreMapError};
+use crate::stem_move::StemMove;
 use crate::time::{GridPos, RecBar, Snap, SourceTime};
 
 /// Fader range (dB).
@@ -77,6 +78,8 @@ pub enum CommandError {
     SectionExists,
     #[error("Ongeldige waarde: {0}.")]
     InvalidValue(&'static str),
+    #[error("{0} is niet gesplitst in lead en backing.")]
+    NoParts(String),
 }
 
 /// Snapshot used by grid commands: everything a re-snap cascade can touch.
@@ -111,6 +114,8 @@ pub enum Inverse {
     ScoreMap(ScoreMap),
     /// The linked score and its map (`ScoreMapCmd::Link`).
     ScoreLink(Box<(Option<ScoreLink>, ScoreMap)>),
+    /// The "Stuk verplaatsen" list.
+    StemMoves(Vec<StemMove>),
     /// One EQ chain (a track's or the master's).
     Eq {
         /// Chain.
@@ -524,6 +529,13 @@ impl ProjectState {
             .ok_or_else(|| CommandError::UnknownTrack(id.0.clone()))
     }
 
+    /// The lead/backing split of track `id` (0.7.0).
+    fn parts_mut(&mut self, id: &TrackId) -> Result<&mut Parts, CommandError> {
+        let t = self.track_mut(id)?;
+        let name = t.display_name().to_owned();
+        t.parts.as_mut().ok_or(CommandError::NoParts(name))
+    }
+
     /// Current full structural snapshot.
     pub fn structural_snapshot(&self) -> StructuralSnapshot {
         StructuralSnapshot {
@@ -550,6 +562,7 @@ impl ProjectState {
             Command::Section(c) => self.apply_section(c).map(Some),
             Command::Marker(c) => self.apply_marker(c).map(Some),
             Command::ScoreMap(c) => self.apply_score_map(c).map(Some),
+            Command::StemMove(c) => self.apply_stem_move(c).map(Some),
             Command::View(c) => self.apply_view(c).map(|_| None),
         };
         let anchors = matches!(
@@ -664,6 +677,7 @@ impl ProjectState {
             }
             Inverse::Sections(v) => Inverse::Sections(std::mem::replace(&mut self.project.sections, v)),
             Inverse::Markers(v) => Inverse::Markers(std::mem::replace(&mut self.project.markers, v)),
+            Inverse::StemMoves(v) => Inverse::StemMoves(std::mem::replace(&mut self.project.stem_moves, v)),
             Inverse::SavedLoops(v) => Inverse::SavedLoops(std::mem::replace(&mut self.project.loops, v)),
             Inverse::ScoreMap(m) => Inverse::ScoreMap(std::mem::replace(&mut self.project.score_map, m)),
             Inverse::ScoreLink(b) => {
@@ -936,8 +950,40 @@ impl ProjectState {
                 for t in &mut self.project.tracks {
                     t.mute = false;
                     t.solo = false;
+                    // A fader at its bottom is a mute too (after 0.7.0 part 2, review): back to 0 dB.
+                    if mixer::gain_or_silent(t.gain_db).is_none() {
+                        t.gain_db = 0.0;
+                    }
+                    for p in t.parts.iter_mut().flat_map(|p| [&mut p.lead, &mut p.backing]) {
+                        p.mute = false;
+                        p.solo = false;
+                    }
                 }
             }
+            MixerCmd::SetDry { track, on } => {
+                let t = self.track_mut(track)?;
+                t.dry = *on && t.dry_offered;
+            }
+            MixerCmd::SetDryOffered { track, on } => {
+                let t = self.track_mut(track)?;
+                t.dry_offered = *on;
+                t.dry &= *on;
+            }
+            MixerCmd::SetPartsShown { track, on } => {
+                let t = self.track_mut(track)?;
+                if *on || t.parts.is_some() {
+                    t.parts.get_or_insert_with(Parts::default).shown = *on;
+                }
+            }
+            MixerCmd::SetPartsOpen { track, open } => self.parts_mut(track)?.open = *open,
+            MixerCmd::SetPartGain { track, part, db } => {
+                if !db.is_finite() {
+                    return Err(CommandError::InvalidValue("volume"));
+                }
+                self.parts_mut(track)?.get_mut(*part).gain_db = db.clamp(GAIN_RANGE_DB.0, GAIN_RANGE_DB.1);
+            }
+            MixerCmd::SetPartMute { track, part, on } => self.parts_mut(track)?.get_mut(*part).mute = *on,
+            MixerCmd::SetPartSolo { track, part, on } => self.parts_mut(track)?.get_mut(*part).solo = *on,
             MixerCmd::SetChannelMode { track, mode } => self.track_mut(track)?.channel = *mode,
             MixerCmd::SetVisible { track, on } => {
                 let t = self.track_mut(track)?;
@@ -1356,6 +1402,36 @@ impl ProjectState {
         }
         v.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
         Ok(Inverse::Markers(std::mem::replace(&mut self.project.markers, v)))
+    }
+
+    // ------------------------------------------------------------------ stem moves
+
+    fn apply_stem_move(&mut self, c: &StemMoveCmd) -> Result<Inverse, CommandError> {
+        let mut v = self.project.stem_moves.clone();
+        match c {
+            StemMoveCmd::Add(m) => {
+                let known = |id: &TrackId| {
+                    self.project
+                        .tracks
+                        .iter()
+                        .any(|t| &t.id == id && !t.is_original())
+                };
+                if !m.is_valid() || !known(&m.from) || !known(&m.to) {
+                    return Err(CommandError::InvalidValue("stuk verplaatsen"));
+                }
+                v.push(m.clone());
+            }
+            StemMoveCmd::Remove { index } => {
+                if *index >= v.len() {
+                    return Err(idx_err("Verplaatsing", *index));
+                }
+                v.remove(*index);
+            }
+        }
+        Ok(Inverse::StemMoves(std::mem::replace(
+            &mut self.project.stem_moves,
+            v,
+        )))
     }
 
     // ------------------------------------------------------------------ score map

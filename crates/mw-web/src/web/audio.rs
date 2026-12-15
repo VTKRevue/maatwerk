@@ -18,6 +18,7 @@ use mw_core::action::{KeyChord, Keymap};
 
 use super::{Runtime, api, engine, js_err, loader, log, rt};
 use crate::keys::{self, Mods};
+use crate::resume::{Ask, Resume, Step};
 
 /// The engine worker (agent B).
 const WORKER_URL: &str = "engine-worker.js";
@@ -68,9 +69,10 @@ pub(crate) struct Audio {
 impl Audio {
     pub(crate) async fn new(target: u32) -> Result<Audio, JsValue> {
         // Created before any gesture: it starts suspended (autoplay policy) but already decodes, and its rate
-        // is known. `start` resumes it on the first click or key. The device's rate, unless that is above
+        // is known. `start` resumes it on the first click, tap or key. The device's rate, unless that is above
         // 48 kHz: then a context at 48 kHz (the browser resamples to the device), once the first one is closed
         // (two audio backend operations at once are what hung Firefox in the laptop test).
+        playback_session();
         let mut ctx = AudioContext::new()?;
         let device = ctx.sample_rate();
         if device > MAX_RATE {
@@ -139,8 +141,8 @@ impl Audio {
         resume();
         if !self.silent.replace(true) {
             super::emit(super::api::WebEvent::Notice(
-                "Er komt geen geluid uit de browser. Klik ergens in Maatwerk om het geluid weer te starten; \
-                 helpt dat niet, herlaad dan de pagina."
+                "Er komt geen geluid uit de browser. Tik of klik ergens in Maatwerk om het geluid weer te \
+                 starten; helpt dat niet, herlaad dan de pagina."
                     .to_owned(),
             ));
         }
@@ -226,7 +228,7 @@ impl Audio {
     /// ([`crate::ring`]).
     pub(crate) fn on_stats(&self, min_fill_ms: Option<f64>, underruns: Option<f64>) {
         if self.ctx.state() == AudioContextState::Running
-            && !RESUMING.get()
+            && !RESUME.with_borrow(Resume::pending)
             && (self.latency() - self.latency_sent.get()).abs() >= LATENCY_STEP_S
         {
             log(&format!(
@@ -295,6 +297,18 @@ impl Audio {
     }
 }
 
+/// `navigator.audioSession.type = "playback"` where the browser has it (Safari 16.4+), before the AudioContext
+/// exists: Web Audio then plays with an iPhone's ring/silent switch on. Elsewhere nothing; it never throws.
+fn playback_session() {
+    let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
+        return;
+    };
+    let session = Reflect::get(&nav, &"audioSession".into()).unwrap_or(JsValue::UNDEFINED);
+    if session.is_object() && Reflect::set(&session, &"type".into(), &"playback".into()).unwrap_or(false) {
+        log("mw-web: audioSession.type = playback");
+    }
+}
+
 /// A plain object from key–value pairs.
 pub(crate) fn obj(pairs: &[(&str, JsValue)]) -> Object {
     let o = Object::new();
@@ -333,9 +347,26 @@ pub(crate) fn start(rt: &Rc<Runtime>, document: &web_sys::Document) -> Result<()
         }
     });
 
-    // The first click, touch or key starts the audio (the AudioContext may only start after a user gesture);
-    // the keys the browser would take for itself stay with Maatwerk.
-    let on_gesture = Closure::<dyn FnMut(web_sys::Event)>::new(|_: web_sys::Event| resume());
+    // The first click, tap or key starts the audio (the AudioContext may only start in a user activation); the
+    // keys the browser would take for itself stay with Maatwerk. Activations (HTML): `keydown`, `mousedown`, a
+    // mouse's `pointerdown`, a touch's or pen's `pointerup`, `touchend`. A touch's `pointerdown` and `touchstart`
+    // are none (after 0.7.0: Play did nothing on a phone). A mouse: its `pointerdown` only, as before (the
+    // desktop starts at the press). A touch or pen: `pointerup` and `touchend` (Safari activates a touch at
+    // `touchend`), each asking again while a resume is pending ([`Ask::Touch`]).
+    let mut mouse = false;
+    let on_gesture = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        if ev.type_() == "pointerdown" {
+            let pointer = Reflect::get(&ev, &"pointerType".into())
+                .ok()
+                .and_then(|t| t.as_string());
+            mouse = pointer.as_deref() == Some("mouse");
+            if mouse {
+                resume();
+            }
+        } else if !mouse {
+            ask(Ask::Touch);
+        }
+    });
     let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|ev: web_sys::KeyboardEvent| {
         resume();
         let m = Mods {
@@ -350,7 +381,7 @@ pub(crate) fn start(rt: &Rc<Runtime>, document: &web_sys::Document) -> Result<()
     });
     let capture = web_sys::AddEventListenerOptions::new();
     capture.set_capture(true);
-    for name in ["pointerdown", "touchstart"] {
+    for name in ["pointerdown", "pointerup", "touchend"] {
         document.add_event_listener_with_callback_and_add_event_listener_options(
             name,
             on_gesture.as_ref().unchecked_ref(),
@@ -400,47 +431,63 @@ async fn start_worklet() -> Result<(), JsValue> {
 }
 
 thread_local! {
-    /// A resume is under way (every gesture calls [`resume`]; the first one starts it, the rest wait for it).
-    static RESUMING: Cell<bool> = const { Cell::new(false) };
-    /// Resumes started so far (the timeout ends only its own).
-    static RESUMES: Cell<u32> = const { Cell::new(0) };
+    /// The audio start's attempt in progress ([`Resume`]: pending from its `resume()` until its follow-up is done).
+    static RESUME: RefCell<Resume> = RefCell::new(Resume::default());
 }
 
 /// Starts (resumes) the AudioContext if it is not running, then reads the real output latency for the worker,
 /// then starts the silent media element (media keys): one after the other, never at the same moment. Laptop
 /// test (Firefox 159, PulseAudio): with the three at once, the page once hung for good right after the context
 /// had started, and the next tab's AudioContext took 30 s to create; `outputLatency` is a synchronous call into
-/// the audio backend while the second (media element) stream was opening.
+/// the audio backend while the second (media element) stream was opening. A mouse press, a key, the output check:
+/// one attempt at a time ([`Ask::Once`]).
 pub(crate) fn resume() {
+    ask(Ask::Once);
+}
+
+/// [`resume`], asked by `from`. While an attempt is pending a touch's release asks the context again: the gesture
+/// that started it may not have been a user activation (a touch's press), and then its resume waits; `resume()` is
+/// idempotent and the waiting promise settles with it, so the follow-up still runs once. WebKit may reject the
+/// waiting one instead: that attempt ends without its follow-up, the re-ask still starts the context, `on_stats`
+/// posts the latency once it runs and the next gesture starts the media element.
+fn ask(from: Ask) {
     let rt = rt();
-    if rt.audio.ctx.state() == AudioContextState::Running {
-        if !RESUMING.get() {
+    let running = rt.audio.ctx.state() == AudioContextState::Running;
+    let attempt = match RESUME.with_borrow_mut(|r| r.ask(running, from)) {
+        Step::Nothing => return,
+        Step::Silence => {
             super::media::start_silence();
+            return;
         }
-        return;
-    }
-    if RESUMING.replace(true) {
-        return;
-    }
-    let attempt = RESUMES.get() + 1;
-    RESUMES.set(attempt);
+        Step::Again => {
+            log("mw-web: AudioContext starten: opnieuw gevraagd");
+            if let Ok(p) = rt.audio.ctx.resume() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = JsFuture::from(p).await;
+                });
+            }
+            return;
+        }
+        Step::Start(n) => n,
+    };
     // A `resume()` that never settles (seen with a device that went away) would block every later one.
     wasm_bindgen_futures::spawn_local(async move {
         super::selftest::sleep(RESUME_TIMEOUT_MS).await;
-        if RESUMES.get() == attempt && RESUMING.get() {
+        if RESUME.with_borrow_mut(|r| r.timed_out(attempt)) {
             super::step("AudioContext starten hangt", "opgegeven");
-            RESUMING.set(false);
         }
     });
     super::step("AudioContext starten", "");
     let Ok(p) = rt.audio.ctx.resume() else {
-        RESUMING.set(false);
+        RESUME.with_borrow_mut(|r| r.done(attempt));
         return;
     };
     wasm_bindgen_futures::spawn_local(async move {
         let r = JsFuture::from(p).await;
         super::step("AudioContext gestart", if r.is_ok() { "ok" } else { "mislukt" });
-        if r.is_ok() {
+        // Only the newest attempt's follow-up runs (one given up that settles after a newer one began leaves it to
+        // that one: never two at once); it holds the attempt while it runs, also after a timeout.
+        if RESUME.with_borrow_mut(|s| s.settled(attempt, r.is_ok())) {
             super::selftest::sleep(300).await;
             super::step("uitvoervertraging lezen", "");
             rt.audio.post_latency();
@@ -451,9 +498,7 @@ pub(crate) fn resume() {
             super::selftest::sleep(500).await;
             super::media::start_silence();
         }
-        if RESUMES.get() == attempt {
-            RESUMING.set(false);
-        }
+        RESUME.with_borrow_mut(|s| s.done(attempt));
     });
 }
 

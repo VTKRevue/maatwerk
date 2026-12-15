@@ -38,16 +38,15 @@ pub fn loop_fill() -> Color32 {
 }
 
 /// Colour of track `t` of `tracks` (its loudness lane in the overview, N4, and its name in the console) by
-/// role; extra stems take the colours of a small palette in project order.
+/// role; extra stems take the colours of a small palette in project order (none of a role's own: 0.7.0 gave guitar
+/// and piano the first two).
 pub fn track_color(tracks: &[mw_core::Track], t: &mw_core::Track) -> Color32 {
     use mw_core::TrackRole as R;
     let extra = (tracks.iter())
         .filter(|x| matches!(x.role, R::Extra(_)))
         .position(|x| x.id == t.id)
         .unwrap_or(0);
-    const EXTRA: [Color32; 4] = [
-        Color32::from_rgb(0xf2, 0xd1, 0x7c),
-        Color32::from_rgb(0x7c, 0xe0, 0xd0),
+    const EXTRA: [Color32; 2] = [
         Color32::from_rgb(0xf2, 0xa0, 0x7c),
         Color32::from_rgb(0xa6, 0xb8, 0xf0),
     ];
@@ -55,6 +54,8 @@ pub fn track_color(tracks: &[mw_core::Track], t: &mw_core::Track) -> Color32 {
         R::Vocals => Color32::from_rgb(0xf2, 0x8f, 0xad),
         R::Drums => DRUMS,
         R::Bass => Color32::from_rgb(0x9a, 0xd9, 0x7a),
+        R::Guitar => Color32::from_rgb(0xf2, 0xd1, 0x7c),
+        R::Piano => Color32::from_rgb(0x7c, 0xe0, 0xd0),
         R::Other => Color32::from_rgb(0xc3, 0xa6, 0xf0),
         R::Original => TEXT2,
         R::Extra(_) => EXTRA[extra % EXTRA.len()],
@@ -214,6 +215,13 @@ pub fn window_frame() -> egui::Frame {
             top: (TITLE_H as i8).saturating_add(WINDOW_PAD),
             bottom: WINDOW_PAD,
         })
+}
+
+/// A window's contents width: `want`, but narrower on a narrow screen (a phone), so the whole window and its ×
+/// stay on it (as Instellingen, review fix B5).
+pub fn fit_w(ctx: &egui::Context, want: f32) -> f32 {
+    want.min(ctx.content_rect().width() - 16.0 - 2.0 * f32::from(WINDOW_PAD))
+        .max(160.0)
 }
 
 /// The frame of every docked panel (piano, grid edit bar, EQ).
@@ -388,5 +396,26 @@ pub fn fmt_db(db: f64) -> String {
         "−∞ dB".to_owned()
     } else {
         fmt_gain(db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mw_core::{Track, TrackRole};
+
+    /// Fix 0.7 F2.5: an extra stem (S3) never takes the colour of guitar or piano.
+    #[test]
+    fn extra_stems_have_colours_of_their_own() {
+        let mut tracks: Vec<Track> = ["guitar", "piano"]
+            .map(|r| Track::new(r, TrackRole::from(r.to_owned())))
+            .into();
+        for i in 0..4 {
+            tracks.push(Track::new(format!("x{i}"), TrackRole::Extra(format!("x{i}"))));
+        }
+        let colour = |t: &Track| super::track_color(&tracks, t);
+        let own = [colour(&tracks[0]), colour(&tracks[1])];
+        for t in &tracks[2..] {
+            assert!(!own.contains(&colour(t)), "{}", t.id);
+        }
     }
 }

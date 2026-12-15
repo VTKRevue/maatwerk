@@ -119,12 +119,16 @@ fn latency_now(app: &MaatwerkApp) -> String {
 }
 
 /// What the extra latency does (2A.2: the user changed it while playing and heard nothing change, as intended).
-fn latency_text(marker: &str) -> String {
+/// `marker`: the section key's " met M", `None` on a phone (no keys there: no word about M and T).
+fn latency_text(marker: Option<&str>) -> String {
+    let keys = marker
+        .map(|m| format!(" (en waar je{m} een sectie zet of met T tikt)"))
+        .unwrap_or_default();
     format!(
-        "Dit verschuift enkel de afspeellijn op het scherm (en waar je{marker} een sectie zet of met T tikt). Het \
-         geluid en de klik veranderen nooit: je hoort dus niets anders als je dit aanpast. De vertraging van de \
-         geluidskaart en van Bluetooth wordt al automatisch meegerekend. Enkel nodig als de afspeellijn zichtbaar \
-         voor of achter loopt op de muziek; laat het anders op 0."
+        "Dit verschuift enkel de afspeellijn op het scherm{keys}. Het geluid en de klik veranderen nooit: je hoort \
+         dus niets anders als je dit aanpast. De vertraging van de geluidskaart en van Bluetooth wordt al \
+         automatisch meegerekend. Enkel nodig als de afspeellijn zichtbaar voor of achter loopt op de muziek; laat \
+         het anders op 0."
     )
 }
 
@@ -186,14 +190,24 @@ fn analysis_settings(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
             app.settings_dirty = true;
         }
     });
-    ui.label(
-        RichText::new(
-            "Goed: de beste sporen, maar ±4× trager dan snel. Geldt voor de volgende analyse; \
-             een model dat nog niet gebruikt werd, downloadt die dan eerst (snel ±85 MB, goed ±340 MB).",
-        )
-        .size(12.0)
-        .color(theme::TEXT3),
-    );
+    ui.label(RichText::new(model_note()).size(12.0).color(theme::TEXT3));
+}
+
+/// The note under the separation model: what each gives, how long it takes, what a model not used before downloads.
+fn model_note() -> String {
+    let [best, good, fast] = SeparationModel::ALL;
+    let redo = super::controller::REDO_STEMS;
+    format!(
+        "Goed: 6 sporen (ook gitaar en piano), maar traag ({} per nummer). Snel: 4 sporen ({}); snelst {}. Geldt \
+         voor de volgende analyse (bestaande nummers houden hun sporen tot \"{redo}\"); een model dat nog niet \
+         gebruikt werd, wordt dan eerst gedownload (goed {}, snel {}, snelst {}).",
+        best.duration(),
+        good.duration(),
+        fast.duration(),
+        best.model_download(),
+        good.model_download(),
+        fast.model_download()
+    )
 }
 
 /// Width of the contents.
@@ -204,6 +218,11 @@ const CLOSE_ROW_H: f32 = 44.0;
 const MAX_CONTENT_H: f32 = 760.0;
 /// Accessible label of the settings window's close button.
 pub const CLOSE: &str = "Sluiten";
+/// The browser version's memory setting (after 0.7.0 R2) and what it does.
+pub const RAM_LIMIT: &str = "RAM-gebruik beperken";
+const RAM_LIMIT_NOTE: &str = "Reverb uit en andere extra sporen laden pas als je ze aanzet, en een nummer laadt \
+                              wat trager. Geldt vanaf het volgende nummer dat je opent. Staat standaard aan op een \
+                              gsm of een toestel met weinig geheugen.";
 
 /// The settings window: its contents scroll where the screen is too low (1280×720), Esc or "Sluiten" closes it.
 pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
@@ -216,10 +235,11 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     // from frame to frame.
     let inner_h = (screen.height() - 120.0 - theme::WINDOW_CHROME_H).min(MAX_CONTENT_H);
     let top = (screen.height() - inner_h - theme::WINDOW_CHROME_H) / 2.0;
+    let inner_w = theme::fit_w(ctx, CONTENT_W);
     let mut close = false;
     theme::window("Instellingen")
         .id(Id::unique("instellingen"))
-        .fixed_size([CONTENT_W, inner_h])
+        .fixed_size([inner_w, inner_h])
         .anchor(Align2::CENTER_TOP, [0.0, top])
         .show(ctx, |ui| {
             theme::window_body(ui, "Instellingen", Some(&mut open), |ui| {
@@ -227,7 +247,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     .id_salt("instellingen-inhoud")
                     .auto_shrink([false, false])
                     .max_height(inner_h - CLOSE_ROW_H)
-                    .show(ui, |ui| contents(app, ui));
+                    .show(ui, |ui| contents(app, ui, inner_w));
                 ui.separator();
                 ui.horizontal(|ui| {
                     close = ui.button(CLOSE).on_hover_text("Esc sluit ook").clicked();
@@ -255,7 +275,7 @@ pub const CALIBRATE_APPLY: &str = "Toepassen";
 fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     use super::calibrate::TAPS;
     let Some(c) = app.ctrl.calibration.clone() else {
-        ui.horizontal(|ui| {
+        let row = |ui: &mut egui::Ui| {
             if ui
                 .button(CALIBRATE)
                 .on_hover_text("Het nummer speelt met de klik; jij tikt mee met T. Maatwerk meet zo zelf de juiste vertraging.")
@@ -268,7 +288,13 @@ fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
                     .size(12.0)
                     .color(theme::TEXT3),
             );
-        });
+        };
+        // Narrower than usual (a phone held upright): the text wraps under the button.
+        if ui.available_width() < CONTENT_W - 1.0 {
+            ui.horizontal_wrapped(row);
+        } else {
+            ui.horizontal(row);
+        }
         return;
     };
     theme::panel_frame().show(ui, |ui| {
@@ -316,9 +342,32 @@ fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     });
 }
 
-/// What the settings window holds.
-fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
-    ui.set_width(CONTENT_W);
+/// The piano's settings: its volume and whether it follows the pitch.
+fn piano_settings(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
+    let explain = |ui: &mut egui::Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.0).color(theme::TEXT3));
+    };
+    ui.horizontal(|ui| {
+        let l = ui.label(RichText::new("Volume van het klavier").strong());
+        piano_volume(app, ui).labelled_by(l.id);
+    });
+    explain(ui, "De referentietonen van het klavier.");
+    let mut follow = app.ctrl.settings.piano_follows_pitch;
+    if ui.checkbox(&mut follow, "Klavier volgt de toonhoogte").changed() {
+        app.ctrl.set_piano_follows_pitch(follow);
+        app.settings_dirty = true;
+    }
+    explain(
+        ui,
+        "Met de toonhoogte verschoven (bv. +2) klinkt een toets ook +2: hij past bij de noot zoals hij in \
+         het origineel stond.",
+    );
+    ui.add_space(10.0);
+}
+
+/// What the settings window holds, `width` wide.
+fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui, width: f32) {
+    ui.set_width(width);
     let explain = |ui: &mut egui::Ui, text: &str| {
         ui.label(RichText::new(text).size(12.0).color(theme::TEXT3));
     };
@@ -339,31 +388,26 @@ fn contents(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
             app.set_output_latency_ms(ms);
         }
     });
+    // A phone (review, touch #9): no keys (no word about M and T) and no piano (its settings go).
     let marker = super::keys::key_hint(&app.keymap, mw_core::Action::SectionMarkHere)
         .map(|k| format!(" met {k}"))
         .unwrap_or_default();
-    explain(ui, &latency_text(&marker));
+    explain(ui, &latency_text(Some(marker.as_str()).filter(|_| !app.phone)));
     explain(ui, &latency_now(app));
     calibration(app, ui);
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        let l = ui.label(RichText::new("Volume van het klavier").strong());
-        piano_volume(app, ui).labelled_by(l.id);
-    });
-    explain(ui, "De referentietonen van het klavier.");
-    let mut follow = app.ctrl.settings.piano_follows_pitch;
-    if ui.checkbox(&mut follow, "Klavier volgt de toonhoogte").changed() {
-        app.ctrl.set_piano_follows_pitch(follow);
-        app.settings_dirty = true;
+    if !app.phone {
+        piano_settings(app, ui);
     }
-    explain(
-        ui,
-        "Met de toonhoogte verschoven (bv. +2) klinkt een toets ook +2: hij past bij de noot zoals hij in \
-         het origineel stond.",
-    );
-    ui.add_space(10.0);
-    // The browser version: no MuseScore, analysis, global shortcuts or update check (WEB-CONCEPT §3).
+    // The browser version: no MuseScore, analysis, global shortcuts or update check (WEB-CONCEPT §3); instead its
+    // memory setting (after 0.7.0 R2), per browser.
     if app.ctrl.is_web() {
+        let mut on = app.ctrl.web_limit_ram();
+        if ui.checkbox(&mut on, RAM_LIMIT).changed() {
+            app.ctrl.settings.ram_beperken = Some(on);
+            app.settings_dirty = true;
+        }
+        explain(ui, RAM_LIMIT_NOTE);
         return;
     }
     super::midi::musescore_setting(app, ui);
@@ -401,12 +445,15 @@ mod tests {
 
     #[test]
     fn the_latency_text_says_it_never_moves_the_sound() {
-        let t = latency_text(" met M");
+        let t = latency_text(Some(" met M"));
         assert!(t.starts_with(
             "Dit verschuift enkel de afspeellijn op het scherm (en waar je met M een sectie zet"
         ));
         assert!(t.contains("geluid en de klik veranderen nooit"));
         assert!(t.contains("Enkel nodig als de afspeellijn zichtbaar voor of achter loopt"));
+        // A phone: no keys.
+        let t = latency_text(None);
+        assert!(t.starts_with("Dit verschuift enkel de afspeellijn op het scherm. Het geluid"));
     }
 
     #[test]

@@ -491,7 +491,11 @@ fn header_row(app: &mut MaatwerkApp, ui: &mut Ui, r: Rect) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
-    ui.label(egui::RichText::new("Snap").size(12.0).color(theme::TEXT3));
+    // A phone (after 0.7.0, part 2): the row without its words, so the buttons fit.
+    let phone = app.phone;
+    if !phone {
+        ui.label(egui::RichText::new("Snap").size(12.0).color(theme::TEXT3));
+    }
     let cur = app.ctrl.state.project.playback.snap;
     ui.add_enabled_ui(gridded, |ui| {
         for s in Snap::ALL {
@@ -515,7 +519,7 @@ fn header_row(app: &mut MaatwerkApp, ui: &mut Ui, r: Rect) {
         app.view.last_user_scroll = app.ctrl.now();
     }
     let following = app.ctrl.playing() && app.ctrl.now() - app.view.last_user_scroll > FOLLOW_PAUSE_S;
-    if app.ctrl.playing() {
+    if app.ctrl.playing() && !phone {
         let (t, c) = if following {
             ("volgt de afspeelpositie", theme::TEXT3)
         } else {
@@ -1085,6 +1089,8 @@ fn start_drag(app: &MaatwerkApp, g: &Geom, origin: Pos2) -> Option<DragOp> {
     match lane {
         Lane::Ruler | Lane::Loops => Some(DragOp::Create { anchor: t }),
         Lane::Markers | Lane::Drag => Some(pan_from(app, origin)),
+        // A phone edits no sections (review, touch #1): the lane pans.
+        Lane::Sections if app.phone => Some(pan_from(app, origin)),
         Lane::Sections | Lane::None => None,
     }
 }
@@ -1118,7 +1124,8 @@ fn section_widgets(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
         } else if resp.clicked() {
             app.ctrl.seek(at);
         }
-        if resp.drag_started_by(egui::PointerButton::Middle)
+        // On a phone no section edits (review, touch #1): a drag pans, as on the lower zone.
+        if (resp.drag_started_by(egui::PointerButton::Middle) || resp.drag_started() && app.phone)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             app.drag = Some(pan_from(app, origin));
@@ -1141,6 +1148,10 @@ fn section_widgets(app: &mut MaatwerkApp, ui: &mut Ui, g: &Geom) {
             if (to - at).abs() > 1e-6 {
                 app.ctrl.execute_or_toast(SectionCmd::Move { index, at: to });
             }
+        }
+        // The menu edits the section (a long press opens it on a touch screen): not on a phone.
+        if app.phone {
+            continue;
         }
         resp.context_menu(|ui| {
             if ui.button("Hernoemen…").clicked() {
@@ -1468,7 +1479,9 @@ fn paint(app: &MaatwerkApp, ui: &Ui, g: &Geom) {
             .to_owned()
     };
     let galley = p.layout_no_wrap(hint, theme::prop(11.0), theme::TEXT_DIM);
+    // Mouse and keys: not on a phone (after 0.7.0, part 2).
     if g.drag.height() >= DRAG_TEXT_MIN_H
+        && !app.phone
         && let Some(at) = hint_rect(galley.size(), g.rect, tag_rect)
     {
         p.galley(at.min, galley, theme::TEXT_DIM);

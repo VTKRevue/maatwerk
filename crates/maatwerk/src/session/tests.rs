@@ -647,6 +647,94 @@ fn invalid_recorded_alignment_is_ignored_and_measured_again() {
     );
 }
 
+/// Adds a stem file (`pcm` written as 16-bit FLAC at `stems/<role>.flac`) to the entry's manifest.
+fn add_stem(entry: &mut CacheEntry, role: &str, pcm: &[f32]) {
+    let rel = format!("stems/{role}.flac");
+    let ints: Vec<i32> = pcm
+        .iter()
+        .map(|&s| i32::from(analysis::cache::f32_to_i16(s)))
+        .collect();
+    analysis::flac::write(&entry.dir.join(&rel), &ints, 2, 16, SR).unwrap();
+    entry.manifest.stems.push(analysis::cache::StemEntry {
+        role: role.into(),
+        sha256: analysis::cache::sha256_file(&entry.dir.join(&rel)).unwrap(),
+        path: rel,
+        extra: serde_json::Map::new(),
+    });
+}
+
+/// 0.7.0: the variant stems load as engine tracks `<strip>~<suffix>` (shifted like the others, no lane, no
+/// track); the stem gain reaches the project; the alignment measured again sums the base stems only.
+#[test]
+fn variants_load_as_engine_tracks_of_their_strip() {
+    let s = song();
+    import(&s.legacy, Some(&s.audio), &s.root, &quiet()).unwrap();
+    let key = analysis::cache::sha256_file(&s.audio).unwrap();
+    let mut e = CacheEntry::load(&s.root, &key).unwrap().unwrap();
+    let vocals: Vec<f32> = {
+        let mut v = vec![0.0f32; LAG * 2];
+        v.extend(music(s.frames, 11).iter().map(|x| x * 0.4));
+        v
+    };
+    // An unrelated loud "dry" signal: in the sum it would spoil the alignment.
+    let loud: Vec<f32> = music(s.frames, 99).iter().map(|x| x * 2.0).collect();
+    add_stem(&mut e, "vocals_dry", &loud);
+    add_stem(&mut e, "vocals_lead", &vocals);
+    add_stem(&mut e, "vocals_backing", &vec![0.0; s.frames * 2]);
+    e.manifest.alignment = None;
+    e.manifest.stems_gain = Some(0.8);
+    e.save_manifest().unwrap();
+    let o = open_in(&s.audio, &s.root, &quiet()).unwrap();
+    let roles: Vec<&str> = o.project.tracks.iter().map(|t| t.role.as_str()).collect();
+    assert_eq!(roles, ["original", "vocals", "drums", "bass", "other"]);
+    let ids: Vec<&str> = o.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "orig",
+            "vocals",
+            "drums",
+            "bass",
+            "other",
+            "vocals~dry",
+            "vocals~lead",
+            "vocals~backing"
+        ]
+    );
+    assert_eq!(o.envelopes.len(), o.tracks.len());
+    assert!(o.envelopes[5..].iter().all(Vec::is_empty), "no lane");
+    let track = |id: &str| o.tracks.iter().find(|t| t.id.as_str() == id).unwrap();
+    assert_eq!(track("vocals~lead").role.as_deref(), Some("vocals_lead"));
+    // Shifted like the vocals.
+    assert_eq!(track("vocals~lead").pcm, track("vocals").pcm);
+    let a = o.project.analysis.as_ref().unwrap();
+    assert_eq!(a.stems_gain, Some(0.8));
+    assert_eq!(a.alignment_lag_frames, LAG as i64, "measured on the base stems");
+    assert!(!o.notices.iter().any(|n| n.contains("niet")), "{:?}", o.notices);
+}
+
+/// 0.7.0: with the stems of an analysis, a track whose role has no stem goes (a separation into fewer stems);
+/// without any stems (no analysis) the tracks stay.
+#[test]
+fn tracks_without_a_stem_go_only_when_there_are_stems() {
+    let s = song();
+    import(&s.legacy, Some(&s.audio), &s.root, &quiet()).unwrap();
+    let o = open_in(&s.audio, &s.root, &quiet()).unwrap();
+    let mut p = o.project.clone();
+    let mut guitar = Track::new("guitar", TrackRole::Guitar);
+    guitar.gain_db = -4.0;
+    p.tracks.push(guitar);
+    save(&o.project_path, &p).unwrap();
+    let o = open_in(&s.audio, &s.root, &quiet()).unwrap();
+    let roles: Vec<&str> = o.project.tracks.iter().map(|t| t.role.as_str()).collect();
+    assert_eq!(roles, ["original", "vocals", "drums", "bass", "other"]);
+    // No analysis in this cache root: the project's tracks stay as they are.
+    save(&o.project_path, &p).unwrap();
+    let empty = s.root.with_file_name("leeg");
+    let o = open_in(&s.audio, &empty, &quiet()).unwrap();
+    assert_eq!(o.project.tracks.len(), 6);
+}
+
 #[test]
 fn damaged_stem_keeps_its_time_axis_and_warns() {
     let s = song();
@@ -774,4 +862,121 @@ fn rosanna_real_open() {
     );
     eprintln!("wrote {}", out.display());
     assert_eq!(o.tracks.len(), 5);
+}
+
+#[test]
+fn a_four_stem_song_separated_again_keeps_rest_last() {
+    let mut p = Project::new(AudioSource::single("x.flac", None, None));
+    for (id, role) in [
+        ("orig", TrackRole::Original),
+        ("vocals", TrackRole::Vocals),
+        ("drums", TrackRole::Drums),
+        ("bass", TrackRole::Bass),
+        ("other", TrackRole::Other),
+    ] {
+        p.tracks.push(mw_core::Track::new(id, role));
+    }
+    let stem = |r: &str| StemAudio {
+        role: r.into(),
+        pcm: Vec::new(),
+    };
+    let stems: Vec<StemAudio> = [
+        "vocals",
+        "drums",
+        "bass",
+        "guitar",
+        "piano",
+        "other",
+        "vocals_dry",
+    ]
+    .into_iter()
+    .map(stem)
+    .collect();
+    merge_tracks(&mut p, &stems);
+    let roles: Vec<&str> = p.tracks.iter().map(|t| t.role.as_str()).collect();
+    assert_eq!(
+        roles,
+        ["original", "vocals", "drums", "bass", "guitar", "piano", "other"]
+    );
+}
+
+#[test]
+fn tracks_an_older_version_put_after_rest_are_sorted_before_it() {
+    let mut p = Project::new(AudioSource::single("x.flac", None, None));
+    for (id, role) in [
+        ("orig", TrackRole::Original),
+        ("vocals", TrackRole::Vocals),
+        ("drums", TrackRole::Drums),
+        ("bass", TrackRole::Bass),
+        ("other", TrackRole::Other),
+        ("guitar", TrackRole::Guitar),
+        ("piano", TrackRole::Piano),
+    ] {
+        p.tracks.push(mw_core::Track::new(id, role));
+    }
+    sort_tracks(&mut p);
+    let roles: Vec<&str> = p.tracks.iter().map(|t| t.role.as_str()).collect();
+    assert_eq!(
+        roles,
+        ["original", "vocals", "drums", "bass", "guitar", "piano", "other"]
+    );
+}
+
+/// "Stuk verplaatsen" (0.7) on a real separated song: what the reload after a change costs (wall time of
+/// `refresh_analysis`, the process's peak RSS). `MW_MOVES_SONG` = the audio file, `MW_MOVES_CACHE` = its cache root.
+#[test]
+#[ignore = "real data on the workstation; run explicitly"]
+fn stem_moves_real_reload() {
+    let (Some(song), Some(root)) = (
+        std::env::var_os("MW_MOVES_SONG"),
+        std::env::var_os("MW_MOVES_CACHE"),
+    ) else {
+        eprintln!("SKIP: MW_MOVES_SONG/MW_MOVES_CACHE niet gezet");
+        return;
+    };
+    let (song, root) = (PathBuf::from(song), PathBuf::from(root));
+    let hwm = || {
+        fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let quiet = |_: f32, _: &str| {};
+    let t0 = std::time::Instant::now();
+    let o = open_in(&song, &root, &quiet).unwrap();
+    eprintln!(
+        "open: {:.2} s, {} tracks, {}",
+        t0.elapsed().as_secs_f64(),
+        o.tracks.len(),
+        hwm()
+    );
+    let mut p = o.project.clone();
+    let ids: Vec<_> = p
+        .tracks
+        .iter()
+        .filter(|t| !t.is_original())
+        .map(|t| t.id.clone())
+        .collect();
+    drop(o);
+    p.stem_moves = vec![mw_core::StemMove {
+        from: ids[0].clone(),
+        to: ids[ids.len() - 1].clone(),
+        start: 60.0,
+        end: 70.0,
+    }];
+    let path = project_io::project_path_for_audio(&song);
+    let t0 = std::time::Instant::now();
+    let o = refresh_in(&path, &p, &root, &quiet).unwrap();
+    eprintln!(
+        "reload with a move ({} → {}): {:.2} s, {} tracks, {}",
+        ids[0],
+        ids[ids.len() - 1],
+        t0.elapsed().as_secs_f64(),
+        o.tracks.len(),
+        hwm()
+    );
+    let mut tracks = o.tracks.clone();
+    let t0 = std::time::Instant::now();
+    apply_stem_moves(&p.stem_moves, &mut tracks);
+    eprintln!("the moves alone: {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
 }

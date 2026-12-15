@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, bail};
+use mw_core::mixer::stem_variant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -331,6 +332,14 @@ pub struct Manifest {
     /// Separation model, e.g. `htdemucs_ft`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stems_model: Option<String>,
+    /// 0.7.0: the factor (0 < g ≤ 1) the separation applied to every stem file so none clips; absent = 1. Whoever
+    /// plays or sums the stems undoes it. An invalid value is dropped when read ([`Manifest::from_json`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "any_number"
+    )]
+    pub stems_gain: Option<f64>,
     #[serde(default)]
     pub stems: Vec<StemEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,6 +367,7 @@ impl Manifest {
             },
             canonical: None,
             stems_model: None,
+            stems_gain: None,
             stems: Vec::new(),
             grid: None,
             jobs: BTreeMap::new(),
@@ -397,6 +407,12 @@ impl Manifest {
                 safe_relative(p)?;
             }
         }
+        if let Some(g) = m.stems_gain
+            && valid_stems_gain(g).is_none()
+        {
+            tracing::warn!("manifest.json: stems_gain {g} genegeerd (moet tussen 0 en 1 liggen)");
+            m.stems_gain = None;
+        }
         Ok(m)
     }
 
@@ -406,18 +422,42 @@ impl Manifest {
         s
     }
 
-    /// Stems in track order: vocals, drums, bass, other, then the rest as listed.
+    /// Stems in track order (`ROLE_ORDER`: vocals, drums, bass, guitar, piano; other roles as listed; other last)
+    /// (variants such as `vocals_dry` among them).
     pub fn stems_in_order(&self) -> Vec<&StemEntry> {
-        let rank = |r: &str| {
-            ["vocals", "drums", "bass", "other"]
-                .iter()
-                .position(|x| *x == r)
-                .unwrap_or(4)
-        };
         let mut v: Vec<&StemEntry> = self.stems.iter().collect();
-        v.sort_by_key(|s| rank(&s.role)); // stable: extras keep their order
+        // Stable: extras keep their order, between the separation roles and "other".
+        v.sort_by_key(|s| crate::session::role_rank(&s.role));
         v
     }
+
+    /// The stems that are tracks (and count in a sum of the stems): every stem but the variants
+    /// ([`stem_variant`]: `vocals_dry`, `vocals_lead`, …).
+    pub fn base_stems(&self) -> impl Iterator<Item = &StemEntry> {
+        self.stems.iter().filter(|s| stem_variant(&s.role).is_none())
+    }
+
+    /// The stem of role `role`, if any.
+    pub fn stem(&self, role: &str) -> Option<&StemEntry> {
+        self.stems.iter().find(|s| s.role == role)
+    }
+
+    /// The stem gain to undo (1 without one).
+    pub fn gain(&self) -> f64 {
+        self.stems_gain.unwrap_or(1.0)
+    }
+}
+
+/// A number, or `NaN` for any other value (so [`Manifest::from_json`] drops it with a log line instead of refusing
+/// the whole manifest).
+fn any_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok((!v.is_null()).then(|| v.as_f64().unwrap_or(f64::NAN)))
+}
+
+/// `Some(g)` for a usable stem gain (finite, 0 < g ≤ 1).
+pub fn valid_stems_gain(g: f64) -> Option<f64> {
+    (g.is_finite() && g > 0.0 && g <= 1.0).then_some(g)
 }
 
 /// A cache entry on disk.
@@ -483,8 +523,8 @@ impl CacheEntry {
 
 // ------------------------------------------------------------------------------------------- size cap (LRU)
 
-/// Default of the cache cap (`settings.toml` `cache_max_gb`).
-pub const DEFAULT_MAX_GB: f64 = 10.0;
+/// Default of the cache cap (`settings.toml` `cache_max_gb`): ±150 songs of ±150 MB (`fv4_sw`, 0.7.0 review).
+pub const DEFAULT_MAX_GB: f64 = 25.0;
 /// Empty file in an entry whose mtime says when its song was last opened.
 const OPENED: &str = "opened";
 
@@ -594,7 +634,7 @@ mod tests {
         // mark_opened never makes an entry.
         mark_opened(root, &key(7));
         assert!(!root.join(key(7)).exists());
-        assert_eq!(gb_to_bytes(DEFAULT_MAX_GB), 10_000_000_000);
+        assert_eq!(gb_to_bytes(DEFAULT_MAX_GB), 25_000_000_000);
     }
 
     #[test]
@@ -691,7 +731,17 @@ mod tests {
     #[test]
     fn stems_order() {
         let mut m = Manifest::new(&"b".repeat(64), 1, "");
-        for r in ["guitar", "other", "vocals", "piano", "bass", "drums"] {
+        for r in [
+            "vocals_dry",
+            "guitar",
+            "kv-keys",
+            "other",
+            "vocals",
+            "piano",
+            "bass",
+            "drums",
+            "vocals_lead",
+        ] {
             m.stems.push(StemEntry {
                 role: r.into(),
                 path: format!("stems/{r}.flac"),
@@ -700,7 +750,44 @@ mod tests {
             });
         }
         let roles: Vec<&str> = m.stems_in_order().iter().map(|s| s.role.as_str()).collect();
-        assert_eq!(roles, ["vocals", "drums", "bass", "other", "guitar", "piano"]);
+        assert_eq!(
+            roles,
+            [
+                "vocals",
+                "drums",
+                "bass",
+                "guitar",
+                "piano",
+                "vocals_dry",
+                "kv-keys",
+                "vocals_lead",
+                "other"
+            ]
+        );
+        let base: Vec<&str> = m.base_stems().map(|s| s.role.as_str()).collect();
+        assert_eq!(
+            base,
+            ["guitar", "kv-keys", "other", "vocals", "piano", "bass", "drums"]
+        );
+        assert_eq!(m.stem("vocals_dry").unwrap().path, "stems/vocals_dry.flac");
+    }
+
+    /// 0.7.0: `stems_gain` (0 < g ≤ 1) round-trips; anything else is dropped when read (1 = no gain).
+    #[test]
+    fn the_stem_gain_is_validated() {
+        let mut m = Manifest::new(&"c".repeat(64), 1, "");
+        assert_eq!(m.gain(), 1.0);
+        assert!(!m.to_json().contains("stems_gain"), "absent when none");
+        m.stems_gain = Some(0.72);
+        let back = Manifest::from_json(&m.to_json()).unwrap();
+        assert_eq!((back.stems_gain, back.gain()), (Some(0.72), 0.72));
+        for bad in ["0", "-0.5", "1.5", "\"x\"", "null"] {
+            let text = m.to_json().replace("0.72", bad);
+            let back = Manifest::from_json(&text).unwrap();
+            assert_eq!(back.stems_gain, None, "{bad}");
+        }
+        assert_eq!(valid_stems_gain(1.0), Some(1.0));
+        assert_eq!(valid_stems_gain(f64::NAN), None);
     }
 
     #[test]

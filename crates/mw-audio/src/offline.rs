@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use mw_core::time::SourceTime;
 
-use crate::engine::conductor::{Conductor, ConductorConfig, Loader, compose_status, pipeline, pool_slices};
+use crate::engine::conductor::{
+    Conductor, ConductorConfig, Loader, RENDER_MUTED_MAX_VISIBLE, compose_status, pipeline, pool_slices,
+};
 use crate::engine::render::default_render_threads;
 use crate::engine::rt::{ProbeEntry, RtMixer};
 use crate::engine::shared::Shared;
@@ -52,7 +54,7 @@ impl Default for OfflineConfig {
             device_latency_ms: 0.0,
             stalls: Vec::new(),
             probe: false,
-            render_muted_max_visible: 6,
+            render_muted_max_visible: RENDER_MUTED_MAX_VISIBLE,
         }
     }
 }

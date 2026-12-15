@@ -1,5 +1,7 @@
 //! Analysis jobs on this computer (DESIGN §6.1, SPEC S1): canonical.flac → `beats` (beat_this) → provisional
-//! grid → `separate` (Demucs) → stems + alignment check → refined grid (drum cues from the drum stem).
+//! grid → `separate` (FV4 → SW, or Demucs) → stems + alignment check → refined grid (drum cues from the drum
+//! stem). On request only (0.7.0, the vocal extras): `split_vocals` → the lead/backing parts of the vocals stem,
+//! `dereverb` → the vocals without reverb.
 //!
 //! Entry points:
 //! - [`prepare_canonical`]: decode a song and write `<cache>/<key>/canonical.flac` (+ the manifest's `canonical`).
@@ -24,6 +26,7 @@ use web_time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use mw_audio::decode::decode_file;
+use mw_core::mixer::{Variant, stem_variant};
 use serde_json::{Map, Value, json};
 
 use super::beat_curve::{self, BeatCurve};
@@ -51,16 +54,26 @@ pub const OOM_SEPARATE: &str = "Te weinig geheugen voor het scheiden van de spor
 pub enum Job {
     /// beat_this on canonical.flac → `beats.json` + `bars.json` (provisional grid).
     Beats,
-    /// Demucs on canonical.flac → `stems/<role>.flac` + alignment check.
+    /// The separation on canonical.flac (Demucs or FV4 → SW) → `stems/<role>.flac` + alignment check.
     Separate,
+    /// Lead and backing vocals from the `vocals` (and `vocals_dry`) stem → `stems/vocals_lead.flac`, … (0.7.0).
+    /// Only when asked for: never in [`missing_jobs`].
+    SplitVocals,
+    /// The vocals without reverb from the `vocals` (and lead/backing) stem → `stems/vocals_dry.flac`, … (0.7.0
+    /// amendment). Only when asked for, like [`Job::SplitVocals`].
+    Dereverb,
 }
 
 impl Job {
+    pub const ALL: [Job; 4] = [Job::Beats, Job::Separate, Job::SplitVocals, Job::Dereverb];
+
     /// Id in logs and job keys.
     pub fn id(self) -> &'static str {
         match self {
             Job::Beats => "beats",
             Job::Separate => "separate",
+            Job::SplitVocals => "split_vocals",
+            Job::Dereverb => "dereverb",
         }
     }
 
@@ -69,7 +82,14 @@ impl Job {
         match self {
             Job::Beats => "tellen",
             Job::Separate => "sporen scheiden",
+            Job::SplitVocals => "zang splitsen",
+            Job::Dereverb => "reverb uit berekenen",
         }
+    }
+
+    /// A heavy job that only the open song runs ([`Orchestrator::focus`] stops another song's).
+    pub fn heavy(self) -> bool {
+        matches!(self, Job::Separate | Job::SplitVocals | Job::Dereverb)
     }
 }
 
@@ -93,8 +113,10 @@ pub struct JobConfig {
     pub data: PathBuf,
     /// Worker environment (threads, model caches).
     pub env: Vec<(String, String)>,
-    /// Demucs model (`settings.toml` `separation_model`).
+    /// Separation model (`settings.toml` `separation_model`: `fv4_sw`, `htdemucs_ft`, `htdemucs`).
     pub separation_model: String,
+    /// Threads of the heavy jobs ([`Job::heavy`]; [`super::setup::ml_threads`]); `beats` keeps the 2 of `env`.
+    pub heavy_threads: usize,
     pub timing: Timing,
     /// nice/ionice (off only in tests that measure nothing).
     pub low_priority: bool,
@@ -111,16 +133,22 @@ impl JobConfig {
             data: dd.root.clone(),
             env: dd.worker_env(),
             separation_model: settings.separation_model.model().to_owned(),
+            heavy_threads: super::setup::ml_threads(),
             timing: Timing::default(),
             low_priority: true,
             cache_max_bytes: gb_to_bytes(settings.cache_max_gb),
         }
     }
 
-    fn command(&self, p: &Provider) -> WorkerCommand {
+    fn command(&self, job: Job) -> WorkerCommand {
+        let env = if job.heavy() {
+            super::setup::with_threads(&self.env, self.heavy_threads)
+        } else {
+            self.env.clone()
+        };
         WorkerCommand {
-            argv: p.argv(&self.python, &self.data),
-            env: self.env.clone(),
+            argv: self.provider(job).argv(&self.python, &self.data),
+            env,
             low_priority: self.low_priority,
             timing: self.timing,
         }
@@ -130,6 +158,19 @@ impl JobConfig {
         match job {
             Job::Beats => &self.providers.beats,
             Job::Separate => &self.providers.separator,
+            Job::SplitVocals => &self.providers.split_vocals,
+            Job::Dereverb => &self.providers.dereverb,
+        }
+    }
+
+    /// The worker's name in the failure texts and the manifest's job entries: the separation names its model's
+    /// (`demucs`, `roformer`), the vocal extras their model's (`roformer`).
+    pub fn worker_name(&self, job: Job) -> &'static str {
+        match job {
+            Job::Separate if self.separation_model.starts_with("htdemucs") => "demucs",
+            Job::Separate if self.separation_model == "fv4_sw" => "roformer",
+            Job::SplitVocals | Job::Dereverb => "roformer",
+            _ => self.provider(job).name,
         }
     }
 }
@@ -151,6 +192,40 @@ pub fn missing_jobs(entry: Option<&CacheEntry>) -> Vec<Job> {
         v.push(Job::Separate);
     }
     v
+}
+
+/// `jobs` plus the vocal extras ([`Job::SplitVocals`], [`Job::Dereverb`]) the entry does not have yet; all of them
+/// when `jobs` separates again (a separation drops the old ones). For `maatwerk analyze --extras`.
+pub fn with_extras(entry: &CacheEntry, jobs: &[Job]) -> Vec<Job> {
+    let mut out = jobs.to_vec();
+    for job in [Job::SplitVocals, Job::Dereverb] {
+        let made = vocal_extra(job).1[0].role("vocals");
+        if !out.contains(&job) && (jobs.contains(&Job::Separate) || entry.manifest.stem(&made).is_none()) {
+            out.push(job);
+        }
+    }
+    out
+}
+
+/// The jobs of `maatwerk analyze`: what the entry lacks (both with `force`), `separate` also when an explicit
+/// `model` is not the model of the entry's stems (none recorded counts as another one), and with `extras` the
+/// vocal extras ([`with_extras`]: on the new vocals after a new separation).
+pub fn cli_jobs(entry: &CacheEntry, model: Option<&str>, force: bool, extras: bool) -> Vec<Job> {
+    let mut jobs = if force {
+        vec![Job::Beats, Job::Separate]
+    } else {
+        missing_jobs(Some(entry))
+    };
+    if let Some(m) = model
+        && !jobs.contains(&Job::Separate)
+        && entry.manifest.stems_model.as_deref() != Some(m)
+    {
+        jobs.push(Job::Separate);
+    }
+    if extras {
+        jobs = with_extras(entry, &jobs);
+    }
+    jobs
 }
 
 /// Decodes `audio` and writes `<root>/<sha256>/canonical.flac` (16-bit, [`CANONICAL_SR`]) and the manifest's
@@ -252,19 +327,21 @@ fn is_cancelled(e: &anyhow::Error) -> bool {
 /// worker's (English) output, which is in the log.
 fn failure_text(entry_dir: &Path, job: Job, cfg: &JobConfig, e: &anyhow::Error) -> String {
     let details = format!("details in {}", log_path(entry_dir, job).display());
-    let name = cfg.provider(job).name;
+    let name = cfg.worker_name(job);
     let Some(w) = e.downcast_ref::<WorkerError>() else {
         return format!("{e:#}; {details}");
     };
+    let oom = || match job {
+        Job::Separate => OOM_SEPARATE.to_owned(),
+        Job::SplitVocals => {
+            "Te weinig geheugen voor het splitsen van de zang: sluit andere programma's.".to_owned()
+        }
+        Job::Dereverb => "Te weinig geheugen voor reverb uit: sluit andere programma's.".to_owned(),
+        Job::Beats => "Te weinig geheugen voor het tellen: sluit andere programma's.".to_owned(),
+    };
     match w {
-        WorkerError::Killed { .. } => match job {
-            Job::Separate => OOM_SEPARATE.to_owned(),
-            Job::Beats => "Te weinig geheugen voor het tellen: sluit andere programma's.".to_owned(),
-        },
-        WorkerError::Reported { code, .. } if code == "oom" => match job {
-            Job::Separate => OOM_SEPARATE.to_owned(),
-            Job::Beats => "Te weinig geheugen voor het tellen: sluit andere programma's.".to_owned(),
-        },
+        WorkerError::Killed { .. } => oom(),
+        WorkerError::Reported { code, .. } if code == "oom" => oom(),
         _ if looks_offline(&format!("{e:#}")) => format!(
             "{name} kon het model niet downloaden: geen internetverbinding. Controleer de verbinding; {details}"
         ),
@@ -356,6 +433,9 @@ fn run_job(
     match job {
         Job::Beats => run_beats(entry_dir, &canonical, cfg, cancel, progress),
         Job::Separate => run_separate(entry_dir, &canonical, cfg, cancel, progress),
+        Job::SplitVocals | Job::Dereverb => with_out_dir(entry_dir, |out_dir| {
+            vocal_extra_into(entry_dir, job, out_dir, cfg, cancel, progress)
+        }),
     }
 }
 
@@ -368,10 +448,9 @@ fn call_worker(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> anyhow::Result<Value> {
-    let provider = cfg.provider(job);
     let id = format!("{}-{}", job.id(), std::process::id());
     worker::run(
-        &cfg.command(provider),
+        &cfg.command(job),
         &id,
         job.id(),
         params,
@@ -379,7 +458,7 @@ fn call_worker(
         cancel,
         progress,
     )
-    .map_err(|e| anyhow::Error::new(e).context(provider.name))
+    .map_err(|e| anyhow::Error::new(e).context(cfg.worker_name(job)))
 }
 
 /// Load the entry's manifest (it may have changed while the job ran: an import, the other job).
@@ -495,13 +574,190 @@ fn run_separate(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> anyhow::Result<String> {
+    with_out_dir(entry_dir, |out_dir| {
+        separate_into(entry_dir, canonical, out_dir, cfg, cancel, progress)
+    })
+}
+
+/// Runs `f` with a fresh output folder for a worker (`<entry>/stems.tmp-<pid>-<n>`, on the entry's file system so
+/// the files move by renaming), removed afterwards whatever happened (DESIGN §6.3).
+fn with_out_dir(entry_dir: &Path, f: impl FnOnce(&Path) -> anyhow::Result<String>) -> anyhow::Result<String> {
     sweep_stale_out_dirs(entry_dir);
     let out_dir = tmp_path(&entry_dir.join("stems"));
     std::fs::create_dir_all(&out_dir).with_context(|| format!("Kan {} niet maken", out_dir.display()))?;
-    let r = separate_into(entry_dir, canonical, &out_dir, cfg, cancel, progress);
-    // DESIGN §6.3: the orchestrator always removes out_dir (a path it made itself, inside the entry).
+    let r = f(&out_dir);
+    // A path the orchestrator made itself, inside the entry.
     let _ = std::fs::remove_dir_all(&out_dir);
     r
+}
+
+/// A returned stem: (role, file in `out_dir`, path relative to the entry).
+type StemMove = (String, PathBuf, String);
+
+/// The worker's `files` (role → file name in `out_dir`), validated before anything moves (DESIGN §6.3): a
+/// non-empty object, every role valid and `accept`ed, every name one path component of an existing file.
+fn returned_files(
+    result: &Value,
+    out_dir: &Path,
+    accept: impl Fn(&str) -> bool,
+) -> anyhow::Result<Vec<StemMove>> {
+    let files = result
+        .get("files")
+        .and_then(Value::as_object)
+        .filter(|f| !f.is_empty())
+        .context("resultaat zonder 'files'")?;
+    let mut moves = Vec::new();
+    for (role, name) in files {
+        let name = name.as_str().unwrap_or_default();
+        if !valid_role(role) || !accept(role) || !worker::check_file_name(name) {
+            bail!("ongeldige bestandsnaam van de worker: {role} = {name:?}");
+        }
+        let src = out_dir.join(name);
+        if !std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
+            bail!("de worker meldt {name}, maar dat bestand bestaat niet");
+        }
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or_else(|| "flac".into());
+        moves.push((role.clone(), src, format!("stems/{role}.{ext}")));
+    }
+    Ok(moves)
+}
+
+/// Moves the returned files into the entry's `stems/` and describes them (sha256 of the stored file).
+fn store_files(entry_dir: &Path, moves: &[StemMove]) -> anyhow::Result<Vec<StemEntry>> {
+    std::fs::create_dir_all(entry_dir.join("stems"))?;
+    let mut stems = Vec::new();
+    for (role, src, rel) in moves {
+        let dst = entry_dir.join(rel);
+        std::fs::rename(src, &dst).with_context(|| format!("Kan {} niet opslaan", dst.display()))?;
+        stems.push(StemEntry {
+            role: role.clone(),
+            sha256: sha256_file(&dst)?,
+            path: rel.clone(),
+            extra: Map::new(),
+        });
+    }
+    Ok(stems)
+}
+
+/// The worker's `gain` (DESIGN "Changes in 0.7.0"): `None` without one; an invalid one is ignored with a line in
+/// the job log.
+fn returned_gain(result: &Value, entry_dir: &Path, job: Job) -> Option<f64> {
+    let v = result.get("gain").filter(|v| !v.is_null())?;
+    let g = v.as_f64().and_then(super::cache::valid_stems_gain);
+    if g.is_none() {
+        append_log(
+            entry_dir,
+            job,
+            &format!("== gain {v} genegeerd (moet tussen 0 en 1 liggen)"),
+        );
+    }
+    g
+}
+
+/// What a vocal extra (0.7.0: [`Job::SplitVocals`], [`Job::Dereverb`]) works on and makes, as variants of the
+/// `vocals` stem besides that stem itself: (the inputs it gets when the entry has them, the files it must return,
+/// every file it may return). What it may return is its own: a new run replaces those of an older one.
+fn vocal_extra(job: Job) -> (&'static [Variant], &'static [Variant], &'static [Variant]) {
+    use Variant::*;
+    match job {
+        // Karaoke on the vocals → lead, backing; the same mask on the dry vocals → their dry pair.
+        Job::SplitVocals => (&[Dry], &[Lead, Backing], &[Lead, Backing, LeadDry, BackingDry]),
+        // Dereverb on the vocals → dry; on the parts (only both: [`vocal_extra_into`]) → their dry pair.
+        Job::Dereverb => (&[Lead, Backing], &[Dry], &[Dry, LeadDry, BackingDry]),
+        // Not a vocal extra: nothing.
+        Job::Beats | Job::Separate => (&[], &[], &[]),
+    }
+}
+
+/// A vocal extra (0.7.0, [`vocal_extra`]): the worker on the `vocals` stem (and the variants it takes that the
+/// entry has) → its variant stems, stored next to the other stems, replacing those of an older run. The stem gain,
+/// the alignment and the grid stay (the variants are in the scale of the vocals and never summed). The order of
+/// the split and the dereverb does not matter: the second also makes the dry parts.
+fn vocal_extra_into(
+    entry_dir: &Path,
+    job: Job,
+    out_dir: &Path,
+    cfg: &JobConfig,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32, &str),
+) -> anyhow::Result<String> {
+    let (inputs, required, owned) = vocal_extra(job);
+    let own = |role: &str| matches!(stem_variant(role), Some(("vocals", v)) if owned.contains(&v));
+    let entry = load_entry(entry_dir)?;
+    let vocals = (entry.manifest.stem("vocals")).context("dit nummer heeft geen zangspoor")?;
+    let mut params = json!({
+        "vocals": entry.file(&vocals.path)?.display().to_string(),
+        "out_dir": out_dir.display().to_string(),
+    });
+    let name = cfg.worker_name(job);
+    let vocals_sha = vocals.sha256.clone();
+    let mut key = vec![job.id(), name, vocals.sha256.as_str()];
+    // The inputs go as a set or not at all (the dereverb gets the parts only as a pair).
+    let given: Vec<_> = (inputs.iter())
+        .map(|v| entry.manifest.stem(&v.role("vocals")))
+        .collect();
+    let all = given.iter().all(Option::is_some);
+    for (v, stem) in inputs.iter().zip(&given) {
+        let stem = stem.filter(|_| all);
+        if let Some(s) = stem {
+            params[v.role("vocals")] = json!(entry.file(&s.path)?.display().to_string());
+        }
+        key.push(stem.map_or("", |s| s.sha256.as_str()));
+    }
+    let key = job_key(&key);
+    let result = call_worker(entry_dir, job, params, cfg, cancel, progress)?;
+    let moves = returned_files(&result, out_dir, own)?;
+    for v in required {
+        let role = v.role("vocals");
+        if !moves.iter().any(|(r, ..)| *r == role) {
+            bail!("resultaat zonder '{role}'");
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkerError::Cancelled.into());
+    }
+    // The variants belong to the vocals they were made from: vocals that changed meanwhile (an import) keep their
+    // own.
+    let mut entry = load_entry(entry_dir)?;
+    if entry.manifest.stem("vocals").map(|s| s.sha256.as_str()) != Some(vocals_sha.as_str()) {
+        bail!("het zangspoor is intussen veranderd; start het opnieuw");
+    }
+    progress(0.97, "sporen opslaan");
+    let stems = store_files(entry_dir, &moves)?;
+    for old in entry.manifest.stems.iter().filter(|s| own(&s.role)) {
+        if !stems.iter().any(|s| s.path == old.path)
+            && let Ok(p) = entry.file(&old.path)
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    entry.manifest.stems.retain(|s| !own(&s.role));
+    let mut roles: Vec<String> = stems.iter().map(|s| s.role.clone()).collect();
+    roles.sort();
+    entry.manifest.stems.extend(stems);
+    entry.manifest.jobs.insert(
+        key,
+        JobEntry {
+            provider: name.to_owned(),
+            version: provider_version(&result),
+            params: json!({ "files": roles }),
+            extra: Map::new(),
+        },
+    );
+    entry.save_manifest()?;
+    let both = roles.len() > required.len();
+    Ok(match job {
+        Job::SplitVocals if both => "lead en backing (ook zonder galm)",
+        Job::SplitVocals => "lead en backing",
+        _ if both => "zang zonder galm (ook lead en backing)",
+        _ => "zang zonder galm",
+    }
+    .to_owned())
 }
 
 /// Removes the `stems.tmp-<pid>-<n>` folders of processes that no longer run (an app or CLI that was killed
@@ -552,13 +808,13 @@ fn separate_into(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32, &str),
 ) -> anyhow::Result<String> {
-    let provider = cfg.provider(Job::Separate);
+    let name = cfg.worker_name(Job::Separate);
     let model = cfg.separation_model.clone();
     let job_params = json!({ "model": model });
     let entry = load_entry(entry_dir)?;
     let key = job_key(&[
         "separate",
-        provider.name,
+        name,
         &job_params.to_string(),
         &entry.manifest.source.sha256,
     ]);
@@ -568,47 +824,16 @@ fn separate_into(
         "out_dir": out_dir.display().to_string(),
     });
     let result = call_worker(entry_dir, Job::Separate, params, cfg, cancel, progress)?;
-    // Validate every returned name before anything moves (DESIGN §6.3).
-    let files = result
-        .get("files")
-        .and_then(Value::as_object)
-        .filter(|f| !f.is_empty())
-        .context("resultaat zonder 'files'")?;
-    let mut moves: Vec<(String, PathBuf, String)> = Vec::new();
-    for (role, name) in files {
-        let name = name.as_str().unwrap_or_default();
-        if !valid_role(role) || !worker::check_file_name(name) {
-            bail!("ongeldige bestandsnaam van de worker: {role} = {name:?}");
-        }
-        let src = out_dir.join(name);
-        if !std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
-            bail!("de worker meldt {name}, maar dat bestand bestaat niet");
-        }
-        let ext = Path::new(name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .filter(|e| !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .unwrap_or_else(|| "flac".into());
-        moves.push((role.clone(), src, format!("stems/{role}.{ext}")));
-    }
+    // The stems only: the variants of the vocals come from the vocal extras ([`vocal_extra`]).
+    let moves = returned_files(&result, out_dir, |r| stem_variant(r).is_none())?;
+    let gain = returned_gain(&result, entry_dir, Job::Separate);
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkerError::Cancelled.into());
     }
     progress(0.97, "sporen opslaan");
-    std::fs::create_dir_all(entry_dir.join("stems"))?;
-    let mut stems = Vec::new();
-    for (role, src, rel) in &moves {
-        let dst = entry_dir.join(rel);
-        std::fs::rename(src, &dst).with_context(|| format!("Kan {} niet opslaan", dst.display()))?;
-        stems.push(StemEntry {
-            role: role.clone(),
-            sha256: sha256_file(&dst)?,
-            path: rel.clone(),
-            extra: Map::new(),
-        });
-    }
+    let stems = store_files(entry_dir, &moves)?;
     let mut entry = load_entry(entry_dir)?;
+    // Old stems the new separation has no file for go, the lead/backing parts of the old vocals too.
     for old in &entry.manifest.stems {
         if !stems.iter().any(|s| s.path == old.path)
             && let Ok(p) = entry.file(&old.path)
@@ -616,13 +841,15 @@ fn separate_into(
             let _ = std::fs::remove_file(p);
         }
     }
+    let tracks = stems.len();
     entry.manifest.stems = stems;
     entry.manifest.stems_model = Some(model.clone());
+    entry.manifest.stems_gain = gain;
     entry.manifest.alignment = None;
     entry.manifest.jobs.insert(
         key,
         JobEntry {
-            provider: provider.name.to_owned(),
+            provider: name.to_owned(),
             version: provider_version(&result),
             params: job_params,
             extra: Map::new(),
@@ -645,7 +872,7 @@ fn separate_into(
         .map(|r| format!("; verfijnd rooster: {r}"))
         .unwrap_or_default();
     let message = message.trim_end_matches('.');
-    Ok(format!("{} sporen ({model}); {message}{refined}", moves.len()))
+    Ok(format!("{tracks} sporen ({model}); {message}{refined}"))
 }
 
 /// [`refine_grid`], with a failure written to the job's log (it never fails the job).
@@ -875,6 +1102,9 @@ struct Shared {
     pending: Vec<Job>,
     /// The running job was stopped by [`Orchestrator::focus`]: no update (it is not "stopped" for the UI).
     deferred: bool,
+    /// Heavy jobs of the running song that [`Orchestrator::focus`] dropped or stopped: queued again at the front
+    /// when that song is the open one again by the time it ends.
+    dropped: Vec<Job>,
     /// The open song.
     focus: Option<String>,
     closed: bool,
@@ -930,9 +1160,11 @@ impl Orchestrator {
     }
 
     /// The open song is now `key` (`None`: no song open, nothing changes but the order). The other songs'
-    /// `separate` is dropped from the queue and a running one is stopped, without an update: the controller
-    /// queues it again when that song is opened again. The open song's queued jobs move to the front, so its
-    /// `beats` runs next (after a running job of another song that is not `separate`).
+    /// heavy jobs ([`Job::heavy`]: `separate`, `split_vocals`, `dereverb`) are dropped from the queue and a
+    /// running one is stopped, without an update: the controller queues it again when that song is opened again.
+    /// Opened again before the stopped job has ended (A → B → A within the worker's cancel grace), the song gets
+    /// its stopped and dropped heavy jobs back at the front of the queue when that job ends: never lost. The open
+    /// song's queued jobs move to the front, so its `beats` runs next (after a running `beats` of another song).
     pub fn focus(&self, key: Option<&str>) {
         let mut s = lock(&self.shared);
         s.focus = key.map(str::to_owned);
@@ -940,15 +1172,17 @@ impl Orchestrator {
             return;
         };
         for song in s.queue.iter_mut().filter(|q| q.key != key) {
-            song.jobs.retain(|j| *j != Job::Separate);
+            song.jobs.retain(|j| !j.heavy());
         }
         s.queue.retain(|q| !q.jobs.is_empty());
         let (mine, others): (VecDeque<SongJobs>, VecDeque<SongJobs>) =
             s.queue.drain(..).partition(|q| q.key == key);
         s.queue = mine.into_iter().chain(others).collect();
         if s.running.as_ref().is_some_and(|r| r.key != key) {
-            s.pending.retain(|j| *j != Job::Separate);
-            if s.running.as_ref().is_some_and(|r| r.job == Some(Job::Separate)) {
+            let (heavy, light): (Vec<Job>, Vec<Job>) = s.pending.drain(..).partition(|j| j.heavy());
+            s.pending = light;
+            s.dropped.extend(heavy);
+            if s.running.as_ref().is_some_and(|r| r.job.is_some_and(Job::heavy)) {
                 s.deferred = true;
                 if let Some(c) = &s.cancel {
                     c.store(true, Ordering::Relaxed);
@@ -958,13 +1192,15 @@ impl Orchestrator {
         self.shared.1.notify_all();
     }
 
-    /// Stops the running job and drops the queued songs.
+    /// Stops the running job and drops the queued songs (also what [`Orchestrator::focus`] would queue again).
     pub fn cancel_all(&self) {
         let mut s = lock(&self.shared);
         if let Some(c) = &s.cancel {
             c.store(true, Ordering::Relaxed);
         }
         s.queue.clear();
+        s.deferred = false;
+        s.dropped.clear();
         self.shared.1.notify_all();
     }
 
@@ -1021,6 +1257,7 @@ fn queue_thread(shared: &(Mutex<Shared>, Condvar), utx: &Sender<Update>, wake: &
             s.pending.sort();
             s.pending.dedup();
             s.deferred = false;
+            s.dropped.clear();
             s.running = Some(Running {
                 key: song.key.clone(),
                 label: song.label.clone(),
@@ -1034,6 +1271,15 @@ fn queue_thread(shared: &(Mutex<Shared>, Condvar), utx: &Sender<Update>, wake: &
         run_song(&song, &cancel, utx, shared, wake);
         {
             let mut s = lock(shared);
+            // A → B → A while the stopped job was ending: the open song gets its heavy jobs back (in the same lock
+            // as `running` clears, so the controller's `has` never misses it in between).
+            let dropped = std::mem::take(&mut s.dropped);
+            if !dropped.is_empty() && !s.closed && s.focus.as_deref() == Some(song.key.as_str()) {
+                s.queue.push_front(SongJobs {
+                    jobs: dropped,
+                    ..song
+                });
+            }
             s.running = None;
             s.cancel = None;
             s.pending.clear();
@@ -1090,8 +1336,15 @@ fn run_song(
                 }
             }
             Event::Finished { job, outcome } => {
-                let deferred = lock(shared).deferred;
-                if !(deferred && outcome == JobOutcome::Cancelled) {
+                let deferred = {
+                    let mut s = lock(shared);
+                    let stopped = s.deferred && outcome == JobOutcome::Cancelled;
+                    if stopped {
+                        s.dropped.push(job);
+                    }
+                    stopped
+                };
+                if !deferred {
                     let _ = utx.send(Update::Finished {
                         key: song.key.clone(),
                         job,
@@ -1114,9 +1367,38 @@ fn run_song(
 
 // ------------------------------------------------------------------------------------------ CLI
 
-/// `maatwerk analyze <audio> [--model htdemucs|htdemucs_ft] [--force]`: the same jobs, headless, with progress
-/// on stderr and a summary on stdout.
-pub fn analyze_cli(audio: &Path, model: Option<&str>, force: bool) -> anyhow::Result<()> {
+/// Width of the CLI summary's label column: the longest job id with its colon ("split_vocals:").
+const CLI_COL: usize = 13;
+
+/// The options of `maatwerk analyze` besides the audio file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CliOptions {
+    /// `--model`: the separation model instead of the setting; another one than the stems' separates again.
+    pub model: Option<String>,
+    /// `--force`: every job again.
+    pub force: bool,
+    /// `--extras`: also the vocal extras the song lacks ([`with_extras`]).
+    pub extras: bool,
+    /// `--threads N`: the heavy jobs' thread count instead of [`super::setup::ml_threads`] (a batch on a big
+    /// machine).
+    pub threads: Option<usize>,
+}
+
+impl CliOptions {
+    /// `cfg` with the options' model and thread count.
+    pub fn apply(&self, cfg: &mut JobConfig) {
+        if let Some(m) = &self.model {
+            m.clone_into(&mut cfg.separation_model);
+        }
+        if let Some(n) = self.threads {
+            cfg.heavy_threads = n.max(1);
+        }
+    }
+}
+
+/// `maatwerk analyze <audio> [--model fv4_sw|htdemucs_ft|htdemucs] [--force] [--extras] [--threads N]`: the same
+/// jobs, headless ([`cli_jobs`]), with progress on stderr and a summary on stdout.
+pub fn analyze_cli(audio: &Path, opts: &CliOptions) -> anyhow::Result<()> {
     let dd = DataDir::from_env_with_bundle()?;
     if dd.status() != super::setup::EnvStatus::Ready {
         bail!(
@@ -1134,23 +1416,18 @@ pub fn analyze_cli(audio: &Path, model: Option<&str>, force: bool) -> anyhow::Re
         .map(|d| Settings::load(d).0)
         .unwrap_or_default();
     let mut cfg = JobConfig::new(&dd, providers, &settings);
-    if let Some(m) = model {
-        m.clone_into(&mut cfg.separation_model);
-    }
+    opts.apply(&mut cfg);
     let root = super::cache_root()?;
     let t0 = Instant::now();
     eprintln!("… origineel decoderen naar {CANONICAL_FILE}");
     let entry_dir = prepare_canonical(audio, &root)?;
     let prep_s = t0.elapsed().as_secs_f64();
     let entry = load_entry(&entry_dir)?;
-    let jobs = if force {
-        vec![Job::Beats, Job::Separate]
-    } else {
-        missing_jobs(Some(&entry))
-    };
+    let jobs = cli_jobs(&entry, opts.model.as_deref(), opts.force, opts.extras);
+    let col = |label: &str| format!("{label:<CLI_COL$}");
     println!("Analyse van '{}'", audio.display());
-    println!("  Cache:      {}", entry_dir.display());
-    println!("  Voorbereid: {prep_s:.1} s");
+    println!("  {} {}", col("Cache:"), entry_dir.display());
+    println!("  {} {prep_s:.1} s", col("Voorbereid:"));
     if jobs.is_empty() {
         println!("  Alles stond al in de cache (--force om opnieuw te analyseren).");
         return Ok(());
@@ -1184,13 +1461,14 @@ pub fn analyze_cli(audio: &Path, model: Option<&str>, force: bool) -> anyhow::Re
             JobOutcome::Failed(e) => format!("MISLUKT: {e}"),
             JobOutcome::Cancelled => "geannuleerd".into(),
         };
-        println!("  {:<11} {secs:>6.1} s  {what}", format!("{}:", job.id()));
+        println!("  {} {secs:>6.1} s  {what}", col(&format!("{}:", job.id())));
     }
     let key = entry.manifest.source.sha256.clone();
     let removed = evict_lru(&root, cfg.cache_max_bytes, &[&key]);
     if !removed.is_empty() {
         println!(
-            "  Cache:      {} oudere analyse(s) verwijderd (limiet {:.0} GB, cache_max_gb)",
+            "  {} {} oudere analyse(s) verwijderd (limiet {:.0} GB, cache_max_gb)",
+            col("Cache:"),
             removed.len(),
             cfg.cache_max_bytes as f64 / 1e9
         );

@@ -11,14 +11,16 @@ use super::audio::obj;
 use super::{log, now_ms, repaint, rt};
 use crate::playhead::Playhead;
 
-/// The tracks of the song whose PCM the worker holds (set by the loader before it hands the song to the UI):
-/// what the worker needs for `SetTracks`.
+/// The tracks of the song whose PCM the worker holds (set by the loader before it hands the song to the UI; cleared
+/// by a song request, [`Mirror::release`]): what the worker needs for `SetTracks`.
 #[derive(Debug, Clone)]
 pub(crate) struct SongTracks {
     /// `<show id>/<song key>`, the `song` of the worker messages.
     pub song: String,
     /// Per track: id, role, alignment shift in frames at the PCM rate.
     pub tracks: Vec<(TrackId, String, i64)>,
+    /// The song's "Stuk verplaatsen" (0.7): the worker applies them to the stores before they play.
+    pub moves: Vec<mw_core::StemMove>,
 }
 
 /// `stats` messages the `?debug=1` report keeps (one per second: an hour).
@@ -94,6 +96,13 @@ impl Mirror {
         self.song.as_ref().map(|s| s.song.clone())
     }
 
+    /// A song request (after 0.7.0, R1): the worker lets go of the open song, so there is no song whose tracks a
+    /// `SetTracks` could name until the next one is loaded.
+    pub(crate) fn release(&mut self) {
+        self.song = None;
+        self.tracks_sent = None;
+    }
+
     /// The playhead's report jitter (`?debug=1`).
     pub(crate) fn playhead_jitter(&self) -> crate::playhead::Jitter {
         self.playhead.jitter()
@@ -142,13 +151,18 @@ fn post_cmd(cmd: &EngineCommand) {
     }
 }
 
-/// `SetTracks` → `{t:"tracks", song, tracks:[{id, role, shift}]}`: the worker plays the stores it built from the
+/// `SetTracks` → `{t:"tracks", song, tracks:[{id, role, shift}], moves}`: the worker plays the stores it built from the
 /// PCM, shifted like `session.rs` does (`align::shift_into_arc(pcm, shift, frames)`) while converting (the loader
 /// sent the shift and the length with the PCM; the worker refuses another shift here). The UI's `TrackPcm`s
 /// carry no audio on the web; only their ids (and order) count.
 fn send_tracks(tracks: &[TrackPcm]) {
     let rt = rt();
     let mut m = rt.engine.borrow_mut();
+    let moves = (m.song.as_ref())
+        .filter(|s| !s.moves.is_empty())
+        .and_then(|s| serde_json::to_string(&s.moves).ok())
+        .and_then(|j| js_sys::JSON::parse(&j).ok())
+        .unwrap_or_else(|| js_sys::Array::new().into());
     let (song, list) = match &m.song {
         Some(s) => {
             let list = js_sys::Array::new();
@@ -176,6 +190,7 @@ fn send_tracks(tracks: &[TrackPcm]) {
         ("t", "tracks".into()),
         ("song", song.into()),
         ("tracks", list.into()),
+        ("moves", moves),
     ]));
 }
 

@@ -543,7 +543,7 @@ impl Controller {
 
     /// Any track is soloed.
     fn any_track_solo(&self) -> bool {
-        self.state.project.tracks.iter().any(|t| t.solo)
+        self.state.project.tracks.iter().any(mw_core::Track::soloed)
     }
 
     /// The MIDI strip is soloed (and playing).
@@ -551,15 +551,21 @@ impl Controller {
         self.midi.song.is_some() && self.midi.settings.as_ref().is_some_and(|s| s.solo)
     }
 
-    /// Per project track: heard now (not muted, not silenced by a soloed track or by the soloed MIDI strip). The
-    /// one rule for the engine's mix, the console's dimming, the timeline lanes, the diagnose report and the
-    /// remote/mini window.
+    /// Per project track: heard now (not muted, not silenced by a soloed track or by the soloed MIDI strip, and
+    /// while its parts play at least one of them on, 0.7.0). The one rule for the engine's mix, the console's
+    /// dimming, the timeline lanes, the diagnose report and the remote/mini window.
     pub fn tracks_heard(&self) -> Vec<bool> {
         let tracks = &self.state.project.tracks;
         let midi_solo = self.midi_solo();
+        let some_part = |t: &mw_core::Track| match (self.strip_source(t), t.shown_parts()) {
+            (mw_core::mixer::StripSource::Parts { .. }, Some(p)) => {
+                mw_core::mixer::Part::ALL.into_iter().any(|x| p.part_audible(x))
+            }
+            _ => true,
+        };
         (mw_core::mixer::audibility(tracks, self.state.listen).into_iter())
             .zip(tracks)
-            .map(|(a, t)| a && (!midi_solo || t.solo))
+            .map(|(a, t)| a && (!midi_solo || t.soloed()) && some_part(t))
             .collect()
     }
 

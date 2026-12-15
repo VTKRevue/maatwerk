@@ -263,6 +263,7 @@ pub(super) fn open_folder_in(
         a.cache_key = Some(key.clone());
         a.alignment_lag_frames = 0;
         a.stems_model = None;
+        a.stems_gain = None;
     }
     // Without a grid the app's controller starts `beats` on canonical.flac (ui::controller::analysis).
     let pending_grid = apply_grid_rule(&mut project, entry.as_ref(), GridMode::Open, &mut notices);

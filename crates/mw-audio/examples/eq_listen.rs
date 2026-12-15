@@ -51,6 +51,7 @@ fn mix(eq: Eq) -> MixSpec {
             gain_db: Some(0.0),
             channel: ChannelMode::Stereo,
             visible: true,
+            standby: false,
             eq,
         }],
         master_gain_db: -3.0,

@@ -258,8 +258,12 @@ pub fn script(path: &Path, body: &str) {
 
 /// A data folder under `dir` with fake analysis workers (shell scripts speaking protocol v1) as providers:
 /// `beats` answers 12 beats at 120 BPM from 0.5 s (with `slow` it never answers: it only stops on a cancel or
-/// EOF); `separate` copies its input to `vocals.flac`. A fake `uv` makes a fake venv, so `setup` works. With
-/// `installed` the environment counts as set up already.
+/// EOF); `separate` copies its input to `vocals.flac` (Demucs models), or with `model` `fv4_sw` returns the six
+/// stems (vocals = the input, the others 30 s of silence) with `gain` 0.5 (0.7.0); `split_vocals` returns
+/// `vocals_lead` = its vocals, `vocals_backing` = silence, and the `_dry` ones when it gets `vocals_dry`;
+/// `dereverb` returns `vocals_dry` = its vocals, and `vocals_lead_dry` = its lead, `vocals_backing_dry` = silence
+/// when it gets the parts. A fake `uv` makes a fake venv, so `setup` works. With `installed` the environment
+/// counts as set up already.
 #[cfg(unix)]
 pub fn fake_analysis(
     dir: &Path,
@@ -300,20 +304,78 @@ ID=$(printf '%s' "$req" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"#;
     } else {
         script(&beats, &format!("{id}\n{answer}"));
     }
+    let silence = dir.join("silence.flac");
+    crate::analysis::flac::write(&silence, &vec![0; 30 * 44_100 * 2], 2, 16, 44_100).unwrap();
+    let field = |k: &str| format!(r#"$(printf '%s' "$req" | sed -n 's/.*"{k}":"\([^"]*\)".*/\1/p')"#);
     let sep = dir.join("separate.sh");
     script(
         &sep,
         &format!(
             r#"{id}
-out=$(printf '%s' "$req" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p')
-inp=$(printf '%s' "$req" | sed -n 's/.*"input":"\([^"]*\)".*/\1/p')
+out={out}
+inp={inp}
+model={model}
 cp "$inp" "$out/vocals.flac"
-echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals":"vocals.flac"}},"sample_rate":44100}}}}'"#
+if [ "$model" = fv4_sw ]; then
+  for s in drums bass guitar piano other; do cp '{silence}' "$out/$s.flac"; done
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals":"vocals.flac","drums":"drums.flac","bass":"bass.flac","guitar":"guitar.flac","piano":"piano.flac","other":"other.flac"}},"sample_rate":44100,"gain":0.5}}}}'
+else
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals":"vocals.flac"}},"sample_rate":44100}}}}'
+fi"#,
+            out = field("out_dir"),
+            inp = field("input"),
+            model = field("model"),
+            silence = silence.display(),
+        ),
+    );
+    let split = dir.join("split.sh");
+    script(
+        &split,
+        &format!(
+            r#"{id}
+out={out}
+voc={voc}
+dry={dry}
+cp "$voc" "$out/lead.flac"
+cp '{silence}' "$out/backing.flac"
+if [ -n "$dry" ]; then
+  cp "$dry" "$out/lead_dry.flac"; cp '{silence}' "$out/backing_dry.flac"
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals_lead":"lead.flac","vocals_backing":"backing.flac","vocals_lead_dry":"lead_dry.flac","vocals_backing_dry":"backing_dry.flac"}},"sample_rate":44100}}}}'
+else
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals_lead":"lead.flac","vocals_backing":"backing.flac"}},"sample_rate":44100}}}}'
+fi"#,
+            out = field("out_dir"),
+            voc = field("vocals"),
+            dry = field("vocals_dry"),
+            silence = silence.display(),
+        ),
+    );
+    let dereverb = dir.join("dereverb.sh");
+    script(
+        &dereverb,
+        &format!(
+            r#"{id}
+out={out}
+voc={voc}
+lead={lead}
+cp "$voc" "$out/dry.flac"
+if [ -n "$lead" ]; then
+  cp "$lead" "$out/lead_dry.flac"; cp '{silence}' "$out/backing_dry.flac"
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals_dry":"dry.flac","vocals_lead_dry":"lead_dry.flac","vocals_backing_dry":"backing_dry.flac"}},"sample_rate":44100}}}}'
+else
+  echo '{{"v":1,"id":"'"$ID"'","result":{{"files":{{"vocals_dry":"dry.flac"}},"sample_rate":44100}}}}'
+fi"#,
+            out = field("out_dir"),
+            voc = field("vocals"),
+            lead = field("vocals_lead"),
+            silence = silence.display(),
         ),
     );
     let mut p = crate::analysis::providers::Providers::default();
     p.beats.command = vec!["/bin/sh".into(), beats.display().to_string()];
     p.separator.command = vec!["/bin/sh".into(), sep.display().to_string()];
+    p.split_vocals.command = vec!["/bin/sh".into(), split.display().to_string()];
+    p.dereverb.command = vec!["/bin/sh".into(), dereverb.display().to_string()];
     (dd, p)
 }
 

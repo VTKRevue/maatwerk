@@ -4,6 +4,7 @@
 
 mod audio;
 mod debug;
+mod device;
 mod engine;
 mod k2;
 mod loader;
@@ -202,18 +203,26 @@ pub fn mw_log(line: &str) {
     maatwerk::diag::global().push_recent(line.chars().take(2000).collect());
 }
 
-/// The app's host, the page's one `WebHost`: the loader (songs, originals, the store), the K2 worker, problem
+/// The app's host, the page's one `WebHost`: the loader (songs, tracks loaded later, the store), the K2 worker, problem
 /// reports (phase C), links and pages (phase D). The trait has no defaults (phase F): a new method is a compile
 /// error here until it is handled.
 struct PageHost;
 
 impl api::WebHost for PageHost {
-    fn request_song(&self, show_id: &str, key: &str) {
-        loader::request_song(show_id, key);
+    fn request_song(&self, show_id: &str, key: &str, limit_ram: bool) {
+        loader::request_song(show_id, key, limit_ram);
     }
 
-    fn request_original(&self, show_id: &str, key: &str) {
-        loader::request_original(show_id, key);
+    fn request_tracks(&self, show_id: &str, key: &str, ids: &[mw_core::TrackId]) {
+        loader::request_tracks(show_id, key, ids.to_vec());
+    }
+
+    fn ram_default(&self) -> bool {
+        device::limits_ram()
+    }
+
+    fn phone(&self) -> bool {
+        device::phone()
     }
 
     fn store(&self) -> std::rc::Rc<dyn Store> {
@@ -424,6 +433,7 @@ async fn run() -> Result<(), JsValue> {
     // The self-test starts from nothing in this browser: no songs, settings or sync state.
     if params.auto && !params.offline {
         selftest::clear_store();
+        selftest::set_ram(&params.pairs);
     }
     let canvas: web_sys::HtmlCanvasElement = document
         .get_element_by_id("mw-canvas")

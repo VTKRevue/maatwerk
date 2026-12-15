@@ -54,7 +54,7 @@ def _song_titles(show_keys):
 
 
 def overview(user: User) -> dict:
-    """What the page shows: per show the songs with an own copy, the EQ presets, keymap, last session and practice
+    """What the page shows: per show the songs with an own copy, the EQ presets, keymap, last session and play
     counts."""
     items = list(Item.objects.filter(user=user).defer("text").order_by("key"))
     songs = defaultdict(dict)  # show → song → {size, updated}
@@ -149,6 +149,5 @@ def remove_view(request):
     audit(user, "eigen", f"{user.full_name} verwijderde het eigen Maatwerk-account.")
     logout(request)
     remove_account(user)
-    messages.success(request, "Je Maatwerk-account en je eigen gegevens zijn verwijderd. Je account in Shiften "
-                              "blijft.")
+    messages.success(request, "Je Maatwerk-account en je eigen gegevens zijn verwijderd.")
     return redirect("privacy")

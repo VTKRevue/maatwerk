@@ -133,8 +133,8 @@ pub fn open(app: &mut MaatwerkApp, at: At) {
     });
     let speed = (c.state.project.playback.speed * 100.0).round() as u32;
     let tracks = c.mixer_tracks();
-    let muted: Vec<&mw_core::Track> = tracks.iter().copied().filter(|t| t.mute).collect();
-    let solo = tracks.iter().copied().find(|t| t.solo);
+    let muted: Vec<&mw_core::Track> = tracks.iter().copied().filter(|t| t.muted()).collect();
+    let solo = tracks.iter().copied().find(|t| t.soloed());
     let mix = (!muted.is_empty() || solo.is_some()).then(|| {
         let names: Vec<String> = muted.iter().map(|t| role_name(&t.role)).collect();
         let mut parts = Vec::new();
@@ -186,7 +186,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("link-kopieren"))
         .frame(theme::window_frame())
         .show(ctx, |ui| {
-            ui.set_width(480.0);
+            ui.set_width(theme::fit_w(ui.ctx(), 480.0));
             body(ui, d, &mut close);
             theme::window_title(ui, TITLE, Some(&mut open));
         });

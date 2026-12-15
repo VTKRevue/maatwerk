@@ -14,6 +14,10 @@ use crate::facade::ClickLevel;
 
 /// Gain and matrix ramps take this long (DESIGN §4.1: "RT ramps gains over 10 ms").
 pub const RAMP_MS: f64 = 10.0;
+/// A track's gain to or from silence takes this long (mute, solo, and a strip switching between its variants,
+/// "reverb uit" or a part: two tracks crossfading, 0.7 laptop test). Linear: the variants are correlated, so
+/// their sum keeps its level.
+pub const XFADE_MS: f64 = 25.0;
 /// Epoch fades and loop-seam crossfades (DESIGN §4.1, §4.4).
 pub const FADE_MS: f64 = 5.0;
 /// Soft-clip ceiling: −1 dBFS.
@@ -111,6 +115,12 @@ impl Ramp {
     #[inline]
     pub fn value(&self) -> f32 {
         self.cur
+    }
+
+    /// Where it is heading (its value when steady).
+    #[inline]
+    pub fn target(&self) -> f32 {
+        self.target
     }
 
     /// True while the value is exactly 0 and not moving.

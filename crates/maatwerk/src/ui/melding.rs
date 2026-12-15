@@ -392,7 +392,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     egui::Modal::new(Id::unique("melding"))
         .frame(theme::window_frame())
         .show(ctx, |ui| {
-            ui.set_width(540.0);
+            ui.set_width(theme::fit_w(ui.ctx(), 540.0));
             match m.phase.clone() {
                 Phase::Sent(id) => {
                     ui.label(RichText::new(match kind {

@@ -858,7 +858,7 @@ fn the_top_bar_names_what_runs_again() {
     assert!(
         has_toast(
             &c,
-            "met het model goed (htdemucs_ft), ±15 min (afhankelijk van de computer)"
+            "met het model goed: 6 sporen (ook gitaar en piano), ±1 uur (afhankelijk van de computer)"
         ),
         "{:?}",
         c.toasts
@@ -1097,7 +1097,7 @@ fn a_separation_again_resumes_when_its_song_is_reopened() {
     let (mut c, _probe, root) = analysed(d.path());
     let key_a = key(&c);
     let model = |c: &Controller| c.state.project.analysis.as_ref().unwrap().stems_model.clone();
-    assert_eq!(model(&c).as_deref(), Some("htdemucs_ft"));
+    assert_eq!(model(&c).as_deref(), Some("fv4_sw"));
     let finishing = c.analysis.providers.separator.command.clone();
     endless_separation(d.path(), &mut c.analysis.providers);
     c.settings.separation_model = SeparationModel::Fast;
@@ -1275,4 +1275,307 @@ fn a_ctrl_drag_keeps_the_later_bands_and_a_drag_in_a_band_drops_only_that_one() 
     let mut d = d0.clone();
     d.drag(near(61.0), near(61.0) + 0.4, true).unwrap();
     assert_eq!(kept(&d), vec![(20.0, 22.0), (120.0, 121.5)]);
+}
+
+// ------------------------------------------------------------------------------------------ 0.7.0
+
+fn track_roles(c: &Controller) -> Vec<String> {
+    (c.state.project.tracks.iter())
+        .map(|t| t.role.as_str().to_owned())
+        .collect()
+}
+
+fn loaded(c: &Controller, id: &str) -> bool {
+    c.loaded_tracks.iter().any(|t| t.as_str() == id)
+}
+
+/// The default model (`fv4_sw`): six tracks in mixer order (no variants: those are the vocal extras), the stem
+/// gain in the project.
+#[test]
+fn six_stems_load_with_the_gain() {
+    let d = temp_dir("ana");
+    let (c, _, _) = analysed(d.path());
+    assert_eq!(
+        track_roles(&c),
+        ["original", "vocals", "drums", "bass", "guitar", "piano", "other"]
+    );
+    assert!(loaded(&c, "guitar") && !loaded(&c, "vocals~dry"));
+    let lanes: Vec<String> = (crate::ui::timeline::lanes(&c).iter())
+        .map(|l| l.id.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        lanes,
+        ["vocals", "drums", "bass", "guitar", "piano", "other"],
+        "no lane for a variant"
+    );
+    let a = c.state.project.analysis.as_ref().unwrap();
+    assert_eq!(
+        (a.stems_model.as_deref(), a.stems_gain),
+        (Some("fv4_sw"), Some(0.5))
+    );
+    // No parts yet, no dry vocals: both vocal extras are offered, the parts row is not.
+    assert_eq!(c.parts_track(), None);
+    assert_eq!(c.redo_disabled(Redo::Split), None);
+    assert_eq!(c.redo_disabled(Redo::Dereverb), None);
+}
+
+/// ☰ "Reverb uit toevoegen…": the dereverb runs (never by itself), the dry vocals load with the next stems load
+/// as the engine track `vocals~dry` (no track, no lane), "reverb uit" stays off, a toast says so; then the row
+/// says why it cannot run again. A split afterwards also makes the dry parts.
+#[test]
+fn adding_reverb_uit_loads_the_dry_vocals() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    c.redo_analysis(Redo::Dereverb);
+    assert!(has_toast(&c, DEREVERB_TIME), "{:?}", c.toasts);
+    assert!(c.analysis_busy());
+    tick_until(&mut c, "the dry vocals", |c| {
+        loaded(c, "vocals~dry") && !c.loading() && !c.analysis_busy()
+    });
+    assert!(has_toast(&c, DEREVERB_DONE), "{:?}", c.toasts);
+    assert!(!has_toast(&c, SPLIT_DONE), "{:?}", c.toasts);
+    let vocals = TrackId::new("vocals");
+    let v = c.state.project.tracks.iter().find(|t| t.id == vocals).unwrap();
+    assert!(!v.dry, "the button is there, off");
+    assert!(c.variant_loaded(&vocals, Variant::Dry));
+    assert_eq!(crate::ui::timeline::lanes(&c).len(), 6, "no lane for a variant");
+    assert_eq!(
+        c.redo_disabled(Redo::Dereverb),
+        Some("Dit nummer heeft al reverb uit")
+    );
+    assert_eq!(missing_jobs(c.song_entry().as_ref()), Vec::<Job>::new());
+    // The split now masks the dry vocals too: all four parts.
+    c.redo_analysis(Redo::Split);
+    tick_until(&mut c, "the parts", |c| {
+        c.parts_track().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    for v in ["dry", "lead", "backing", "lead_dry", "backing_dry"] {
+        assert!(loaded(&c, &format!("vocals~{v}")), "{v}");
+    }
+}
+
+/// The top bar while the dereverb runs.
+#[test]
+fn the_dereverb_names_itself_in_the_top_bar() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    let endless = d.path().join("dereverb-endless.sh");
+    script(
+        &endless,
+        "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         echo '{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.25,\"message\":\"galm\"}'\n\
+         while read line; do case \"$line\" in *cancel*) exit 0;; esac; done",
+    );
+    c.analysis.providers.dereverb.command = vec!["/bin/sh".into(), endless.display().to_string()];
+    c.redo_analysis(Redo::Dereverb);
+    tick_until(&mut c, "dereverbing", |c| {
+        (c.analysis_status()).is_some_and(|s| s.text == "Reverb uit berekenen: 25 %")
+    });
+    c.cancel_analysis();
+    tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+}
+
+/// ☰ "Zang splitsen…": the split runs (never by itself), its parts load with the next stems load and are shown
+/// (the maker's choice, saved), with a toast; then the row says why it cannot run again.
+#[test]
+fn splitting_the_vocals_shows_the_parts() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    let undo = c.history.undo_len();
+    c.redo_analysis(Redo::Split);
+    assert!(has_toast(&c, SPLIT_TIME), "{:?}", c.toasts);
+    assert!(c.analysis_busy());
+    tick_until(&mut c, "the parts", |c| {
+        c.parts_track().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    assert!(loaded(&c, "vocals~lead") && loaded(&c, "vocals~backing"));
+    assert!(!loaded(&c, "vocals~lead_dry"), "no dry vocals to mask");
+    let vocals = TrackId::new("vocals");
+    assert_eq!(c.parts_track(), Some(vocals.clone()));
+    assert!(c.parts_shown(&vocals));
+    assert!(has_toast(&c, SPLIT_DONE), "{:?}", c.toasts);
+    assert_eq!(c.history.undo_len(), undo, "not undoable");
+    assert!(c.dirty_since.is_some(), "saved with the song");
+    assert_eq!(c.redo_disabled(Redo::Split), Some("De zang is al gesplitst"));
+    // "Lead en backing tonen" off: the parts stay, only not shown.
+    c.mixer(MixerCmd::SetPartsShown {
+        track: vocals.clone(),
+        on: false,
+    });
+    assert!(!c.parts_shown(&vocals) && c.parts_track().is_some());
+    // The split is never queued by itself (reopening the song does not run it).
+    assert_eq!(missing_jobs(c.song_entry().as_ref()), Vec::<Job>::new());
+}
+
+/// The split needs the vocals stem of a separation, and a single file.
+#[test]
+fn the_split_needs_separated_vocals() {
+    let d = temp_dir("ana");
+    let wav = d.path().join("lied.wav");
+    noise_wav(&wav);
+    let (dd, providers) = fake_analysis(d.path(), true, true);
+    let root = d.path().join("cache");
+    let (mut c, _) = ctrl();
+    open_with_analysis(&mut c, &wav, &root, dd, providers);
+    assert_eq!(
+        c.redo_disabled(Redo::Split),
+        Some("De analyse van dit nummer loopt al")
+    );
+    c.cancel_analysis();
+    tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+    for what in [Redo::Split, Redo::Dereverb] {
+        assert_eq!(
+            c.redo_disabled(what),
+            Some("Scheid eerst de sporen: dit nummer heeft nog geen zangspoor")
+        );
+    }
+}
+
+/// A separation again (here into 4 stems with Demucs): guitar and piano go with their mixer state, the vocals
+/// strip's "reverb uit" and parts start over, the variants and the gain go.
+#[test]
+fn a_separation_again_resets_the_vocals_and_drops_tracks_without_stems() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    c.redo_analysis(Redo::Dereverb);
+    tick_until(&mut c, "the dry vocals", |c| {
+        loaded(c, "vocals~dry") && !c.loading() && !c.analysis_busy()
+    });
+    c.redo_analysis(Redo::Split);
+    tick_until(&mut c, "the parts", |c| {
+        c.parts_track().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    let vocals = TrackId::new("vocals");
+    let v = (c.state.project.tracks.iter_mut())
+        .find(|t| t.id == vocals)
+        .unwrap();
+    v.dry = true;
+    v.gain_db = -3.0;
+    c.settings.separation_model = SeparationModel::Good;
+    c.redo_analysis(Redo::Stems);
+    tick_until(&mut c, "the new stems", |c| {
+        c.state.project.analysis.as_ref().unwrap().stems_model.as_deref() == Some("htdemucs_ft")
+            && !c.loading()
+            && !c.analysis_busy()
+    });
+    // The fake Demucs gives only vocals.
+    assert_eq!(track_roles(&c), ["original", "vocals"]);
+    let v = c.state.project.tracks.iter().find(|t| t.id == vocals).unwrap();
+    assert!(!v.dry && v.parts.is_none(), "{v:?}");
+    assert_eq!(v.gain_db, -3.0, "the fader stays");
+    assert!(!c.loaded_tracks.iter().any(|t| t.as_str().contains('~')));
+    assert!(!loaded(&c, "guitar"));
+    assert_eq!(c.state.project.analysis.as_ref().unwrap().stems_gain, None);
+    assert_eq!(c.redo_disabled(Redo::Split), None, "it can be split again");
+    assert_eq!(c.redo_disabled(Redo::Dereverb), None);
+}
+
+/// Like a separation, a split stops when another song opens and resumes when its song is opened again.
+#[test]
+fn a_split_resumes_when_its_song_is_reopened() {
+    let d = temp_dir("ana");
+    let (mut c, _probe, root) = analysed(d.path());
+    let key_a = key(&c);
+    let finishing = c.analysis.providers.split_vocals.command.clone();
+    let split = d.path().join("split-endless.sh");
+    script(
+        &split,
+        "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         echo '{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.25,\"message\":\"karaoke\"}'\n\
+         while read line; do case \"$line\" in *cancel*) exit 0;; esac; done",
+    );
+    c.analysis.providers.split_vocals.command = vec!["/bin/sh".into(), split.display().to_string()];
+    c.redo_analysis(Redo::Split);
+    tick_until(&mut c, "splitting", |c| {
+        (c.analysis_status()).is_some_and(|s| s.text == "Zang splitsen: 25 %")
+    });
+    c.analysis.providers.split_vocals.command = finishing;
+    let wav_b = d.path().join("ander.wav");
+    other_noise_wav(&wav_b);
+    reopen(&mut c, &wav_b, &root);
+    tick_until(&mut c, "B analysed", |c| {
+        c.state.grid().is_some() && !c.analysis_busy() && !c.loading()
+    });
+    assert!(c.parts_track().is_none());
+    reopen(&mut c, &d.path().join("lied.wav"), &root);
+    assert!(c.analysis_has(&key_a), "queued again");
+    tick_until(&mut c, "the parts", |c| {
+        c.parts_track().is_some() && !c.loading() && !c.analysis_busy()
+    });
+    assert!(c.parts_shown(&TrackId::new("vocals")));
+}
+
+/// Review 0.7: closing the app asks during any heavy job, with a text per job: a first separation starts over by
+/// itself (`tests_analysis`), a re-run and the vocal extras are started again from the menu.
+#[test]
+fn closing_asks_during_any_heavy_job_with_its_own_text() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    assert_eq!(c.close_question(), None);
+    let endless = d.path().join("endless.sh");
+    script(
+        &endless,
+        "read req\nID=$(printf '%s' \"$req\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+         echo '{\"v\":1,\"id\":\"'\"$ID\"'\",\"progress\":0.25,\"message\":\"bezig\"}'\n\
+         while read line; do case \"$line\" in *cancel*) exit 0;; esac; done",
+    );
+    let cmd = vec!["/bin/sh".into(), endless.display().to_string()];
+    let p = &mut c.analysis.providers;
+    p.dereverb.command = cmd.clone();
+    p.split_vocals.command = cmd.clone();
+    p.separator.command = cmd;
+    for (what, text) in [
+        (
+            Redo::Dereverb,
+            format!("Reverb uit berekenen is bezig (25 %). {CLOSE_START_AGAIN}"),
+        ),
+        (
+            Redo::Split,
+            format!("Zang splitsen is bezig (25 %). {CLOSE_START_AGAIN}"),
+        ),
+        (
+            Redo::Stems,
+            format!(
+                "Sporen opnieuw scheiden is bezig (25 %). Afsluiten stopt het; je kan het opnieuw starten in het menu \
+                 → {REDO_STEMS}"
+            ),
+        ),
+    ] {
+        c.redo_analysis(what);
+        tick_until(&mut c, &text, |c| {
+            c.close_question().as_deref() == Some(text.as_str())
+        });
+        c.cancel_analysis();
+        tick_until(&mut c, "stopped", |c| !c.analysis_busy());
+        assert_eq!(c.close_question(), None);
+    }
+}
+
+/// Review 0.7: a stems load that fails forgets the vocal extras it was loading (no "klaar" toast with a later
+/// load).
+#[test]
+fn a_failed_stems_load_forgets_the_extras_it_was_loading() {
+    let d = temp_dir("ana");
+    let (mut c, _, _) = analysed(d.path());
+    c.analysis.loading_extras = vec![Job::SplitVocals];
+    assert!(c.spawn_loader(LoadKind::Stems, "Sporen".into(), |_| {
+        Err(anyhow::anyhow!("kapot"))
+    }));
+    tick_until(&mut c, "failed", |c| !c.loading());
+    assert!(has_toast(&c, "Sporen laden mislukt"), "{:?}", c.toasts);
+    assert!(c.analysis.loading_extras.is_empty());
+}
+
+/// The texts that point at "het menu → Sporen…" can be drawn ("☰" cannot: no font has it).
+#[test]
+fn the_menu_route_in_the_texts_can_be_drawn() {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install_fonts(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+    out.textures_delta.clear();
+    let font = egui::FontId::proportional(14.0);
+    for text in [CLOSE_START_AGAIN, REDO_STEMS_EXTRAS, SPLIT_DONE, DEREVERB_DONE] {
+        assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, text)), "{text}");
+    }
+    assert!(!ctx.fonts_mut(|f| f.has_glyph(&font, '☰')));
 }

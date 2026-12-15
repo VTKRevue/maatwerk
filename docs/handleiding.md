@@ -2,8 +2,8 @@
 
 Maatwerk helpt je om een nummer uit te schrijven: je hoort het trager, in een lus, per instrument apart, en je
 ziet altijd in welke maat je zit. Wie de partituren voor de revue klaarzet, stuurt je een **pakket** met de
-nummers: de opname, de losse sporen (zang, drums, bas, de rest), het maatrooster en de secties. Jij opent het en
-kan meteen beginnen.
+nummers: de opname, de losse sporen (zang, drums, bas, gitaar, piano en de rest), het maatrooster en de secties.
+Jij opent het en kan meteen beginnen.
 
 Je hebt nooit met Transcribe! of een gelijkaardig programma gewerkt? Geen probleem: begin bij "Een pakket
 openen" en "Afspelen en vertragen". De rest lees je als je het nodig hebt.
@@ -63,23 +63,49 @@ de snelheid, je gekoppelde partituur) blijft staan.
 
 ## Zelf een nummer analyseren
 
-Met een pakket heb je dit niet nodig: de sporen en het rooster zitten erin. Open je zelf een nummer (een mp3,
-wav of flac via ☰ → **Openen…**), dan kan Maatwerk de maten tellen en de sporen scheiden (zang, drums, bas, de
-rest). Daarvoor zijn eerst extra onderdelen nodig.
+Met een pakket heb je dit niet nodig: de sporen, het rooster en de extra's (reverb uit, lead en backing) zitten
+erin. Open je zelf een nummer (een mp3, wav of flac via ☰ → **Openen…**), dan kan Maatwerk de maten tellen en de
+sporen scheiden. Daarvoor zijn eerst extra onderdelen nodig.
 
-1. Open het nummer. Bovenaan verschijnt "Analyse op deze computer: eenmalig installeren (±0,7 GB downloaden)".
-2. Klik **Analyse installeren…**. Maatwerk vraagt eerst: **"Onderdelen voor de analyse downloaden? ±0,7 GB"**,
-   met de schijfruimte die nodig is. Pas als je op **Downloaden en installeren** klikt, wordt er iets gedownload.
-   Liever later? Klik **Annuleren** of **Niet nu**; het menu (☰) en de Instellingen bieden het later opnieuw aan.
-3. Het downloaden en installeren duurt enkele minuten; je ziet de voortgang bovenaan. Daarna neemt de analyse
-   ±1,5 GB schijfruimte in (een eigen Python met PyTorch, Demucs en beat_this, en de modellen), plus ±150 MB per
-   geanalyseerd nummer.
-4. Vanaf dan telt Maatwerk bij elk nieuw nummer eerst de maten (±1–2 minuten) en scheidt het daarna de sporen
-   (±15 minuten per nummer, afhankelijk van de computer), op de achtergrond: afspelen blijft gewoon werken.
-   Stoppen kan via ☰ → **Analyse stoppen**.
-5. Opnieuw nodig? ☰ → **Rooster opnieuw bepalen…** telt de maten opnieuw uit de opname en vervangt je rooster,
+1. Open het nummer. Bovenaan verschijnt "Analyse op deze computer: eenmalig installeren" met de knop **Analyse
+   installeren…** (en **Niet nu**).
+2. Klik **Analyse installeren…**. Maatwerk vraagt eerst **"Hoe wil je de sporen scheiden?"**:
+   - **goed: 6 sporen (ook gitaar en piano)**: zang, drums, bas, gitaar, piano en de rest. Het beste resultaat,
+     maar traag: ±1 uur per nummer op een laptop. ±2,0 GB downloaden, ±2,8 GB op de schijf.
+   - **snel: 4 sporen (zang, drums, bas, rest)**: ±15 minuten per nummer. ±0,7 GB downloaden, ±1,5 GB op de
+     schijf.
+
+   Je keuze kan je later wijzigen in **Instellingen…** → "Sporen scheiden" (daar staat ook "snelst: 4 sporen,
+   minder goed"); een model dat nog niet gebruikt werd, wordt dan bij het volgende scheiden eerst gedownload.
+3. Daaronder: **"Onderdelen voor de analyse downloaden?"** met hoeveel. Pas als je op **Downloaden en
+   installeren** klikt, wordt er iets gedownload. Liever later? Klik **Annuleren** of **Niet nu**; het menu (☰) en
+   de Instellingen bieden het later opnieuw aan.
+4. Het downloaden en installeren duurt enkele minuten; je ziet de voortgang bovenaan. Daarna komt er per
+   geanalyseerd nummer nog ±150 MB bij.
+5. Vanaf dan telt Maatwerk bij elk nieuw nummer eerst de maten (±1–2 minuten) en scheidt het daarna de sporen, op
+   de achtergrond: afspelen blijft gewoon werken. Stoppen kan via ☰ → **Analyse stoppen**. Open je intussen een
+   ander nummer, dan gaat dat voor; kom je terug, dan begint het scheiden opnieuw.
+6. Opnieuw nodig? ☰ → **Rooster opnieuw bepalen…** telt de maten opnieuw uit de opname en vervangt je rooster,
    ook als je het bewerkt hebt (Ctrl + Z brengt het vorige terug). ☰ → **Sporen opnieuw scheiden…** maakt de
-   sporen opnieuw, met het model uit de Instellingen; de oude blijven tot de nieuwe klaar zijn. Beide vragen eerst.
+   sporen opnieuw, met het model uit de Instellingen; de oude blijven tot de nieuwe klaar zijn. Reverb uit en
+   lead/backing van dat nummer verdwijnen dan; je kan ze daarna opnieuw toevoegen. Beide vragen eerst.
+
+**Reverb uit en lead/backing toevoegen** (bij een nummer waarvan Maatwerk zelf de sporen scheidde, niet bij een
+map met losse sporen): ☰ → **Sporen…**, onder het kopje **"Voor de band (gaat mee in het pakket)"**:
+
+- **Reverb uit toevoegen…** rekent de zang zonder galm uit: ±30–40 minuten op een laptop (±12 minuten op een
+  snelle pc). De eerste keer downloadt Maatwerk daarvoor nog ±0,9 GB.
+- **Zang splitsen in lead en backing…** splitst de zang: ±1 uur op een laptop (±25 minuten op een snelle pc). De
+  eerste keer nog ±0,2 GB downloaden.
+
+Beide vragen eerst, lopen op de achtergrond en zeggen het als ze klaar zijn. Daarna staat op die plaats een
+vinkje: **Reverb uit aanbieden** (het knopje "reverb uit" op de zangstrook) en **Lead en backing tonen** (het
+smalle pijltje ▸ rechts op de zangstrook, met de faders "Lead" en "Backing"). Na het toevoegen staan die vinkjes
+aan (reverb uit zelf staat nog uit: je zet het aan wanneer je wil). Vink je ze uit, dan verdwijnen het knopje of
+lead en backing, voor jou
+en voor wie een pakket van je krijgt: maak je zelf een pakket voor de band, dan beslis je met die vinkjes per
+nummer wat de band krijgt. Bij een nummer uit een pakket staat dit kopje er niet: daar besliste wie het pakket
+maakte.
 
 Alles staat in de datamap van Maatwerk: op Windows `%LOCALAPPDATA%\maatwerk`, op Linux `~/.local/share/maatwerk`.
 
@@ -95,8 +121,10 @@ Op Windows is de analyse nog **experimenteel**: ze is daar nog niet getest. Werk
 - **Tijdlijn** in het midden. Van boven naar onder: de strook **LOOPS** (je bewaarde loops), de liniaal met de
   **maatnummers**, de **secties** (Intro, Verse 1, Chorus, …) en de **markers**. De verticale lijn is de
   afspeellijn. Scrollen = in- en uitzoomen; slepen in het onderste deel = verschuiven.
-- **Mixer** onderaan: per spoor (zang, drums, bas, rest) een schuifregelaar, **M** (dempen) en **S** (solo:
-  enkel dit spoor), een knopje voor stereo/mono/links/rechts en een EQ. Rechts de klik en het totaal (master).
+- **Mixer** onderaan: per spoor (zang, drums, bas, gitaar, piano, rest; bij sommige nummers enkel zang, drums,
+  bas en rest) een schuifregelaar, **M** (dempen) en **S** (solo: enkel dit spoor), een knopje voor
+  stereo/mono/links/rechts en een EQ. Rechts de klik en het totaal (master). Op de zangstrook staan soms nog
+  **reverb uit** en **▸ lead en backing** (zie "Reverb uit, lead en backing").
 - **Klavier** (toets **P**): klik op een toets om de toon te horen. Erboven zie je welke tonen er in een spoor
   klinken: de sterkste staan in het oranje, met hun naam. Kies links welk spoor.
 - **Notities en markers** rechtsonder, naast de mixer (in een klein venster: menu → "Notities en markers…").
@@ -116,6 +144,24 @@ Op Windows is de analyse nog **experimenteel**: ze is daar nog niet getest. Werk
 - **Klik** (metronoom): toets **K**. Shift + K kiest de tikken ertussen (8sten, triolen, 16den).
 - **Eén instrument beter horen**: klik op **S** bij dat spoor (solo), of Alt + 1, 2, 3, … voor het eerste,
   tweede, derde spoor. Alt + 0 zet alles terug aan.
+
+## Reverb uit, lead en backing
+
+Bij sommige nummers geeft wie het pakket maakte twee extra's mee op de zangstrook. Ze laden mee met het nummer,
+dus ze werken meteen.
+
+- **reverb uit** (het kleine knopje naast stereo/mono, onder het EQ-lampje): de zang zonder galm. Handig bij
+  nummers met veel reverb, om de woorden of de melodie beter te horen. Het knopje licht op als het aan staat; klik
+  nog eens om de gewone zang terug te krijgen. Volume, EQ, dempen en solo van de zang werken gewoon verder.
+- **▸ lead en backing** (het smalle pijltje rechts op de zangstrook, naast de schuifregelaar): de zang apart als
+  **Lead** (de hoofdzang) en **Backing** (de achtergrondzang). Klik erop en de zangstrook wordt breder, met twee
+  smalle schuifregelaars erbij, elk met een eigen volume, **M** en **S**: bijvoorbeeld enkel de backing horen, of
+  de lead stiller zetten. Het pijltje (nu ◂) klapt ze weer dicht. De zangfader blijft het volume van de zang als
+  geheel; EQ en reverb uit gelden voor beide. Een bolletje op het pijltje zegt dat er bij lead of backing iets
+  niet op standaard staat, ook als ze dichtgeklapt zijn. Alt + 0 zet ook hun M en S terug uit.
+
+Staan ze er niet, dan heeft het nummer ze niet. Zelf toevoegen kan bij een nummer dat je zelf analyseert (zie
+"Zelf een nummer analyseren").
 
 ## Loops
 

@@ -10,11 +10,12 @@
 //!
 //! - `settings.toml`: top-level keys, one table ([`FIELDS`]: key, kind, range; the default is
 //!   [`Settings::default`]'s) for reading and writing: `output_latency_ms`, `piano_gain_db`, `mini_open`,
-//!   `global_shortcuts`, `piano_follows_pitch`, `separation_model = "htdemucs_ft"`, `cache_max_gb`, and for MIDI
+//!   `global_shortcuts`, `piano_follows_pitch`, `separation_model = "fv4_sw"` (or `"htdemucs_ft"`, `"htdemucs"`), `cache_max_gb`, and for MIDI
 //!   `k2_source = "live"` / `"maat"` / `"loop"`, `k2_speed = "snel"` / `"normaal"` / `"nauwkeurig"` and
 //!   `k2_clean` (the spectrum above the piano, K2: "opgekuist" when true), and for MIDI meespelen (MS1) `musescore` (one program, `"~/bin/mscore"`, never split at spaces, or a list,
 //!   `["flatpak", "run", "org.musescore.MuseScore"]`; also set in the settings window) and `soundfont = "…"`; a
-//!   leading `~/` is the home folder; `update_check` (look for a newer version on GitHub once a day). A key is
+//!   leading `~/` is the home folder; `update_check` (look for a newer version on GitHub once a day);
+//!   `ram_beperken` (the browser version only: "RAM-gebruik beperken", absent = the device's default). A key is
 //!   only added once it differs from the default.
 //! - `keymap.toml`: one table, `[bindings]`: action id → list of chords, only for actions that differ from
 //!   the defaults (`"loop.toggle" = ["J"]`; an empty list unbinds).
@@ -100,6 +101,11 @@ pub struct Settings {
     /// The rondleiding was offered (answered either way) or run (web extras phase E): not offered again. The browser
     /// version keeps this in the synced `oefenen.json` instead (`settings.toml` is per device there).
     pub rondleiding: bool,
+    /// "RAM-gebruik beperken" (the browser version only, after 0.7.0 R2; `settings.toml` is per browser there):
+    /// variant stems load only once the mix plays them, one stem decodes at a time. `None` (absent): the device's
+    /// default (on for a phone or a device with little memory); only the user's choice is written. The desktop
+    /// never shows or uses it.
+    pub ram_beperken: Option<bool>,
 }
 
 /// `k2_source`: what the spectrum above the piano covers (K2).
@@ -171,43 +177,118 @@ impl K2Speed {
     }
 }
 
-/// `separation_model`: the Demucs model of the `separate` job.
+/// `separation_model`: the model of the `separate` job (DESIGN "Changes in 0.7.0").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SeparationModel {
-    /// `htdemucs_ft`: the best stems, ±4× slower (the workstation pipeline's model).
+    /// `fv4_sw`: FV4 vocals, then BS-Roformer SW: 6 stems; slow.
     #[default]
+    Best,
+    /// `htdemucs_ft`: Demucs, 4 stems.
     Good,
-    /// `htdemucs`: faster, slightly worse stems.
+    /// `htdemucs`: Demucs light, 4 stems, ±4× faster than `htdemucs_ft`.
     Fast,
 }
 
+/// The figures of each model, in one place (DESIGN §6.5). `fv4_sw` from the workstation's measurements (0.7.0
+/// review: separating ±7,3× the song's length with 4 threads, a laptop ±3× slower; download ±2,0 GB, disk
+/// ±2,8 GB; stems ±60–80 MB + canonical ±30 MB per song, the extras ±50 MB).
+struct ModelFacts {
+    model: SeparationModel,
+    /// The value in `settings.toml` and the worker's `params.model`.
+    name: &'static str,
+    label: &'static str,
+    /// Separating one song on a laptop.
+    duration: &'static str,
+    /// The installation with this model: download (packages, Python, beat_this, this model) and disk space.
+    setup_download: &'static str,
+    setup_disk: &'static str,
+    /// The analysis cache of one song (canonical, stems).
+    song_cache: &'static str,
+    /// The model alone, downloaded by its first separation when it is chosen after the installation.
+    model_download: &'static str,
+}
+
+const MODELS: [ModelFacts; 3] = [
+    ModelFacts {
+        model: SeparationModel::Best,
+        name: "fv4_sw",
+        label: "goed: 6 sporen (ook gitaar en piano)",
+        duration: "±1 uur",
+        setup_download: "±2,0 GB",
+        setup_disk: "±2,8 GB",
+        song_cache: "±150 MB (±50 MB meer met reverb uit en lead/backing)",
+        model_download: "±1,6 GB",
+    },
+    ModelFacts {
+        model: SeparationModel::Good,
+        name: "htdemucs_ft",
+        label: "snel: 4 sporen (zang, drums, bas, rest)",
+        duration: "±15 min",
+        setup_download: "±0,7 GB",
+        setup_disk: "±1,5 GB",
+        song_cache: "±150 MB",
+        model_download: "±340 MB",
+    },
+    ModelFacts {
+        model: SeparationModel::Fast,
+        name: "htdemucs",
+        label: "snelst: 4 sporen, minder goed",
+        duration: "±4 min",
+        setup_download: "±0,4 GB",
+        setup_disk: "±1,2 GB",
+        song_cache: "±150 MB",
+        model_download: "±85 MB",
+    },
+];
+
 impl SeparationModel {
-    /// Both, in menu order.
-    pub const ALL: [SeparationModel; 2] = [SeparationModel::Good, SeparationModel::Fast];
+    /// All, in menu order.
+    pub const ALL: [SeparationModel; 3] = [
+        SeparationModel::Best,
+        SeparationModel::Good,
+        SeparationModel::Fast,
+    ];
 
-    /// The Demucs model name (the value in `settings.toml`).
+    fn facts(self) -> &'static ModelFacts {
+        MODELS
+            .iter()
+            .find(|f| f.model == self)
+            .expect("every model has its facts")
+    }
+
+    /// The model name (the value in `settings.toml`, the worker's `params.model`).
     pub fn model(self) -> &'static str {
-        match self {
-            SeparationModel::Good => "htdemucs_ft",
-            SeparationModel::Fast => "htdemucs",
-        }
+        self.facts().name
     }
 
-    /// Dutch label for the settings window.
+    /// Dutch label (Instellingen, the installation window, the redo confirmation).
     pub fn label(self) -> &'static str {
-        match self {
-            SeparationModel::Good => "goed (htdemucs_ft)",
-            SeparationModel::Fast => "snel (htdemucs)",
-        }
+        self.facts().label
     }
 
-    /// How long separating one song takes on a laptop (DESIGN §6.5; the confirmation of "Sporen opnieuw
-    /// scheiden…").
+    /// How long separating one song takes on a laptop (the confirmation of "Sporen opnieuw scheiden…").
     pub fn duration(self) -> &'static str {
-        match self {
-            SeparationModel::Good => "±15 min",
-            SeparationModel::Fast => "±4 min",
-        }
+        self.facts().duration
+    }
+
+    /// What the installation downloads with this model.
+    pub fn setup_download(self) -> &'static str {
+        self.facts().setup_download
+    }
+
+    /// Disk space of the installation with this model.
+    pub fn setup_disk(self) -> &'static str {
+        self.facts().setup_disk
+    }
+
+    /// The analysis cache of one song with this model.
+    pub fn song_cache(self) -> &'static str {
+        self.facts().song_cache
+    }
+
+    /// What this model alone downloads when it is first used after the installation.
+    pub fn model_download(self) -> &'static str {
+        self.facts().model_download
     }
 
     /// From a model name.
@@ -222,7 +303,7 @@ impl Default for Settings {
             output_latency_ms: 0.0,
             piano_gain_db: -12.0,
             mini_open: false,
-            separation_model: SeparationModel::Good,
+            separation_model: SeparationModel::Best,
             cache_max_gb: crate::analysis::cache::DEFAULT_MAX_GB,
             global_shortcuts: true,
             piano_follows_pitch: true,
@@ -233,6 +314,7 @@ impl Default for Settings {
             k2_clean: true,
             update_check: true,
             rondleiding: false,
+            ram_beperken: None,
         }
     }
 }
@@ -244,6 +326,8 @@ enum Kind {
     Number(RangeInclusive<f64>),
     /// `true` or `false`.
     Bool,
+    /// `true` or `false`, or absent (the default decides elsewhere).
+    MaybeBool,
     /// One of these strings.
     Choice(&'static [&'static str]),
     /// A path; empty means none, a leading `~/` is the home folder.
@@ -253,11 +337,12 @@ enum Kind {
     Command,
 }
 
-/// A value of `settings.toml`; `Text(None)` and `List(None)` are no line.
+/// A value of `settings.toml`; `Text(None)`, `List(None)` and `MaybeBool(None)` are no line.
 #[derive(Debug, Clone, PartialEq)]
 enum Val {
     Num(f64),
     Bool(bool),
+    MaybeBool(Option<bool>),
     Text(Option<String>),
     List(Option<Vec<String>>),
 }
@@ -270,6 +355,7 @@ impl Kind {
                 .filter(|v| v.is_finite())
                 .map(|v| Val::Num(v.clamp(*r.start(), *r.end()))),
             Kind::Bool => item.as_bool().map(Val::Bool),
+            Kind::MaybeBool => item.as_bool().map(|b| Val::MaybeBool(Some(b))),
             Kind::Choice(options) => (item.as_str())
                 .filter(|s| options.contains(s))
                 .map(|s| Val::Text(Some(s.to_owned()))),
@@ -291,7 +377,7 @@ impl Kind {
     fn expected(&self) -> String {
         match self {
             Kind::Number(_) => "een getal".to_owned(),
-            Kind::Bool => "true of false".to_owned(),
+            Kind::Bool | Kind::MaybeBool => "true of false".to_owned(),
             Kind::Choice(options) => options
                 .iter()
                 .map(|o| format!("\"{o}\""))
@@ -318,6 +404,13 @@ impl Val {
         }
     }
 
+    fn maybe_bool(self) -> Option<bool> {
+        match self {
+            Val::MaybeBool(b) => b,
+            _ => unreachable!("a maybe-bool field"),
+        }
+    }
+
     fn text(self) -> Option<String> {
         match self {
             Val::Text(t) => t,
@@ -337,6 +430,7 @@ impl Val {
         match self {
             Val::Num(v) => Some(Value::from(*v)),
             Val::Bool(b) => Some(Value::from(*b)),
+            Val::MaybeBool(b) => b.map(Value::from),
             Val::Text(t) => t.as_deref().map(Value::from),
             Val::List(None) => None,
             // One program stays a string.
@@ -356,7 +450,7 @@ struct Field {
 }
 
 /// Every key of `settings.toml`, in the order a new file gets them.
-const FIELDS: [Field; 14] = [
+const FIELDS: [Field; 15] = [
     Field {
         key: "output_latency_ms",
         kind: Kind::Number(OUTPUT_LATENCY_MS),
@@ -389,7 +483,7 @@ const FIELDS: [Field; 14] = [
     },
     Field {
         key: "separation_model",
-        kind: Kind::Choice(&["htdemucs_ft", "htdemucs"]),
+        kind: Kind::Choice(&["fv4_sw", "htdemucs_ft", "htdemucs"]),
         get: |s| Val::Text(Some(s.separation_model.model().to_owned())),
         set: |s, v| {
             s.separation_model = (v.text().as_deref())
@@ -452,6 +546,12 @@ const FIELDS: [Field; 14] = [
         kind: Kind::Bool,
         get: |s| Val::Bool(s.rondleiding),
         set: |s, v| s.rondleiding = v.bool(),
+    },
+    Field {
+        key: "ram_beperken",
+        kind: Kind::MaybeBool,
+        get: |s| Val::MaybeBool(s.ram_beperken),
+        set: |s, v| s.ram_beperken = v.maybe_bool(),
     },
 ];
 
@@ -751,6 +851,7 @@ mod tests {
             k2_clean: false,
             update_check: false,
             rondleiding: true,
+            ram_beperken: None,
         };
         s.save(d.path()).unwrap();
         assert_eq!(
@@ -774,6 +875,30 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [SETTINGS_FILE]);
+    }
+
+    /// After 0.7.0 R2: "RAM-gebruik beperken" is absent until the user chooses (the device decides then); the
+    /// choice, also "off", is kept, in the browser's store.
+    #[test]
+    fn ram_beperken_is_absent_until_chosen() {
+        let store = crate::store::MemStore::new();
+        assert_eq!(Settings::load_store(&store).0.ram_beperken, None);
+        Settings::default().save_store(&store).unwrap();
+        assert!(!store.read(key::SETTINGS).unwrap().contains("ram_beperken"));
+        for on in [false, true] {
+            let s = Settings {
+                ram_beperken: Some(on),
+                ..Settings::default()
+            };
+            s.save_store(&store).unwrap();
+            let text = store.read(key::SETTINGS).unwrap();
+            assert!(text.contains(&format!("ram_beperken = {on}")), "{text}");
+            assert_eq!(Settings::load_store(&store), (s, vec![]));
+        }
+        store.write(key::SETTINGS, "ram_beperken = \"ja\"\n").unwrap();
+        let (s, issues) = Settings::load_store(&store);
+        assert_eq!(s.ram_beperken, None);
+        assert_eq!(issues, ["settings.toml: ram_beperken moet true of false zijn"]);
     }
 
     /// Review P3: the MIDI entries come from the same table (no second read of the file).
@@ -821,16 +946,16 @@ mod tests {
         .unwrap();
         let (s, issues) = Settings::load(d.path());
         assert_eq!(s.output_latency_ms, 0.0);
-        assert_eq!(s.separation_model, SeparationModel::Good);
+        assert_eq!(s.separation_model, SeparationModel::Best);
         assert_eq!(s.piano_gain_db, 0.0, "clamped");
-        assert_eq!(s.cache_max_gb, 10.0);
+        assert_eq!(s.cache_max_gb, 25.0);
         assert_eq!(
             issues,
             [
                 "settings.toml: output_latency_ms moet een getal zijn",
                 "settings.toml: mini_open moet true of false zijn",
                 "settings.toml: global_shortcuts moet true of false zijn",
-                "settings.toml: separation_model moet \"htdemucs_ft\" of \"htdemucs\" zijn",
+                "settings.toml: separation_model moet \"fv4_sw\" of \"htdemucs_ft\" of \"htdemucs\" zijn",
                 "settings.toml: cache_max_gb moet een getal zijn",
                 "settings.toml: soundfont moet tekst tussen aanhalingstekens zijn",
             ]

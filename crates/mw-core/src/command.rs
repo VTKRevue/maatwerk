@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::anchors::{CueId, LoopPolicy};
 use crate::grid::{Grid, GridDerive, LabeledAnchor, ManualGridParams, TempoFactor};
-use crate::mixer::{ChannelMode, ClickSubdivision, Eq, EqBand, EqTarget, TrackId};
+use crate::mixer::{ChannelMode, ClickSubdivision, Eq, EqBand, EqTarget, Part, TrackId};
 use crate::project::ScoreLink;
 use crate::score_map::{ScoreMap, Segment};
+use crate::stem_move::StemMove;
 use crate::time::{RecBar, Snap, SourceTime};
 
 /// Any mutation.
@@ -32,6 +33,8 @@ pub enum Command {
     Marker(MarkerCmd),
     /// Score map (undoable).
     ScoreMap(ScoreMapCmd),
+    /// "Stuk verplaatsen" (undoable; 0.7).
+    StemMove(StemMoveCmd),
     /// View state (not undoable).
     View(ViewCmd),
 }
@@ -183,7 +186,7 @@ pub enum MixerCmd {
         /// Track.
         track: TrackId,
     },
-    /// Clear all mutes and solos (`Alt+0`).
+    /// Clear all mutes and solos (`Alt+0`); a track fader at its bottom (−∞, a mute too) goes back to 0 dB.
     ClearSoloMute,
     /// Channel mode (S4).
     SetChannelMode {
@@ -222,6 +225,62 @@ pub enum MixerCmd {
     SetMasterGain {
         /// Gain (dB).
         db: f64,
+    },
+    /// "Reverb uit" on/off (0.7.0): play the strip's `~dry` variant when it is loaded.
+    SetDry {
+        /// Track.
+        track: TrackId,
+        /// State.
+        on: bool,
+    },
+    /// The maker's "Reverb uit aanbieden" (0.7.0 amendment): `on` = `dry_offered`; off also turns "reverb uit"
+    /// off.
+    SetDryOffered {
+        /// Track.
+        track: TrackId,
+        /// State.
+        on: bool,
+    },
+    /// The maker's "Lead en backing tonen" (0.7.0): play and show the strip's lead/backing split.
+    SetPartsShown {
+        /// Track.
+        track: TrackId,
+        /// State.
+        on: bool,
+    },
+    /// Fold the strip's sub-strips out or in (0.7.0; needs a split).
+    SetPartsOpen {
+        /// Track.
+        track: TrackId,
+        /// State.
+        open: bool,
+    },
+    /// A part's volume (0.7.0; dB on top of the strip's fader; needs a split).
+    SetPartGain {
+        /// Track.
+        track: TrackId,
+        /// Part.
+        part: Part,
+        /// Gain (dB).
+        db: f64,
+    },
+    /// A part's mute (0.7.0; needs a split).
+    SetPartMute {
+        /// Track.
+        track: TrackId,
+        /// Part.
+        part: Part,
+        /// State.
+        on: bool,
+    },
+    /// A part's solo (0.7.0; within the strip, and it solos the strip; needs a split).
+    SetPartSolo {
+        /// Track.
+        track: TrackId,
+        /// Part.
+        part: Part,
+        /// State.
+        on: bool,
     },
 }
 
@@ -472,6 +531,19 @@ pub enum ScoreMapCmd {
     },
 }
 
+/// "Stuk verplaatsen" commands (undoable, one step each; 0.7): the list `Project::stem_moves`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StemMoveCmd {
+    /// Append a move (applied after the others).
+    Add(StemMove),
+    /// Remove move `index`.
+    Remove {
+        /// Index.
+        index: usize,
+    },
+}
+
 /// Panels and overlays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -581,6 +653,8 @@ impl Command {
             Command::ScoreMap(ScoreMapCmd::Link { score: Some(_), .. }) => "Partituur koppelen",
             Command::ScoreMap(ScoreMapCmd::Link { score: None, .. }) => "Partituur loskoppelen",
             Command::ScoreMap(_) => "Koppeling partituur",
+            Command::StemMove(StemMoveCmd::Add(_)) => "Stuk verplaatsen",
+            Command::StemMove(StemMoveCmd::Remove { .. }) => "Verplaatsing verwijderen",
         }
     }
 
@@ -659,5 +733,6 @@ impl_from_cmd!(
     SectionCmd => Section,
     MarkerCmd => Marker,
     ScoreMapCmd => ScoreMap,
+    StemMoveCmd => StemMove,
     ViewCmd => View,
 );

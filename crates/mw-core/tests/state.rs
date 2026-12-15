@@ -1046,11 +1046,18 @@ fn transport_and_mixer() {
         mw_core::mixer::audibility(&s.project.tracks, s.listen),
         vec![false, true, false, false, false]
     );
+    // The bass fader at its bottom (a mute, after 0.7.0 part 2), the other's level stays.
+    for (id, db) in [("bass", mw_core::mixer::GAIN_FLOOR_DB), ("other", -6.0)] {
+        let track = TrackId::new(id);
+        s.apply(&MixerCmd::SetGain { track, db }.into()).unwrap();
+    }
     s.apply(&MixerCmd::ClearSoloMute.into()).unwrap();
     assert_eq!(
         mw_core::mixer::audibility(&s.project.tracks, s.listen),
         vec![false, true, true, true, true]
     );
+    let gain = |i: usize| s.project.tracks[i].gain_db;
+    assert_eq!((gain(3), gain(4)), (0.0, -6.0), "the bass back to 0 dB");
     s.apply(&MixerCmd::ToggleClick.into()).unwrap();
     assert!(s.project.playback.click.on);
     // Shift+K cycles the subdivision: geen → 8sten → triolen → 16den → geen.
@@ -1068,6 +1075,116 @@ fn transport_and_mixer() {
     assert_eq!(seen, [Sub::Eighths, Sub::Triplets, Sub::Sixteenths, Sub::None]);
     assert_eq!((Sub::Eighths.per_beat(2), Sub::Eighths.per_beat(3)), (2, 3));
     assert_eq!((Sub::Triplets.per_beat(2), Sub::Sixteenths.per_beat(3)), (3, 6));
+}
+
+#[test]
+fn reverb_and_part_commands_are_mixer_commands() {
+    use mw_core::mixer::Part;
+    let mut s = simple_state();
+    let mut h = History::new();
+    let v = || TrackId::new("vocals");
+    // "Reverb uit" only while the maker offers it (off by default since the review).
+    exec(&mut h, &mut s, MixerCmd::SetDry { track: v(), on: true });
+    assert!(!s.project.tracks[1].dry);
+    exec(&mut h, &mut s, MixerCmd::SetDryOffered { track: v(), on: true });
+    exec(&mut h, &mut s, MixerCmd::SetDry { track: v(), on: true });
+    assert!(s.project.tracks[1].dry);
+    // Part commands need a split.
+    let mute = |on| MixerCmd::SetPartMute {
+        track: v(),
+        part: Part::Lead,
+        on,
+    };
+    assert!(matches!(
+        h.execute(&mut s, &mute(true).into()),
+        Err(CommandError::NoParts(_))
+    ));
+    // Hiding parts that do not exist creates nothing; showing them does.
+    exec(
+        &mut h,
+        &mut s,
+        MixerCmd::SetPartsShown {
+            track: v(),
+            on: false,
+        },
+    );
+    assert!(s.project.tracks[1].parts.is_none());
+    exec(&mut h, &mut s, MixerCmd::SetPartsShown { track: v(), on: true });
+    exec(
+        &mut h,
+        &mut s,
+        MixerCmd::SetPartsOpen {
+            track: v(),
+            open: true,
+        },
+    );
+    exec(&mut h, &mut s, mute(true));
+    exec(
+        &mut h,
+        &mut s,
+        MixerCmd::SetPartSolo {
+            track: v(),
+            part: Part::Backing,
+            on: true,
+        },
+    );
+    exec(
+        &mut h,
+        &mut s,
+        MixerCmd::SetPartGain {
+            track: v(),
+            part: Part::Backing,
+            db: 99.0,
+        },
+    );
+    let p = s.project.tracks[1].parts.clone().unwrap();
+    assert!(p.shown && p.open && p.lead.mute && p.backing.solo);
+    assert_eq!(p.backing.gain_db, 24.0, "clamped like a fader");
+    assert!(
+        h.execute(
+            &mut s,
+            &MixerCmd::SetPartGain {
+                track: v(),
+                part: Part::Lead,
+                db: f64::NAN
+            }
+            .into()
+        )
+        .is_err()
+    );
+    // A soloed part solos its strip.
+    assert_eq!(
+        mw_core::mixer::audibility(&s.project.tracks, s.listen),
+        vec![false, true, false, false, false]
+    );
+    // "Reverb uit aanbieden" off (0.7.0 amendment): "reverb uit" goes off and cannot be turned on; on again: it can.
+    let offered = |on| MixerCmd::SetDryOffered { track: v(), on };
+    exec(&mut h, &mut s, offered(false));
+    assert!(!s.project.tracks[1].dry_offered && !s.project.tracks[1].dry);
+    exec(&mut h, &mut s, MixerCmd::SetDry { track: v(), on: true });
+    assert!(!s.project.tracks[1].dry);
+    exec(&mut h, &mut s, offered(true));
+    exec(&mut h, &mut s, MixerCmd::SetDry { track: v(), on: true });
+    assert!(s.project.tracks[1].dry_offered && s.project.tracks[1].dry);
+    // Not undoable.
+    assert_eq!(h.undo_len(), 0);
+    // Alt+0 clears the parts' mutes and solos too (their volume stays).
+    s.apply(&MixerCmd::ClearSoloMute.into()).unwrap();
+    let p = s.project.tracks[1].parts.clone().unwrap();
+    assert!(!p.lead.mute && !p.backing.solo && p.backing.gain_db == 24.0);
+    // The commands round-trip as JSON (IPC, the web).
+    let c: Command = MixerCmd::SetPartSolo {
+        track: v(),
+        part: Part::Backing,
+        on: true,
+    }
+    .into();
+    let j = serde_json::to_string(&c).unwrap();
+    assert!(
+        j.contains("\"set_part_solo\"") && j.contains("\"backing\""),
+        "{j}"
+    );
+    assert_eq!(serde_json::from_str::<Command>(&j).unwrap(), c);
 }
 
 #[test]
@@ -2311,4 +2428,56 @@ fn a_ctrl_drag_moves_the_anchors_after_it_along() {
     check(&s);
     // The bar says once that they moved along.
     assert!(s.close_grid_edit().unwrap().anchors_moved);
+}
+
+/// "Stuk verplaatsen" (0.7 laptop test): adding and removing a move are undoable, one step each; checked.
+#[test]
+fn stem_moves_are_undoable_one_step_each() {
+    use mw_core::{StemMove, StemMoveCmd};
+    let mut s = simple_state();
+    let mut h = History::new();
+    let mv = |from: &str, to: &str, start: f64| StemMove {
+        from: TrackId::new(from),
+        to: TrackId::new(to),
+        start,
+        end: start + 2.0,
+    };
+    exec(&mut h, &mut s, StemMoveCmd::Add(mv("bass", "vocals", 3.0)));
+    exec(&mut h, &mut s, StemMoveCmd::Add(mv("vocals", "drums", 8.0)));
+    assert_eq!(
+        s.project.stem_moves,
+        [mv("bass", "vocals", 3.0), mv("vocals", "drums", 8.0)]
+    );
+    assert_eq!(h.undo_label(), Some("Stuk verplaatsen"));
+    exec(&mut h, &mut s, StemMoveCmd::Remove { index: 0 });
+    assert_eq!(s.project.stem_moves, [mv("vocals", "drums", 8.0)]);
+    assert_eq!(h.undo_label(), Some("Verplaatsing verwijderen"));
+    h.undo(&mut s);
+    assert_eq!(s.project.stem_moves.len(), 2);
+    h.undo(&mut s);
+    assert_eq!(s.project.stem_moves, [mv("bass", "vocals", 3.0)]);
+    h.redo(&mut s);
+    assert_eq!(s.project.stem_moves.len(), 2);
+    // Refused, nothing changed: the same strip twice, an empty range, an unknown strip, the original, a bad index.
+    for bad in [
+        StemMoveCmd::Add(mv("bass", "bass", 1.0)),
+        StemMoveCmd::Add(StemMove {
+            end: 1.0,
+            ..mv("bass", "vocals", 1.0)
+        }),
+        StemMoveCmd::Add(mv("piano", "vocals", 1.0)),
+        StemMoveCmd::Add(mv("orig", "vocals", 1.0)),
+        StemMoveCmd::Remove { index: 5 },
+    ] {
+        assert!(h.execute(&mut s, &bad.into()).is_err());
+    }
+    assert_eq!(s.project.stem_moves.len(), 2);
+    // Kept in the project file; absent when empty.
+    let json = s.project.to_json_string();
+    assert!(json.contains("\"stem_moves\""));
+    assert_eq!(
+        mw_core::Project::from_json_str(&json).unwrap().stem_moves,
+        s.project.stem_moves
+    );
+    assert!(!simple_state().project.to_json_string().contains("stem_moves"));
 }

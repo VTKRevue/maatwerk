@@ -71,9 +71,8 @@ main.entrance { max-width: none; min-height: 100dvh; padding: 2rem 1.25rem 1.25r
 .entrance-col { flex: 1; width: min(24rem, 100%); display: flex; flex-direction: column; align-items: center;
                 justify-content: center; text-align: center; padding-bottom: 6vh; }
 .entrance-logo { display: block; width: 80px; height: 80px; margin-bottom: 1.5rem; }
-.entrance-name { margin: 0; font-size: .95rem; font-weight: 600; letter-spacing: .38em; text-transform: uppercase;
+.entrance-name { margin: 0 0 2.6rem; font-size: .95rem; font-weight: 600; letter-spacing: .38em; text-transform: uppercase;
                  color: #c3cad3; padding-left: .38em; }
-.entrance-tagline { margin: .45rem 0 2.6rem; color: var(--dim); font-size: .92rem; }
 .entrance-hint { margin: .9rem 0 0; color: var(--dim); font-size: .85rem; }
 .entrance-note { margin: 0 0 1.4rem; color: var(--text); }
 .entrance-dev { margin-top: 1.6rem; color: var(--dim); font-size: .85rem; }

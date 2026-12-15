@@ -186,7 +186,7 @@ mod tests {
         let page = Page {
             session: "abcdef0123456789".into(),
             csrf: "tok".into(),
-            version: "0.6.0".into(),
+            version: "0.7.0".into(),
             browser: "Firefox 159".into(),
             system: "Linux".into(),
             screen: "1920×1080@1".into(),

@@ -20,14 +20,18 @@
 //!   from the audio after a confirmation, overwriting the cache entry's results. A re-determined grid replaces
 //!   the song's grid as ONE undoable step even when it was edited; new stems load as above. Leaving the song
 //!   does not lose a re-run: a stopped one is queued again, a finished one applied, when the song is reopened.
+//! - The vocal extras (0.7.0) run the same way: "Zang splitsen in lead en backing…" (`Redo::Split`,
+//!   `split_vocals`; its parts load like new stems and are then shown, `parts.shown`; "Lead en backing tonen" in
+//!   Sporen… switches that) and "Reverb uit toevoegen…" (`Redo::Dereverb`, `dereverb`; the strip then gets its
+//!   "reverb uit" button, off). New stems from a separation reset the vocals strip's "reverb uit" and parts.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
-use mw_core::command::{GridCmd, TransportCmd};
-use mw_core::mixer::EqTarget;
+use mw_core::command::{GridCmd, MixerCmd, TransportCmd};
+use mw_core::mixer::{EqTarget, TrackId, TrackRole, Variant};
 use mw_core::project::AudioSource;
 use mw_core::{Grid, TempoFactor};
 
@@ -43,13 +47,14 @@ use crate::project_io;
 use crate::session::{self, GridOffer, OpenedSession};
 use crate::settings::SeparationModel;
 
-/// Text of the banner and the download it names (DESIGN §6.5: ±0.23 GB of packages for Linux or Windows, Python
-/// ±0.03 GB, the models of the default separation model ±0.42 GB).
-pub const BANNER_TEXT: &str = "Analyse op deze computer: eenmalig installeren (±0,7 GB downloaden)";
-/// The question of the "Analyse installeren" window: nothing is downloaded before [`SETUP_CONFIRM`].
-pub const SETUP_QUESTION: &str = "Onderdelen voor de analyse downloaden? ±0,7 GB";
-/// Disk space of the installed analysis (measured 1.5 GB, DESIGN §6.5).
-pub const SETUP_DISK: &str = "±1,5 GB";
+/// Text of the banner (the download depends on the model the installation window asks for).
+pub const BANNER_TEXT: &str = "Analyse op deze computer: eenmalig installeren";
+/// The first question of the "Analyse installeren" window: the separation model (the setting).
+pub const SETUP_MODEL_QUESTION: &str = "Hoe wil je de sporen scheiden?";
+/// The question of the "Analyse installeren" window, followed by the chosen model's download
+/// ([`SeparationModel::setup_download`]; all sizes are in `settings.rs`, `MODELS`): nothing is downloaded before
+/// [`SETUP_CONFIRM`].
+pub const SETUP_QUESTION: &str = "Onderdelen voor de analyse downloaden?";
 /// The window's button that starts the download.
 pub const SETUP_CONFIRM: &str = "Downloaden en installeren";
 /// The window's note on Windows (not yet tested there).
@@ -75,22 +80,68 @@ pub const REDO_GRID_TOAST: &str = "Nieuw rooster";
 pub const REDO_GRID_SAME: &str = "Het rooster is opnieuw bepaald: het blijft hetzelfde.";
 /// How long determining the grid takes (the installation window says the same).
 pub const GRID_TIME: &str = "±1–2 min";
+/// The Sporen window's button that splits the vocals into lead and backing vocals (0.7.0).
+pub const SPLIT_VOCALS: &str = "Zang splitsen in lead en backing…";
+/// How long the split takes (measured on the workstation: ±6,1× the song's length, a laptop ±3× slower).
+pub const SPLIT_TIME: &str = "±1 uur op een laptop (±25 min op een snelle pc)";
+/// What the split downloads the first time (its model).
+pub const SPLIT_DOWNLOAD: &str = "±0,2 GB";
+/// The Sporen window's check box: the vocals strip plays and shows its lead/backing parts (the maker's choice,
+/// 0.7.0).
+pub const PARTS_SHOWN: &str = "Lead en backing tonen";
+/// The Sporen window's check box: the vocals strip offers "reverb uit" (the maker's choice, 0.7.0 amendment).
+pub const DRY_OFFERED: &str = "Reverb uit aanbieden";
+/// The toast when the split is done and the parts are shown.
+pub const SPLIT_DONE: &str = "Lead en backing klaar: het pijltje ▸ rechts op de zangstrook toont ze (verbergen: vink 'Lead en backing tonen' uit in het menu → Sporen…).";
+/// The Sporen window's button that computes the vocals without reverb (0.7.0 amendment).
+pub const DEREVERB: &str = "Reverb uit toevoegen…";
+/// How long that takes (measured on the workstation: ±3,1× the song's length, a laptop ±3× slower).
+pub const DEREVERB_TIME: &str = "±30–40 min op een laptop (±12 min op een snelle pc)";
+/// What the dereverb downloads the first time (its model).
+pub const DEREVERB_DOWNLOAD: &str = "±0,9 GB";
+/// The toast when it is done.
+pub const DEREVERB_DONE: &str = "Reverb uit klaar: de zangstrook heeft nu de knop \"reverb uit\" (verbergen: vink 'Reverb uit aanbieden' uit in het menu → Sporen…).";
+/// The confirmation of "Sporen opnieuw scheiden…": what happens to the vocal extras. (The UI texts say "het menu",
+/// not "☰": egui's default fonts have no glyph for it; test `the_menu_route_in_the_texts_can_be_drawn`.)
+pub const REDO_STEMS_EXTRAS: &str = "Reverb uit en lead/backing van dit nummer verdwijnen dan; je kan ze daarna opnieuw \
+                                     toevoegen in het menu → Sporen…";
+/// Closing the app during a separation that starts by itself again (a song without stems).
+pub const CLOSE_RESTARTS: &str = "Afsluiten stopt het; de volgende keer begint het opnieuw.";
+/// Closing the app during a vocal extra: where to start it again.
+pub const CLOSE_START_AGAIN: &str = "Afsluiten stopt het; je kan het opnieuw starten in het menu → Sporen…";
 
-/// What "… opnieuw" runs again from the audio (0.4.1 R2).
+/// What "… opnieuw" runs again from the audio (0.4.1 R2), and the vocal split (0.7.0): asked for with a
+/// confirmation, resumed when its song is reopened, applied when it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Redo {
     /// `beats` (with the refinement from the drum stem the song already has): the grid, nothing else.
     Grid,
     /// `separate` with the model of Instellingen (then the grid is refined with the new drum stem, as always).
     Stems,
+    /// `split_vocals`: lead and backing vocals from the vocals stem; then the parts are shown.
+    Split,
+    /// `dereverb`: the vocals (and parts) without reverb; then the strip has "reverb uit".
+    Dereverb,
 }
 
 impl Redo {
-    /// The ☰ row.
+    /// Its row: in the ☰ menu (the grid, the stems) or the Sporen window's button (the vocal extras).
     pub fn row(self) -> &'static str {
         match self {
             Redo::Grid => REDO_GRID,
             Redo::Stems => REDO_STEMS,
+            Redo::Split => SPLIT_VOCALS,
+            Redo::Dereverb => DEREVERB,
+        }
+    }
+
+    /// The job it runs.
+    fn job(self) -> Job {
+        match self {
+            Redo::Grid => Job::Beats,
+            Redo::Stems => Job::Separate,
+            Redo::Split => Job::SplitVocals,
+            Redo::Dereverb => Job::Dereverb,
         }
     }
 }
@@ -147,6 +198,8 @@ pub struct LocalAnalysis {
     /// The confirmation of "… opnieuw" is open, for the song of this generation
     /// ([`Controller::song_generation`]).
     pub redo_confirm: Option<(Redo, u64)>,
+    /// The vocal extras among the stems being loaded (a split's parts are shown once they are installed).
+    loading_extras: Vec<Job>,
 }
 
 /// One line for the top bar.
@@ -258,6 +311,8 @@ impl Controller {
             Some(Job::Separate) if redo => format!("Sporen opnieuw scheiden: {pct:.0} %"),
             Some(Job::Beats) => format!("Analyse: tellen… {pct:.0} %"),
             Some(Job::Separate) => format!("Sporen scheiden: {pct:.0} %"),
+            Some(Job::SplitVocals) => format!("Zang splitsen: {pct:.0} %"),
+            Some(Job::Dereverb) => format!("Reverb uit berekenen: {pct:.0} %"),
         };
         if self.analysis.song.as_ref().is_none_or(|s| s.key != r.key) {
             text.push_str(&format!(" ({})", r.label));
@@ -283,10 +338,30 @@ impl Controller {
         self.analysis.orch.as_ref().is_some_and(Orchestrator::busy)
     }
 
-    /// The fraction of a running separation (of any song): closing the app stops it.
+    /// The fraction of a running separation (of any song).
     pub fn separating(&self) -> Option<f32> {
         let r = self.analysis.orch.as_ref()?.running()?;
         (r.job == Some(Job::Separate)).then_some(r.fraction)
+    }
+
+    /// A heavy job runs ([`Job::heavy`]: a separation, a re-run, a vocal extra): closing the app stops it, so it
+    /// asks first with this text (what, how far, how to get it back). `None` otherwise.
+    pub fn close_question(&self) -> Option<String> {
+        let r = self.analysis.orch.as_ref()?.running()?;
+        let job = r.job.filter(|j| j.heavy())?;
+        let redo = self.analysis.redo.contains(&(r.key.clone(), job));
+        let (what, then) = match job {
+            Job::Separate if redo => (
+                "Sporen opnieuw scheiden",
+                format!("Afsluiten stopt het; je kan het opnieuw starten in het menu → {REDO_STEMS}"),
+            ),
+            Job::Separate => ("Sporen scheiden", CLOSE_RESTARTS.to_owned()),
+            Job::SplitVocals => ("Zang splitsen", CLOSE_START_AGAIN.to_owned()),
+            Job::Dereverb => ("Reverb uit berekenen", CLOSE_START_AGAIN.to_owned()),
+            Job::Beats => return None,
+        };
+        let pct = (r.fraction * 100.0).floor();
+        Some(format!("{what} is bezig ({pct:.0} %). {then}"))
     }
 
     /// "Analyse starten" makes sense: installed, the open song lacks something, nothing of it queued.
@@ -326,11 +401,28 @@ impl Controller {
         let Some(song) = &self.analysis.song else {
             return Some("Dit nummer heeft geen eigen opname om te analyseren");
         };
-        if what == Redo::Stems && matches!(song.source, Source::Entry(_)) {
+        if what != Redo::Grid && matches!(song.source, Source::Entry(_)) {
             return Some("Dit nummer bestaat al uit losse sporen");
         }
         if self.analysis_has(&song.key) {
             return Some("De analyse van dit nummer loopt al");
+        }
+        // The vocal extras: what the song has loaded (no file system on the UI thread; the Sporen window asks each
+        // frame), and no new stems waiting for a pause (they may be this extra).
+        if let Some((made, done)) = match what {
+            Redo::Split => Some((Variant::Lead, "De zang is al gesplitst")),
+            Redo::Dereverb => Some((Variant::Dry, "Dit nummer heeft al reverb uit")),
+            _ => None,
+        } {
+            let Some(vocals) = self.vocals_track() else {
+                return Some("Scheid eerst de sporen: dit nummer heeft nog geen zangspoor");
+            };
+            if self.variant_loaded(&vocals, made) {
+                return Some(done);
+            }
+            if self.stems_waiting() {
+                return Some("Er wachten nieuwe sporen: ze laden zodra je pauzeert");
+            }
         }
         None
     }
@@ -364,14 +456,15 @@ impl Controller {
             return;
         };
         let model = self.settings.separation_model;
-        let (jobs, job) = match what {
-            Redo::Grid => (vec![Job::Beats], Job::Beats),
+        let job = what.job();
+        let jobs = match what {
+            Redo::Grid | Redo::Split | Redo::Dereverb => vec![job],
             Redo::Stems => {
                 let mut jobs: Vec<Job> = (song.missing.iter().copied())
                     .filter(|j| *j == Job::Beats)
                     .collect();
                 jobs.push(Job::Separate);
-                (jobs, Job::Separate)
+                jobs
             }
         };
         (self.analysis.stopped).retain(|(k, j)| *k != song.key || !jobs.contains(j));
@@ -384,6 +477,12 @@ impl Controller {
                  afspelen blijft werken.",
                 model.label(),
                 model.duration()
+            )),
+            Redo::Split => self.info(format!(
+                "De zang wordt gesplitst in lead en backing, {SPLIT_TIME}; afspelen blijft werken."
+            )),
+            Redo::Dereverb => self.info(format!(
+                "De zang zonder galm wordt berekend, {DEREVERB_TIME}; afspelen blijft werken."
             )),
         }
     }
@@ -469,8 +568,9 @@ impl Controller {
             let mut jobs: Vec<Job> = (song.missing.iter().copied())
                 .filter(|j| !self.analysis.stopped.contains(&(song.key.clone(), *j)))
                 .collect();
-            // A re-run ([`Redo`]) the song lost when another song opened (its separation stops) is resumed.
-            for job in [Job::Beats, Job::Separate] {
+            // A re-run or a vocal extra ([`Redo`]) the song lost when another song opened (its heavy job stops)
+            // is resumed.
+            for job in Job::ALL {
                 if self.analysis.redo.contains(&(song.key.clone(), job)) && !jobs.contains(&job) {
                     jobs.push(job);
                 }
@@ -677,7 +777,7 @@ impl Controller {
             },
             Update::Failed { key, message } => {
                 self.error(format!("Analyse kon niet starten: {message}"));
-                for job in [Job::Beats, Job::Separate] {
+                for job in Job::ALL {
                     self.analysis.redo.remove(&(key.clone(), job));
                     self.analysis.stopped.insert((key.clone(), job));
                 }
@@ -711,13 +811,14 @@ impl Controller {
         }
     }
 
-    /// New stems of the open song wait (banner "Sporen klaar — Nu laden" while playing).
+    /// New stems of the open song wait (a separation or a split; banner "Sporen klaar — Nu laden" while playing).
     pub fn stems_waiting(&self) -> bool {
         let current = self.current_key();
-        (self.analysis.arrived.iter()).any(|a| a.job == Job::Separate && Some(a.key.as_str()) == current)
+        (self.analysis.arrived.iter()).any(|a| a.job.heavy() && Some(a.key.as_str()) == current)
     }
 
-    /// Loads the stems that wait now (modal "Sporen laden…"; playback goes on afterwards).
+    /// Loads the stems that wait now (modal "Sporen laden…"; playback goes on afterwards). After a separation the
+    /// vocals strip's "reverb uit" and lead/backing parts start over (they were made from the old vocals).
     pub fn load_waiting_stems(&mut self) {
         let Some(project_path) = (self.session.as_ref())
             .filter(|s| s.autosave)
@@ -732,12 +833,34 @@ impl Controller {
             return;
         }
         let current = self.current_key().map(str::to_owned);
-        (self.analysis.arrived).retain(|a| a.job != Job::Separate || Some(&a.key) != current.as_ref());
+        let mine = |a: &Arrived, job: Job| a.job == job && Some(&a.key) == current.as_ref();
+        let separated = self.analysis.arrived.iter().any(|a| mine(a, Job::Separate));
+        self.analysis.loading_extras = [Job::SplitVocals, Job::Dereverb]
+            .into_iter()
+            .filter(|&j| self.analysis.arrived.iter().any(|a| mine(a, j)))
+            .collect();
+        (self.analysis.arrived).retain(|a| !a.job.heavy() || Some(&a.key) != current.as_ref());
         self.flush_save();
-        let project = self.state.project.clone();
+        let mut project = self.state.project.clone();
+        if separated {
+            for t in project.tracks.iter_mut().filter(|t| t.role == TrackRole::Vocals) {
+                t.dry = false;
+                t.parts = None;
+            }
+            // "Stuk verplaatsen" (0.7) was about the old stems.
+            if !project.stem_moves.is_empty() {
+                project.stem_moves.clear();
+                self.info(super::moves::MOVES_CLEARED);
+            }
+        }
         self.spawn_loader(LoadKind::Stems, "Sporen".to_owned(), move |progress| {
             session::refresh_analysis(&project_path, &project, &root, progress)
         });
+    }
+
+    /// Loading new stems failed: the vocal extras among them are not installed (no "klaar" toast later).
+    pub(super) fn stems_load_failed(&mut self) {
+        self.analysis.loading_extras.clear();
     }
 
     /// Installs new stems of the open song (`LoadKind::Stems`): the project with its new tracks and analysis
@@ -755,6 +878,7 @@ impl Controller {
             ..
         } = opened;
         self.state.project = project;
+        self.moves_loaded = self.state.project.stem_moves.clone();
         self.state.persist_active_loop();
         if let Some(EqTarget::Track(id)) = &self.state.view.eq_target
             && !self.mixer_tracks().iter().any(|t| &t.id == id)
@@ -762,7 +886,26 @@ impl Controller {
             self.state.view.eq_target = None;
         }
         self.load_tracks(tracks, envelopes);
-        self.info("Sporen klaar.");
+        let extras = std::mem::take(&mut self.analysis.loading_extras);
+        if extras.is_empty() {
+            self.info("Sporen klaar.");
+        }
+        if extras.contains(&Job::SplitVocals)
+            && let Some(id) = self.parts_track()
+        {
+            self.mixer(MixerCmd::SetPartsShown { track: id, on: true });
+            self.info(SPLIT_DONE);
+        }
+        if extras.contains(&Job::Dereverb) {
+            // Asked for in the app: offered at once (review 0.7; `analyze --extras` leaves it to the maker).
+            if let Some(id) = (self.state.project.tracks.iter())
+                .find(|t| t.role == mw_core::TrackRole::Vocals)
+                .map(|t| t.id.clone())
+            {
+                self.mixer(MixerCmd::SetDryOffered { track: id, on: true });
+            }
+            self.info(DEREVERB_DONE);
+        }
         for n in notices {
             self.info(n);
         }
@@ -866,6 +1009,35 @@ impl Controller {
     pub(super) fn undo_note(&self, what: &str) -> String {
         let key = self.undo_key.as_deref().unwrap_or("ongedaan maken");
         format!(" ({key} = {what})")
+    }
+
+    /// The track whose lead/backing parts are loaded (0.7.0: the vocals strip once its vocals were split): the
+    /// Sporen window's "Lead en backing tonen" is offered for it.
+    pub fn parts_track(&self) -> Option<TrackId> {
+        let id = self.vocals_track()?;
+        let loaded = |v| self.variant_loaded(&id, v);
+        (loaded(Variant::Lead) && loaded(Variant::Backing)).then_some(id)
+    }
+
+    /// The vocals track whose stem is loaded (the base of the vocal extras, 0.7.0).
+    pub fn vocals_track(&self) -> Option<TrackId> {
+        (self.state.project.tracks.iter())
+            .find(|t| t.role == TrackRole::Vocals && self.loaded_tracks.contains(&t.id))
+            .map(|t| t.id.clone())
+    }
+
+    /// The vocals track whose dry stem is loaded: the maker's "Reverb uit aanbieden" applies (0.7.0 amendment).
+    pub fn dry_track(&self) -> Option<TrackId> {
+        self.vocals_track()
+            .filter(|id| self.variant_loaded(id, Variant::Dry))
+    }
+
+    /// The parts of `track` are shown (the maker's choice: they play and the strip has a fold arrow).
+    pub fn parts_shown(&self, track: &TrackId) -> bool {
+        (self.state.project.tracks.iter())
+            .find(|t| &t.id == track)
+            .and_then(|t| t.parts.as_ref())
+            .is_some_and(|p| p.shown)
     }
 
     /// "Terug naar de analyse" makes sense: the song has an analysis (whether it has a grid

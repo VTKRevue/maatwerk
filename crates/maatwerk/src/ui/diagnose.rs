@@ -54,12 +54,14 @@ fn eq_text(eq: &Eq) -> String {
     }
 }
 
-/// One track: name, role, gain, channel mode, whether it is heard now (`mixer::audibility`: mute, solo, the
-/// original/stems switch) and why, and its EQ.
+/// One track: name, role, gain, channel mode, whether it is heard now (`mixer::audibility`: mute, the fader at its
+/// bottom, solo, the original/stems switch) and why, and its EQ.
 fn track_text(t: &Track, audible: bool) -> String {
     let mut flags = vec![if audible { "hoorbaar" } else { "stil" }];
     if t.mute {
         flags.push("gedempt");
+    } else if t.muted() {
+        flags.push("fader op −∞");
     }
     if t.solo {
         flags.push("solo");

@@ -7,7 +7,7 @@
 //! where the user was, with a notice.
 
 use mw_core::cmdbar::{self, Resolved};
-use mw_core::mixer::TrackId;
+use mw_core::mixer::{Part, TrackId};
 use mw_core::project::Project;
 use mw_core::state::clamp_speed;
 
@@ -22,14 +22,48 @@ pub struct LinkOverride {
     /// The link's speed.
     pub link_speed: f64,
     /// The user's own mute and solo per track, while the link's are in force.
-    pub own_mix: Option<Vec<(TrackId, bool, bool)>>,
+    pub own_mix: Option<Vec<MuteSolo>>,
     /// The link's mute and solo per track.
-    pub link_mix: Vec<(TrackId, bool, bool)>,
+    pub link_mix: Vec<MuteSolo>,
+}
+
+/// Mute and solo of a track, and of its parts' sub-strips (0.7.0; a link clears those: it names strips only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MuteSolo {
+    pub id: TrackId,
+    pub mute: bool,
+    pub solo: bool,
+    /// `(mute, solo)` of lead and backing, when the track has a split.
+    pub parts: Option<[(bool, bool); 2]>,
 }
 
 /// Mute and solo of every track.
-fn mix_of(p: &Project) -> Vec<(TrackId, bool, bool)> {
-    p.tracks.iter().map(|t| (t.id.clone(), t.mute, t.solo)).collect()
+fn mix_of(p: &Project) -> Vec<MuteSolo> {
+    (p.tracks.iter())
+        .map(|t| MuteSolo {
+            id: t.id.clone(),
+            mute: t.mute,
+            solo: t.solo,
+            parts: (t.parts.as_ref()).map(|p| Part::ALL.map(|x| (p.get(x).mute, p.get(x).solo))),
+        })
+        .collect()
+}
+
+/// Puts `mix` (from [`mix_of`]) back on the tracks of `p`.
+fn set_mix(p: &mut Project, mix: &[MuteSolo]) {
+    for t in &mut p.tracks {
+        let Some(m) = mix.iter().find(|m| m.id == t.id) else {
+            continue;
+        };
+        t.mute = m.mute;
+        t.solo = m.solo;
+        if let (Some(parts), Some(ms)) = (t.parts.as_mut(), m.parts) {
+            for (x, (mute, solo)) in Part::ALL.into_iter().zip(ms) {
+                let pm = parts.get_mut(x);
+                (pm.mute, pm.solo) = (mute, solo);
+            }
+        }
+    }
 }
 
 /// "zang", "zang en bas", "zang, bas en drums".
@@ -145,9 +179,16 @@ impl Controller {
             let matched = (self.state.project.tracks.iter())
                 .any(|t| names(&link.mute, &t.role) || names(&solo, &t.role));
             if matched {
+                // The link names strips: the parts' own mutes and solos are cleared (and put back with the rest).
                 for t in &mut self.state.project.tracks {
                     t.mute = names(&link.mute, &t.role);
                     t.solo = names(&solo, &t.role);
+                    if let Some(p) = t.parts.as_mut() {
+                        for x in Part::ALL {
+                            let pm = p.get_mut(x);
+                            (pm.mute, pm.solo) = (false, false);
+                        }
+                    }
                 }
                 let link_mix = mix_of(&self.state.project);
                 if link_mix != own_mix {
@@ -179,8 +220,14 @@ impl Controller {
                     .map(|t| role_name(&t.role))
                     .unwrap_or_default()
             };
-            let muted: Vec<String> = (o.link_mix.iter()).filter(|m| m.1).map(|m| label(&m.0)).collect();
-            let solo: Vec<String> = (o.link_mix.iter()).filter(|m| m.2).map(|m| label(&m.0)).collect();
+            let muted: Vec<String> = (o.link_mix.iter())
+                .filter(|m| m.mute)
+                .map(|m| label(&m.id))
+                .collect();
+            let solo: Vec<String> = (o.link_mix.iter())
+                .filter(|m| m.solo)
+                .map(|m| label(&m.id))
+                .collect();
             if !muted.is_empty() {
                 parts.push(format!("{} gedempt", and_list(&muted)));
             }
@@ -206,12 +253,7 @@ impl Controller {
             self.state.project.playback.speed = s;
         }
         if let Some(mix) = &o.own_mix {
-            for t in &mut self.state.project.tracks {
-                if let Some((_, m, s)) = mix.iter().find(|(id, ..)| *id == t.id) {
-                    t.mute = *m;
-                    t.solo = *s;
-                }
-            }
+            set_mix(&mut self.state.project, mix);
         }
         self.prev_project = Some(self.state.project.clone());
         self.sync();
@@ -244,12 +286,7 @@ impl Controller {
             p.playback.speed = s;
         }
         if let Some(mix) = &o.own_mix {
-            for t in &mut p.tracks {
-                if let Some((_, m, s)) = mix.iter().find(|(id, ..)| *id == t.id) {
-                    t.mute = *m;
-                    t.solo = *s;
-                }
-            }
+            set_mix(&mut p, mix);
         }
         p
     }
@@ -266,12 +303,7 @@ impl Controller {
         }
         if o.own_mix.is_some() {
             o.own_mix = Some(mix_of(project));
-            for t in &mut project.tracks {
-                if let Some((_, m, s)) = o.link_mix.iter().find(|(id, ..)| *id == t.id) {
-                    t.mute = *m;
-                    t.solo = *s;
-                }
-            }
+            set_mix(project, &o.link_mix);
         }
     }
 }

@@ -56,6 +56,33 @@ impl TrackStore {
         let k = self.scale / 32767.0;
         self.samples.iter().map(|&s| s as f32 * k).collect()
     }
+
+    /// Frames `first..first + n` (cut to the track) as interleaved stereo f32.
+    pub fn window(&self, first: usize, n: usize) -> Vec<f32> {
+        let k = self.scale / 32767.0;
+        let lo = (2 * first).min(self.samples.len());
+        let hi = (2 * (first + n)).min(self.samples.len());
+        self.samples[lo..hi].iter().map(|&s| s as f32 * k).collect()
+    }
+
+    /// Writes interleaved stereo f32 over the track from frame `first` on (a [`window`](Self::window) after an edit:
+    /// "Stuk verplaatsen" in the browser's worker, 0.7). A sample above the track's scale re-scales the whole track,
+    /// so the result is what [`from_f32`](Self::from_f32) stores of the edited track.
+    pub fn patch(&mut self, first: usize, pcm: &[f32]) {
+        let lo = (2 * first).min(self.samples.len());
+        let pcm = &pcm[..pcm.len().min(self.samples.len() - lo)];
+        let peak = (pcm.iter().filter(|x| x.is_finite())).fold(0.0f32, |m, &x| m.max(x.abs()));
+        if peak > self.scale {
+            let mut all = self.to_f32();
+            all[lo..lo + pcm.len()].copy_from_slice(pcm);
+            *self = Self::from_f32(&all, self.rate);
+            return;
+        }
+        let k = 32767.0 / self.scale;
+        for (s, &x) in self.samples[lo..lo + pcm.len()].iter_mut().zip(pcm) {
+            *s = quantize(x, k);
+        }
+    }
 }
 
 /// One sample, as [`TrackStore::from_f32`] stores it (`k = 32767 / scale`; non-finite → 0).
@@ -205,6 +232,27 @@ mod tests {
         assert_eq!(&out[24..], &[0.0; 4]);
         st.read(100, &mut out[..4]);
         assert_eq!(&out[..4], &[0.0; 4]);
+    }
+
+    #[test]
+    fn a_patched_window_is_what_from_f32_stores_of_the_edited_track() {
+        let pcm: Vec<f32> = (0..40).map(|i| ((i as f32) * 0.3).sin() * 0.8).collect();
+        let mut st = TrackStore::from_f32(&pcm, 48_000);
+        let mut w = st.window(5, 4);
+        assert_eq!(w.len(), 8);
+        w.iter_mut().for_each(|x| *x *= 0.5);
+        st.patch(5, &w);
+        let mut edited = st.to_f32();
+        assert_eq!(st.scale(), 1.0);
+        // Louder than the scale: the whole track re-scales.
+        let mut loud = st.window(18, 10);
+        assert_eq!(loud.len(), 4, "cut to the track");
+        loud[0] = 1.6;
+        st.patch(18, &loud);
+        edited[36] = 1.6;
+        let want = TrackStore::from_f32(&edited, 48_000);
+        assert_eq!(st.scale(), want.scale());
+        assert_eq!(st.samples, want.samples);
     }
 
     #[test]

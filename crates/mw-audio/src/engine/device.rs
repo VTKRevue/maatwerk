@@ -8,7 +8,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::conductor::{
-    CStatus, Conductor, ConductorConfig, Loader, TrackSrc, build_track_set, compose_status, pool_slices,
+    CStatus, Conductor, ConductorConfig, Loader, RENDER_MUTED_MAX_VISIBLE, TrackSrc, build_track_set,
+    compose_status, pool_slices,
 };
 use super::render::{TrackSet, default_render_threads};
 use super::shared::Shared;
@@ -50,7 +51,7 @@ impl Default for EngineConfig {
             },
             render_threads: None,
             lead_ms: 250.0,
-            render_muted_max_visible: 6,
+            render_muted_max_visible: RENDER_MUTED_MAX_VISIBLE,
         }
     }
 }

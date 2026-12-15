@@ -197,8 +197,9 @@ pub(crate) struct Still {
 }
 
 impl Still {
-    /// The tapped chain's signal as RT would feed it to the ring: channel matrix → EQ (a track, pre-fader), or
-    /// Σ audible tracks × gain → master EQ (the master); mono, [`FFT_SIZE`] samples centred on `at`.
+    /// The tapped chain's signal as RT would feed it to the ring: Σ tapped tracks after channel matrix → EQ (a
+    /// strip's members, pre-fader), or Σ audible tracks × gain → master EQ (the master); mono, [`FFT_SIZE`]
+    /// samples centred on `at`.
     pub(crate) fn mono(&self) -> Vec<f32> {
         let n = STILL_WARMUP + FFT_SIZE;
         let start = self.at - (STILL_WARMUP + FFT_SIZE / 2) as i64;
@@ -207,7 +208,7 @@ impl Still {
         let mut buf = vec![0.0f32; 2 * n];
         for (i, store) in self.stores.iter().enumerate().take(MAX_TRACKS) {
             let p = &self.snap.tracks[i];
-            let tapped = usize::from(tap) == i;
+            let tapped = tap & (1 << i) != 0;
             let in_master = tap == TAP_MASTER && p.gain > 0.0;
             if !(tapped || in_master) {
                 continue;
@@ -220,11 +221,10 @@ impl Still {
             let mut eq = EqChain::new(self.rate);
             eq.set(&p.eq, false);
             eq.process(&mut buf);
-            if tapped {
-                return mono_tail(&buf);
-            }
+            // A tapped track pre-fader (a strip's members summed), a master input with its gain.
+            let g = if tapped { 1.0 } else { p.gain };
             for (s, x) in sum.iter_mut().zip(&buf) {
-                *s += x * p.gain;
+                *s += x * g;
             }
         }
         if tap == TAP_MASTER {

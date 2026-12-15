@@ -4,8 +4,8 @@
 //! applying one is the controller's (`Controller::web_apply_link`).
 //!
 //! Bars are the numbers the band sees (the score numbers or the ruler's), with an optional pass (`44'2`), as the
-//! command field reads them (`mw_core::cmdbar`). Roles are the track roles in Dutch (`zang`, `drums`, `bas`,
-//! `rest`, `origineel`) or as the project names them (`vocals`, …, or a stems folder's own role).
+//! command field reads them (`mw_core::cmdbar`). Roles are the track roles in Dutch (`zang`, `drums`, `bas`, `gitaar`,
+//! `piano`, `rest`, `origineel`) or as the project names them (`vocals`, `guitar`, …, or a stems folder's own role).
 
 use mw_core::mixer::TrackRole;
 
@@ -239,6 +239,13 @@ mod tests {
         assert!(names_role("piano", &TrackRole::Extra("Piano".into())));
         assert_eq!(role_name(&TrackRole::Vocals), "zang");
         assert_eq!(role_name(&TrackRole::Other), "rest");
+        // 0.7.0's six stems: guitar and piano in Dutch too.
+        assert_eq!(role_name(&TrackRole::Guitar), "gitaar");
+        assert_eq!(role_name(&TrackRole::Piano), "piano");
+        assert!(names_role("gitaar", &TrackRole::Guitar));
+        assert!(names_role("Guitar", &TrackRole::Guitar));
+        assert!(names_role("piano", &TrackRole::Piano));
+        assert!(!names_role("gitaar", &TrackRole::Other));
         assert_eq!(
             role_name(&TrackRole::Extra("Electric Guitar".into())),
             "electric guitar"

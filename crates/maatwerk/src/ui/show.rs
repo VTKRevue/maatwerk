@@ -155,12 +155,19 @@ pub fn title(app: &mut MaatwerkApp, ui: &mut Ui, compact: bool) {
     };
     job.append("▾", 0.0, fmt(18.0));
     job.append(&shown, 6.0, fmt(14.0));
-    let r = ui
-        .add(egui::Label::new(job).truncate().sense(Sense::click()))
-        .on_hover_text(match &app.ctrl.show {
-            Some(o) => format!("{label}\nProject {}: klik voor de nummerlijst", o.show.title),
-            None => format!("{label}\nKlik: naam en artiest, projecten"),
-        });
+    let widget = egui::Label::new(job).truncate().sense(Sense::click());
+    // On a phone (after 0.7.0, part 2) the whole room it has is the tap target (the text on the left).
+    let r = if app.phone {
+        let room = ui.available_rect_before_wrap();
+        let slot = ui.interact(room, Id::unique("nummerkeuze-vlak"), Sense::click());
+        ui.add(widget).union(slot)
+    } else {
+        ui.add(widget)
+    };
+    let r = r.on_hover_text(match &app.ctrl.show {
+        Some(o) => format!("{label}\nProject {}: klik voor de nummerlijst", o.show.title),
+        None => format!("{label}\nKlik: naam en artiest, projecten"),
+    });
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -202,15 +209,23 @@ fn recent_projects(app: &MaatwerkApp) -> Vec<(PathBuf, String, bool)> {
         return Vec::new();
     };
     let open = app.ctrl.show.as_ref().map(|o| o.path.clone());
-    (Sessie::load(dir).recent.into_iter())
+    let recent: Vec<_> = (Sessie::load(dir).recent.into_iter())
         .filter(|r| r.kind == sessie::PROJECT && Some(&r.path) != open.as_ref())
         .take(5)
-        .map(|r| {
+        .collect();
+    // With a time limit: a project on a mount that hangs shows as missing instead of blocking the song list.
+    let paths: Vec<PathBuf> = recent.iter().map(|r| r.path.clone()).collect();
+    let found = crate::project_io::exist_within(
+        &paths,
+        crate::project_io::Probe::File,
+        crate::project_io::PROBE_LIMIT,
+    );
+    (recent.into_iter().zip(found))
+        .map(|(r, exists)| {
             let title = match r.title.trim() {
                 "" => super::controller::title_for(&r.path),
                 t => t.to_owned(),
             };
-            let exists = r.path.is_file();
             (r.path, title, exists)
         })
         .collect()
@@ -256,6 +271,19 @@ fn list(app: &mut MaatwerkApp, ui: &mut Ui) {
     ui.set_width(LIST_W);
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut above = false;
+    // The browser version: back to the start screen (as ☰ → Startscherm).
+    if app.ctrl.is_web() && app.ctrl.has_session() {
+        if action_row(
+            ui,
+            super::controller::HOME_ROW,
+            true,
+            "Terug naar het startscherm",
+        ) {
+            app.ctrl.web_page(super::controller::PageRequest::Start);
+        }
+        ui.add_space(2.0);
+        ui.separator();
+    }
     if let Some(o) = &app.ctrl.show {
         above = true;
         let title = o.show.title.clone();

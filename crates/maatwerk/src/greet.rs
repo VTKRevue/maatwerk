@@ -1,11 +1,11 @@
-//! The start screen's greeting (web extras phase D, `docs/agents/web-d.md`): a short, warm line chosen by context
-//! (time of day, day of the week, a first visit, back after a long time, a loop played often, a song practised a
-//! lot, the days until the première, a new package), never the same one twice in a row. Pure: the clock and the
-//! facts come in, so the rules are tested with fixed clocks and counts.
+//! The start screen's greeting (web extras phase D, `docs/agents/web-d.md`; reworked with the user on 2026-12-12,
+//! `BEGROETINGEN.md`): mostly a plain line ("Goeiemorgen, Lotte.", "Welkom terug, Lotte."), now and then
+//! ([`SPECIAL_PERCENT`]) a small special one ("Koffie en uitschrijven, Lotte?", a loop played often). Pure: the clock
+//! and the facts come in, so the rules are tested with fixed clocks and counts.
 //!
-//! Only the user's own data: their first name, their own practice counts (`maatwerk/oefenen.json`,
-//! [`crate::oefenen`]), the show's première date. Never about others, never mocking. Most lines are about
-//! practising (the band members); a beheerder (who writes the parts) gets a few arranger lines too.
+//! Maatwerk's users are the people who write out the parts (uitschrijven), not the band rehearsing: no lines about
+//! practising or rehearsals, nothing exaggerated. Only the user's own data: their first name, their own listening
+//! counts (`maatwerk/oefenen.json`, [`crate::oefenen`]). Never about others, never mocking.
 
 /// A local calendar time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +70,7 @@ pub struct LoopFact {
     pub times: u32,
 }
 
-/// A song the user practised a lot: `minutes` of playing time.
+/// A song the user worked on a lot: `minutes` of playing time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongFact {
     pub song: String,
@@ -82,46 +82,42 @@ pub struct SongFact {
 pub struct Facts {
     /// The user's first name (`api/ik`'s `voornaam`).
     pub name: Option<String>,
-    /// A beheerder (writes the parts): a few arranger lines too.
-    pub arranger: bool,
-    /// Nothing practised and never here before.
+    /// Nothing played and never here before.
     pub first_visit: bool,
     /// Days since the previous visit.
     pub days_away: Option<u32>,
     /// The loop played most.
     pub loop_often: Option<LoopFact>,
-    /// The song practised most.
+    /// The song played most.
     pub song_often: Option<SongFact>,
-    /// Days until the première (0 = today; negative = past).
-    pub premiere_in: Option<i64>,
-    /// The show has a package the user has not seen yet.
-    pub new_package: bool,
 }
 
 /// A loop counts as "played often" from this many passes.
 pub const LOOP_OFTEN: u32 = 15;
-/// A song counts as "practised a lot" from this many minutes.
+/// A song counts as "worked on a lot" from this many minutes.
 pub const SONG_OFTEN_MIN: u32 = 30;
-/// Away this many days: "welkom terug".
+/// Away this many days: the plain line is "Welkom terug".
 pub const AWAY_LONG_DAYS: u32 = 14;
-/// Away this many days: "fijn dat je er weer bent".
+/// Away this many days: "Fijn dat je er weer bent" may come.
 pub const AWAY_DAYS: u32 = 4;
-/// The première is mentioned from this many days before.
-pub const PREMIERE_DAYS: i64 = 60;
+/// How often (in %) a special line is shown instead of the plain one, when one fits.
+pub const SPECIAL_PERCENT: u64 = 10;
 
-/// The chosen greeting: `id` names the line (variety: the next one is never the same), `text` is shown.
+/// The chosen greeting: `id` names the line (variety: a special line never comes twice in a row), `text` is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Greeting {
     pub id: String,
     pub text: String,
 }
 
-/// One possible line: its id, text and weight (a higher weight is chosen more often).
+/// One possible line: its id, text, weight (a higher weight is chosen more often within its kind) and whether it is
+/// a special line (else a plain one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub id: &'static str,
     pub text: String,
     pub weight: u32,
+    pub special: bool,
 }
 
 /// ", Lotte" or "".
@@ -148,103 +144,96 @@ fn duration(minutes: u32) -> String {
     }
 }
 
-/// Every line that fits the clock and the facts.
+/// Every line that fits the clock and the facts: the plain lines (always at least one) and the special ones.
 pub fn candidates(clock: &Clock, f: &Facts) -> Vec<Candidate> {
     let n = comma_name(f);
     let mut out = Vec::new();
-    let mut add = |id: &'static str, text: String, weight: u32| out.push(Candidate { id, text, weight });
+    let mut plain = |id: &'static str, text: String, weight: u32| {
+        out.push(Candidate {
+            id,
+            text,
+            weight,
+            special: false,
+        });
+    };
+    // The plain line: a first visit, back after a long time, else the time of day.
+    if f.first_visit {
+        plain("welkom", format!("Welkom bij Maatwerk{n}!"), 3);
+        plain(
+            "welkom-kies",
+            format!("Welkom{n}! Kies een nummer om te beginnen."),
+            2,
+        );
+    } else if f.days_away.is_some_and(|d| d >= AWAY_LONG_DAYS) {
+        plain("terug", format!("Welkom terug{n}."), 1);
+    } else {
+        match clock.hour {
+            0..=4 => plain("nacht", format!("Late uitschrijfsessie{n}."), 1),
+            5..=11 => plain("morgen", format!("Goeiemorgen{n}."), 1),
+            12..=17 => plain("middag", format!("Goeiemiddag{n}."), 1),
+            _ => plain("avond", format!("Goeienavond{n}."), 1),
+        }
+    }
+    let mut special = |id: &'static str, text: String, weight: u32| {
+        out.push(Candidate {
+            id,
+            text,
+            weight,
+            special: true,
+        });
+    };
     // The time of day.
     match clock.hour {
         0..=4 => {
-            if f.arranger {
-                add("nacht-transcriberen", format!("Late transcribeersessie{n}."), 3);
-            }
-            add("nacht-oefenen", format!("Late oefensessie{n}."), 3);
-            add(
-                "nacht-zacht",
-                format!("Nog wakker{n}? Dan oefenen we zachtjes."),
-                1,
-            );
+            special("nacht-wakker", format!("Nog wakker{n}?"), 1);
+            special("nachtuil", "Hallo, nachtuil.".to_owned(), 1);
         }
-        5..=7 => {
-            add("vroeg", format!("Vroege vogel{n}!"), 2);
-            add(
-                "vroeg-koffie",
-                format!("Goeiemorgen{n}. Eerst koffie, dan de partituur."),
-                1,
-            );
-        }
-        8..=11 => {
-            add("morgen", format!("Goeiemorgen{n}."), 2);
-            add("morgen-fris", "Een frisse ochtend om te oefenen.".to_owned(), 1);
-        }
-        12..=13 => add(
-            "middagpauze",
-            "Middagpauze? Eén nummertje kan altijd.".to_owned(),
-            2,
+        5..=7 => special("vroeg", format!("Vroege vogel{n}!"), 1),
+        14..=17 => special("middag-sessie", format!("Tijd voor een uitschrijfsessie{n}?"), 1),
+        18..=21 => special("avond-dag", format!("Hoe was je dag{n}?"), 1),
+        22..=23 => special(
+            "slapengaan",
+            format!("Nog even uitschrijven voor het slapengaan{n}?"),
+            1,
         ),
-        14..=17 => {
-            add("middag", format!("Goeiemiddag{n}."), 2);
-            add("middag-oefenen", format!("Tijd voor een oefensessie{n}?"), 1);
-        }
-        18..=22 => {
-            add("avond", format!("Goeienavond{n}."), 2);
-            add("avond-repetitie", format!("Avondrepetitie{n}? Daar gaan we."), 1);
-            if f.arranger {
-                add("avond-schrijven", format!("Weer aan het uitschrijven{n}?"), 1);
-            }
-        }
-        _ => {
-            add(
-                "slapengaan",
-                format!("Nog snel een nummer voor het slapengaan{n}?"),
-                2,
-            );
-            if f.arranger {
-                add("laat-transcriberen", format!("Late transcribeersessie{n}."), 2);
-            }
-        }
+        _ => {}
+    }
+    if (5..=16).contains(&clock.hour) {
+        special("koffie", format!("Koffie en uitschrijven{n}?"), 1);
     }
     // The day of the week.
     match clock.weekday() {
-        0 => add("maandag", "Maandag: nieuwe week, nieuwe maten.".to_owned(), 1),
-        4 => add("vrijdag", "Vrijdag! De week afsluiten met muziek.".to_owned(), 1),
-        5 | 6 => add("weekend", format!("Weekend en toch oefenen{n}. Chapeau!"), 1),
+        0 => special("maandag", "Maandag: nieuwe week, nieuwe maten.".to_owned(), 1),
+        4 => special("vrijdag", format!("Fijne vrijdag{n}."), 1),
+        6 => special("zondag", format!("Zondagsessie{n}?"), 1),
         _ => {}
     }
+    // Any time.
+    special("hoe-gaat-het", format!("Hoe gaat het{n}?"), 1);
     // The user's own history.
-    if f.first_visit {
-        add("welkom", format!("Welkom bij Maatwerk{n}!"), 12);
-        add(
-            "welkom-kies",
-            format!("Welkom{n}! Kies een nummer en speel mee."),
-            8,
-        );
-    } else if let Some(d) = f.days_away {
-        if d >= AWAY_LONG_DAYS {
-            add("terug-lang", format!("Lang niet gezien{n}! Welkom terug."), 8);
-            add(
-                "terug-klaar",
-                format!("Welkom terug{n}. Je nummers staan nog klaar."),
-                5,
-            );
-        } else if d >= AWAY_DAYS {
-            add("terug", format!("Fijn dat je er weer bent{n}."), 3);
+    if !f.first_visit {
+        match f.days_away {
+            Some(d) if d >= AWAY_LONG_DAYS => {
+                special("terug-lang", format!("Lang niet gezien{n}! Welkom terug."), 1);
+                special(
+                    "terug-klaar",
+                    format!("Welkom terug{n}. Je nummers staan nog klaar."),
+                    1,
+                );
+            }
+            Some(d) if d >= AWAY_DAYS => special("terug-fijn", format!("Fijn dat je er weer bent{n}."), 1),
+            Some(_) => special("daar-ben-je", format!("Daar ben je weer{n}."), 1),
+            None => {}
         }
     }
     if let Some(l) = f.loop_often.as_ref().filter(|l| l.times >= LOOP_OFTEN) {
         let (bars, song, k) = (&l.bars, &l.song, l.times);
-        add(
-            "loop-kan-het",
-            format!("Maat {bars} in {song} al {k} keer gehoord. Je kan het."),
-            4,
-        );
-        add(
+        special(
             "loop-komt-goed",
             format!("Maat {bars} in {song} al {k} keer beluisterd: komt goed!"),
-            4,
+            2,
         );
-        add(
+        special(
             "loop-bijna",
             format!("{k} keer maat {bars} van {song}. Dat zit er bijna in."),
             2,
@@ -252,58 +241,29 @@ pub fn candidates(clock: &Clock, f: &Facts) -> Vec<Candidate> {
     }
     if let Some(s) = f.song_often.as_ref().filter(|s| s.minutes >= SONG_OFTEN_MIN) {
         let (t, song) = (duration(s.minutes), &s.song);
-        add(
-            "nummer-hoor-je",
-            format!("Al {t} {song} geoefend. Dat hoor je straks."),
-            3,
+        special(
+            "nummer-gewerkt",
+            format!("Al {t} aan {song} gewerkt. Dat hoor je straks."),
+            2,
         );
-        add("nummer-knap", format!("{song}: al {t} geoefend. Knap werk."), 2);
-    }
-    match f.premiere_in {
-        Some(0) => add(
-            "premiere-vandaag",
-            format!("Vandaag is het première. Toi toi toi{n}!"),
-            30,
-        ),
-        Some(1) => add(
-            "premiere-morgen",
-            "Morgen is het première. Je bent er klaar voor.".to_owned(),
-            20,
-        ),
-        Some(d @ 2..=14) => add(
-            "premiere-bijna",
-            format!("Nog {d} dagen tot de première. Komt goed!"),
-            6,
-        ),
-        Some(d @ 15..=PREMIERE_DAYS) => add("premiere", format!("Nog {d} dagen tot de première."), 2),
-        _ => {}
-    }
-    if f.new_package {
-        if f.arranger {
-            add("pakket-klaar", "Er staat een nieuw pakket online.".to_owned(), 3);
-        } else {
-            add(
-                "pakket-nieuw",
-                "Er zijn nummers bijgewerkt: kijk even wat er veranderde.".to_owned(),
-                4,
-            );
-        }
     }
     out
 }
 
-/// A line for the clock and the facts, never `last` (the previous visit's id) when another fits. `seed` picks
-/// among them, weighted (the page's clock in practice).
+/// A line for the clock and the facts. `seed` decides (the page's clock in practice): in [`SPECIAL_PERCENT`] % of
+/// the seeds a special line (by weight; never `last`, the previous visit's id), else the plain one (by weight; it may
+/// repeat: "Goeiemorgen" every morning is fine).
 pub fn choose(clock: &Clock, f: &Facts, last: Option<&str>, seed: u64) -> Greeting {
     let all = candidates(clock, f);
-    let fresh: Vec<&Candidate> = all.iter().filter(|c| Some(c.id) != last).collect();
-    let pool: Vec<&Candidate> = if fresh.is_empty() {
-        all.iter().collect()
+    let roll = mix(seed);
+    let specials: Vec<&Candidate> = (all.iter()).filter(|c| c.special && Some(c.id) != last).collect();
+    let pool: Vec<&Candidate> = if roll % 100 < SPECIAL_PERCENT && !specials.is_empty() {
+        specials
     } else {
-        fresh
+        all.iter().filter(|c| !c.special).collect()
     };
     let total: u64 = pool.iter().map(|c| u64::from(c.weight)).sum();
-    let mut pick = mix(seed) % total.max(1);
+    let mut pick = mix(roll) % total.max(1);
     for c in &pool {
         if pick < u64::from(c.weight) {
             return Greeting {
@@ -313,23 +273,17 @@ pub fn choose(clock: &Clock, f: &Facts, last: Option<&str>, seed: u64) -> Greeti
         }
         pick -= u64::from(c.weight);
     }
-    // Unreachable: the time of day always gives a line.
+    // Unreachable: there is always a plain line.
     Greeting {
         id: "hallo".to_owned(),
         text: format!("Hallo{}.", comma_name(f)),
     }
 }
 
-/// The desktop's start screen (only its own local data: the clock): one line of the time of day, the arranger's.
-pub fn desktop(clock: &Clock) -> String {
-    match clock.hour {
-        0..=4 => "Late transcribeersessie.",
-        5..=11 => "Goeiemorgen.",
-        12..=17 => "Goeiemiddag.",
-        18..=22 => "Goeienavond.",
-        _ => "Nog even uitschrijven voor het slapengaan?",
-    }
-    .to_owned()
+/// The desktop's start screen (no name, no history: the clock only), the same lines. `seed` is fixed per run, so
+/// the line stays put while the screen is shown.
+pub fn desktop(clock: &Clock, seed: u64) -> String {
+    choose(clock, &Facts::default(), None, seed).text
 }
 
 /// A seed's bits spread (splitmix64), so neighbouring seeds pick differently.
@@ -359,6 +313,13 @@ mod tests {
         candidates(c, f).into_iter().map(|c| c.id).collect()
     }
 
+    fn plain(c: &Clock, f: &Facts) -> Vec<String> {
+        (candidates(c, f).into_iter())
+            .filter(|c| !c.special)
+            .map(|c| c.text)
+            .collect()
+    }
+
     fn lotte() -> Facts {
         Facts {
             name: Some("Lotte".into()),
@@ -383,42 +344,90 @@ mod tests {
     }
 
     #[test]
-    fn the_night_greets_a_late_session_with_the_name() {
+    fn the_plain_line_follows_the_time_of_day_a_first_visit_and_a_long_absence() {
         let mut f = lotte();
-        let c = candidates(&at(1), &f);
-        assert!(c.iter().any(|c| c.text == "Late oefensessie, Lotte."));
-        assert!(
-            !c.iter().any(|c| c.id == "nacht-transcriberen"),
-            "only for who writes the parts"
-        );
-        f.arranger = true;
-        assert!(
-            candidates(&at(1), &f)
-                .iter()
-                .any(|c| c.text == "Late transcribeersessie, Lotte.")
-        );
+        assert_eq!(plain(&at(1), &f), ["Late uitschrijfsessie, Lotte."]);
+        assert_eq!(plain(&at(9), &f), ["Goeiemorgen, Lotte."]);
+        assert_eq!(plain(&at(15), &f), ["Goeiemiddag, Lotte."]);
+        assert_eq!(plain(&at(20), &f), ["Goeienavond, Lotte."]);
+        assert_eq!(plain(&at(23), &f), ["Goeienavond, Lotte."]);
         // Without a name the line still reads well.
+        assert_eq!(plain(&at(9), &Facts::default()), ["Goeiemorgen."]);
+        f.days_away = Some(AWAY_LONG_DAYS);
+        assert_eq!(plain(&at(9), &f), ["Welkom terug, Lotte."]);
+        f.days_away = Some(AWAY_LONG_DAYS - 1);
+        assert_eq!(plain(&at(9), &f), ["Goeiemorgen, Lotte."]);
+        f.first_visit = true;
+        f.days_away = Some(40);
+        let first = plain(&at(9), &f);
         assert!(
-            candidates(&at(1), &Facts::default())
-                .iter()
-                .any(|c| c.text == "Late oefensessie.")
+            first.contains(&"Welkom bij Maatwerk, Lotte!".to_owned()),
+            "{first:?}"
         );
-        // Each part of the day has its own lines.
-        assert!(ids(&at(7), &f).contains(&"vroeg"));
-        assert!(ids(&at(9), &f).contains(&"morgen"));
-        assert!(ids(&at(12), &f).contains(&"middagpauze"));
-        assert!(ids(&at(15), &f).contains(&"middag"));
-        assert!(ids(&at(20), &f).contains(&"avond"));
-        assert!(ids(&at(23), &f).contains(&"slapengaan"));
-        assert!(ids(&at(20), &f).contains(&"weekend"), "a Saturday");
         assert!(
-            !ids(&Clock { day: 15, ..at(20) }, &f).contains(&"weekend"),
-            "a Tuesday"
+            !ids(&at(9), &f).iter().any(|i| i.starts_with("terug")),
+            "a first visit is no return"
         );
     }
 
     #[test]
-    fn a_loop_played_often_and_a_song_practised_a_lot_are_named() {
+    fn the_special_lines_fit_the_hour_the_weekday_and_the_history() {
+        let f = lotte();
+        assert!(ids(&at(1), &f).contains(&"nachtuil"));
+        assert!(ids(&at(6), &f).contains(&"vroeg"));
+        assert!(ids(&at(9), &f).contains(&"koffie"));
+        assert!(!ids(&at(20), &f).contains(&"koffie"));
+        assert!(ids(&at(15), &f).contains(&"middag-sessie"));
+        assert!(ids(&at(19), &f).contains(&"avond-dag"));
+        assert!(ids(&at(23), &f).contains(&"slapengaan"));
+        let tuesday = Clock { day: 15, ..at(15) };
+        let friday = Clock { day: 18, ..at(15) };
+        let sunday = Clock { day: 13, ..at(15) };
+        let monday = Clock { day: 14, ..at(15) };
+        assert!(ids(&friday, &f).contains(&"vrijdag"));
+        assert!(ids(&sunday, &f).contains(&"zondag"));
+        assert!(ids(&monday, &f).contains(&"maandag"));
+        assert!(
+            !ids(&tuesday, &f)
+                .iter()
+                .any(|i| ["maandag", "vrijdag", "zondag"].contains(i))
+        );
+        let away = |d| Facts {
+            days_away: Some(d),
+            ..lotte()
+        };
+        assert!(ids(&at(15), &away(1)).contains(&"daar-ben-je"));
+        assert!(ids(&at(15), &away(5)).contains(&"terug-fijn"));
+        assert!(ids(&at(15), &away(20)).contains(&"terug-lang"));
+        assert!(!ids(&at(15), &f).contains(&"daar-ben-je"), "never here before");
+        // Nothing about practising or rehearsing, and "uitschrijven", not "transcriberen".
+        let mut all = f.clone();
+        all.days_away = Some(1);
+        all.loop_often = Some(LoopFact {
+            song: "Rosanna".into(),
+            bars: "24".into(),
+            times: 87,
+        });
+        all.song_often = Some(SongFact {
+            song: "Piano Man".into(),
+            minutes: 150,
+        });
+        for hour in 0..24 {
+            for day in 12..19 {
+                for c in candidates(&Clock { day, ..at(hour) }, &all) {
+                    let t = c.text.to_lowercase();
+                    assert!(
+                        !["oefen", "repeti", "transcrib"].iter().any(|w| t.contains(w)),
+                        "{}",
+                        c.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_played_often_and_a_song_worked_on_a_lot_are_named() {
         let mut f = lotte();
         f.loop_often = Some(LoopFact {
             song: "Rosanna".into(),
@@ -431,8 +440,8 @@ mod tests {
         });
         let texts: Vec<String> = candidates(&at(15), &f).into_iter().map(|c| c.text).collect();
         assert!(texts.contains(&"Maat 24 in Rosanna al 87 keer beluisterd: komt goed!".to_owned()));
-        assert!(texts.contains(&"Maat 24 in Rosanna al 87 keer gehoord. Je kan het.".to_owned()));
-        assert!(texts.contains(&"Al 2,5 uur Piano Man geoefend. Dat hoor je straks.".to_owned()));
+        assert!(texts.contains(&"87 keer maat 24 van Rosanna. Dat zit er bijna in.".to_owned()));
+        assert!(texts.contains(&"Al 2,5 uur aan Piano Man gewerkt. Dat hoor je straks.".to_owned()));
         // Below the thresholds: not yet.
         f.loop_often.as_mut().unwrap().times = LOOP_OFTEN - 1;
         f.song_often.as_mut().unwrap().minutes = SONG_OFTEN_MIN - 1;
@@ -447,82 +456,44 @@ mod tests {
     }
 
     #[test]
-    fn the_premiere_the_first_visit_a_long_absence_and_a_new_package() {
-        let mut f = lotte();
-        f.premiere_in = Some(9);
-        assert!(
-            candidates(&at(15), &f)
-                .iter()
-                .any(|c| c.text == "Nog 9 dagen tot de première. Komt goed!")
-        );
-        f.premiere_in = Some(0);
-        assert_eq!(
-            choose(&at(15), &f, None, 1).id,
-            "premiere-vandaag",
-            "outweighs the rest"
-        );
-        f.premiere_in = Some(PREMIERE_DAYS + 1);
-        assert!(!ids(&at(15), &f).iter().any(|i| i.starts_with("premiere")));
-        f.premiere_in = Some(-3);
-        assert!(
-            !ids(&at(15), &f).iter().any(|i| i.starts_with("premiere")),
-            "past"
-        );
-        f.premiere_in = None;
-        f.first_visit = true;
-        f.days_away = Some(40);
-        let ids1 = ids(&at(15), &f);
-        assert!(
-            ids1.contains(&"welkom") && !ids1.contains(&"terug-lang"),
-            "a first visit is no return"
-        );
-        f.first_visit = false;
-        assert!(ids(&at(15), &f).contains(&"terug-lang"));
-        f.days_away = Some(5);
-        assert!(ids(&at(15), &f).contains(&"terug"));
-        f.days_away = Some(1);
-        assert!(!ids(&at(15), &f).iter().any(|i| i.starts_with("terug")));
-        f.new_package = true;
-        assert!(ids(&at(15), &f).contains(&"pakket-nieuw"));
-        f.arranger = true;
-        assert!(ids(&at(15), &f).contains(&"pakket-klaar"));
-    }
-
-    #[test]
-    fn never_the_same_line_twice_in_a_row_and_each_seed_picks_one_that_fits() {
+    fn mostly_the_plain_line_now_and_then_a_special_one_never_twice_in_a_row() {
         let f = lotte();
-        let c = at(20);
+        let c = Clock { day: 18, ..at(20) }; // a Friday evening: three special lines fit
+        let mut specials = 0;
         let mut seen = std::collections::BTreeSet::new();
-        let mut last: Option<String> = None;
-        for seed in 0..200 {
-            let g = choose(&c, &f, last.as_deref(), seed);
-            assert_ne!(Some(&g.id), last.as_ref(), "seed {seed}");
-            assert!(
-                candidates(&c, &f)
-                    .iter()
-                    .any(|x| x.id == g.id && x.text == g.text)
-            );
-            seen.insert(g.id.clone());
-            last = Some(g.id);
+        for seed in 0..2000 {
+            let g = choose(&c, &f, Some("avond-dag"), seed);
+            let fits = candidates(&c, &f);
+            let me = fits.iter().find(|x| x.id == g.id && x.text == g.text);
+            let me = me.unwrap_or_else(|| panic!("{g:?} does not fit"));
+            if me.special {
+                specials += 1;
+                assert_ne!(g.id, "avond-dag", "the previous special line, seed {seed}");
+                seen.insert(g.id);
+            } else {
+                assert_eq!(g.text, "Goeienavond, Lotte.");
+            }
         }
-        assert!(seen.len() >= 3, "variety: {seen:?}");
-        // The only line that fits is allowed again (nothing else to say).
-        let one = Candidate {
-            id: "middagpauze",
-            text: String::new(),
-            weight: 1,
-        };
-        let noon = Clock { day: 15, ..at(12) }; // a Tuesday: no weekday line
-        assert_eq!(ids(&noon, &Facts::default()), [one.id]);
-        assert_eq!(
-            choose(&noon, &Facts::default(), Some("middagpauze"), 7).id,
-            "middagpauze"
-        );
+        assert!((140..=260).contains(&specials), "about 10 %: {specials} of 2000");
+        assert!(seen.len() >= 2, "variety: {seen:?}");
+        // The plain line may repeat: it is every evening's.
+        assert!((0..50).any(|s| choose(&c, &f, Some("avond"), s).id == "avond"));
     }
 
     #[test]
     fn the_desktop_greets_by_the_clock_only() {
-        assert_eq!(desktop(&at(2)), "Late transcribeersessie.");
-        assert_eq!(desktop(&at(20)), "Goeienavond.");
+        let mut lines = std::collections::BTreeSet::new();
+        for seed in 0..500 {
+            let t = desktop(&at(20), seed);
+            assert!(!t.contains(", "), "no name: {t}");
+            lines.insert(t);
+        }
+        assert!(lines.contains("Goeienavond."), "{lines:?}");
+        assert!(lines.len() >= 2, "now and then a special one: {lines:?}");
+        assert_eq!(
+            desktop(&at(20), 7),
+            desktop(&at(20), 7),
+            "a fixed seed keeps its line"
+        );
     }
 }

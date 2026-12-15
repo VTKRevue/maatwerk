@@ -10,7 +10,7 @@ use egui::{Button, Id, Label, Layout, RichText, Ui};
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::theme;
-use crate::package::{Extras, SongPlan, fmt_size};
+use crate::package::{Extras, SERVER_MAX_BYTES, SongPlan, fmt_size};
 use crate::show::GridStatus;
 
 /// The button in the "Project…" window.
@@ -134,6 +134,26 @@ fn song_status(s: &SongPlan) -> String {
     format!("{stems} · {grid} · {}", fmt_size(s.bytes))
 }
 
+/// The vocal extras a song offers and that go along (0.7.0): "+ reverb uit, lead/backing", or `None`.
+fn song_extras(s: &SongPlan) -> Option<String> {
+    let names: Vec<&str> = [(s.dry, "reverb uit"), (s.parts, "lead/backing")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    (s.problem.is_none() && !names.is_empty()).then(|| format!("+ {}", names.join(", ")))
+}
+
+/// The warning under the size when the package is larger than the Maatwerk server takes.
+fn too_big_for_server(size: u64) -> Option<String> {
+    (size > SERVER_MAX_BYTES).then(|| {
+        format!(
+            "Te groot voor de Maatwerk-server (max. {}). Voor de server: kies minder nummers, of \"Zonder audio\" \
+             als hij de audio al heeft.",
+            fmt_size(SERVER_MAX_BYTES)
+        )
+    })
+}
+
 /// The warning under a song without stems or grid: the others have to make them with their own analysis.
 fn song_warnings(s: &SongPlan) -> Vec<&'static str> {
     if s.problem.is_some() {
@@ -169,7 +189,8 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
     egui::Modal::new(Id::unique("pakket-maken"))
         .frame(theme::window_frame())
         .show(ctx, |ui| {
-            ui.set_width(540.0);
+            // Wide enough for a title next to the status and the extras (0.7.0) of a song.
+            ui.set_width(620.0);
             dim(
                 ui,
                 "Eén bestand voor de anderen: ze openen het en kunnen meteen aan de slag. Gaat altijd mee: \
@@ -188,6 +209,11 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
                                 (true, true) => theme::TEXT_DIM,
                             };
                             ui.label(RichText::new(song_status(s)).size(11.5).color(color));
+                            if let Some(x) = song_extras(s) {
+                                ui.label(RichText::new(x).size(11.5).color(theme::TEXT2)).on_hover_text(
+                                    "Gaat mee in het pakket: wat je aanbiedt in ☰ → Sporen… van dit nummer.",
+                                );
+                            }
                             // The label takes what is left, truncated (a long title never runs into the status).
                             ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
                                 let mut on = ok && d.checked.contains(&s.id);
@@ -234,6 +260,9 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
             let size = crate::package::estimate(&d.songs, &d.checked, d.extras);
             let what = if n == 1 { "nummer" } else { "nummers" };
             ui.label(RichText::new(format!("Grootte: ±{} ({n} {what})", fmt_size(size))).color(theme::TEXT2));
+            if let Some(w) = too_big_for_server(size) {
+                ui.label(RichText::new(w).size(12.0).color(theme::ACCENT_SOFT));
+            }
             ui.add_space(10.0);
             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
             ui.horizontal(|ui| {
@@ -448,5 +477,14 @@ mod tests {
         let old = fmt_created("2025-03-01T12:00:00Z");
         assert!(old.contains("maart 2025") && old.contains(':'), "{old}");
         assert_eq!(fmt_created(""), "onbekend");
+    }
+
+    /// Review of 0.7 (F1 item 5): the warning above the server's limit (`server/config/settings.py`).
+    #[test]
+    fn a_package_larger_than_the_server_takes_is_flagged() {
+        assert_eq!(SERVER_MAX_BYTES, 3000 * 1024 * 1024);
+        assert!(too_big_for_server(SERVER_MAX_BYTES).is_none());
+        let w = too_big_for_server(SERVER_MAX_BYTES + 1).unwrap();
+        assert!(w.contains("max. 3,1 GB") && w.contains("Zonder audio"), "{w}");
     }
 }

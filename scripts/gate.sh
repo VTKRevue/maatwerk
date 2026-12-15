@@ -6,6 +6,7 @@
 # Needs the pinned Bungee sources in $MW_DEPS (third_party/bungee/fetch.sh; scripts/env.sh sets MW_DEPS).
 # MW_GLIBC_MAX=<x.y>: the release binary may need no newer glibc symbol version (unset: not checked).
 # MW_PROTECT_HOME=1: refuse a target dir, CARGO_HOME, MW_DEPS or cache in $HOME.
+# MW_WORKERS_PYTHON=<venv>/bin/python: also run the Python workers' tests with it (torch, soundfile, einops).
 # MW_GATE_SHA_FILE=<file>: write the sha256 of the release binary that passed the binary gates there (dist.sh).
 set -uo pipefail
 
@@ -57,6 +58,12 @@ features_gate() {
 }
 step features features_gate
 step test   cargo test --workspace --locked
+# The Python workers' tests (workers/tests; tiny models, no downloads) when an analysis venv is given.
+if [[ -n "${MW_WORKERS_PYTHON:-}" ]]; then
+  step workers env OMP_NUM_THREADS=2 "$MW_WORKERS_PYTHON" -m unittest discover -s workers/tests
+else
+  echo "SKIP workers (MW_WORKERS_PYTHON not set)"
+fi
 
 if [[ $QUICK -eq 0 ]]; then
   BIN="$CARGO_TARGET_DIR/release/maatwerk"
@@ -84,9 +91,9 @@ if [[ $QUICK -eq 0 ]]; then
     [[ -n "${MW_GLIBC_MAX:-}" ]] || { echo "MW_GLIBC_MAX not set: version not checked"; return 0; }
     [[ "$(printf '%s\n' "$max" "$MW_GLIBC_MAX" | sort -V | tail -1)" == "$MW_GLIBC_MAX" ]]
   }
-  size_gate() {  # DESIGN §1: binary ≤ 30 MB
+  size_gate() {  # DESIGN §1: binary ≤ 32 MB (was 30 until the phone layout, 15 Dec.)
     local sz; sz=$(stat -c %s "$BIN"); echo "size: $((sz / 1024 / 1024)) MB"
-    (( sz <= 30 * 1024 * 1024 ))
+    (( sz <= 32 * 1024 * 1024 ))
   }
   same_binary() {  # the binary is still the one built by the release step
     [[ "$(sha256sum "$BIN" | cut -d' ' -f1)" == "$(cat "$LOG/release.sha")" ]] \

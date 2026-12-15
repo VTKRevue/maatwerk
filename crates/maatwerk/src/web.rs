@@ -60,15 +60,15 @@ pub enum WebEvent {
     /// The answer to [`WebHost::send_melding`] (web extras phase C): the melding's number, or why it failed
     /// (Dutch).
     Melding(Result<u64, String>),
-    /// The original of song `key`, asked for with [`WebHost::request_original`]: in the engine (playback went on),
-    /// or why it could not be loaded (Dutch).
-    Original {
+    /// Tracks song `key` was loaded without, asked for with [`WebHost::request_tracks`]: in the engine (playback
+    /// went on), in the order asked, or why they could not be loaded (Dutch).
+    Tracks {
         show_id: String,
         key: String,
-        result: Result<WebTrack, String>,
+        result: Result<Vec<WebTrack>, String>,
     },
-    /// Progress of that original (0..=1; the top bar shows it, playback goes on).
-    OriginalProgress {
+    /// Progress of those tracks (0..=1; for the original the top bar shows it; playback goes on).
+    TracksProgress {
         show_id: String,
         key: String,
         fraction: f32,
@@ -156,9 +156,14 @@ pub struct WebSong {
     pub title: String,
     /// The user's copy from the store ([`stored_project`]) if there is one, else the base project.
     pub project: Project,
-    /// In `project.tracks` order (the tracks that have audio); the PCM lives in the worker only. The original is
-    /// left out while the project hides it (web extras phase B; [`WebHost::request_original`] when it is shown).
+    /// In `project.tracks` order (the tracks that have audio), a track's variant stems (0.7.0, engine id
+    /// `mixer::variant_track_id`) after it; the PCM lives in the worker only. Without the ones in
+    /// [`WebSong::deferred`].
     pub tracks: Vec<WebTrack>,
+    /// The tracks the song was loaded without, fetched once the mix needs them ([`WebHost::request_tracks`]): the
+    /// original while the project hides it (web extras phase B), and with "RAM-gebruik beperken" the variant stems
+    /// the mix does not play now (after 0.7.0 R2; without it every variant loads with the song, 0.7.0 amendment).
+    pub deferred: Vec<mw_core::TrackId>,
 }
 
 /// One loaded track (its PCM is in the worker).
@@ -175,14 +180,22 @@ pub struct WebTrack {
 /// `PageHost`, the tests') says what it does with each, so a new method a host does not pass on is a compile error,
 /// never a silent no-op.
 pub trait WebHost {
-    /// Load song `key` of show `show_id` (answered with [`WebEvent::Song`] or [`WebEvent::Error`]).
-    fn request_song(&self, show_id: &str, key: &str);
+    /// Load song `key` of show `show_id` (answered with [`WebEvent::Song`] or [`WebEvent::Error`]), with
+    /// "RAM-gebruik beperken" on or off (`limit_ram`: [`crate::ui::controller::Controller::web_limit_ram`], after
+    /// 0.7.0 R2).
+    fn request_song(&self, show_id: &str, key: &str, limit_ram: bool);
     /// The store (`crate::store::LocalStorage` in the browser).
     fn store(&self) -> Rc<dyn Store>;
-    /// Load the original of the open song `key` of show `show_id`, which the song opened without (it was hidden),
-    /// and add it to the engine without stopping playback; answered with [`WebEvent::Original`] (progress with
-    /// [`WebEvent::OriginalProgress`]). A host that always loads the original never gets this.
-    fn request_original(&self, show_id: &str, key: &str);
+    /// Load tracks `ids` of the open song `key` of show `show_id`, which the song opened without
+    /// ([`WebSong::deferred`]), and add them to the engine without stopping playback; answered with
+    /// [`WebEvent::Tracks`] (progress with [`WebEvent::TracksProgress`]). One request at a time.
+    fn request_tracks(&self, show_id: &str, key: &str, ids: &[mw_core::TrackId]);
+    /// The default of "RAM-gebruik beperken" on this device (after 0.7.0 R2): on for a phone or a device with
+    /// little memory. Only the user's own choice is written to the settings.
+    fn ram_default(&self) -> bool;
+    /// A phone (after 0.7.0, part 2: `mwDevice.phone`, a touch screen whose short side is under 600 CSS px): the app
+    /// shows its phone layout ([`crate::ui::app::MaatwerkApp::phone`]). Read once, when the app starts.
+    fn phone(&self) -> bool;
     /// The analysis worker of the spectrum above the piano (K2, W3b); `None`: no spectrum there.
     fn k2(&self) -> Option<Box<dyn crate::ui::selection_spectrum::K2Remote>>;
     /// What the page knows for a problem report (web extras phase C; Dutch keys): `browser` ("Firefox 159"),
@@ -244,8 +257,9 @@ pub fn base_fingerprint(text: &str) -> String {
 
 /// The user's copy brought onto the server's base (review of the web client: a copy of an older package pointed
 /// at audio and stems the newer package no longer has, and the song never opened). Always from the base: what
-/// the files are (`audio`, `analysis`, the track list's ids, roles and names; per track the user's fader, mute,
-/// solo, channel, EQ and visibility stay). When the base changed since the copy was brought onto it
+/// the files are (`audio`, `analysis`, the track list's ids, roles and names, and the maker's `parts.shown` and
+/// `dry_offered`, and the song's stem moves; per track the user's fader, mute, solo, channel, EQ, visibility, "reverb uit" and part mixes stay:
+/// the desktop's rule, `package::merge_track`). When the base changed since the copy was brought onto it
 /// (`base_changed`), also what the band leader changes in a package, as the desktop's package update
 /// (`package::unpack::merge_song`): grid and sections (when the base has them), notes, title, artist, id. The
 /// rest (markers, loops, master, playback, …) is the user's.
@@ -255,14 +269,12 @@ pub fn on_base(copy: &Project, base: &Project, base_changed: bool) -> Project {
     m.analysis = base.analysis.clone();
     m.tracks = (base.tracks.iter())
         .map(|t| match copy.tracks.iter().find(|l| l.id == t.id) {
-            Some(l) => mw_core::Track {
-                role: t.role.clone(),
-                name: t.name.clone(),
-                ..l.clone()
-            },
+            Some(l) => crate::package::merge_track(l, t),
             None => t.clone(),
         })
         .collect();
+    // "Stuk verplaatsen" (0.7) is the maker's, like the stems it changes.
+    m.stem_moves = base.stem_moves.clone();
     if base_changed {
         if base.grid.is_some() {
             m.grid = base.grid.clone();
@@ -321,6 +333,12 @@ pub fn open_song(
     Ok(opened)
 }
 
+/// The info toast at the first start on a phone (after 0.7.0, part 2; it replaced the page before the app, G2).
+pub const PHONE_NOTICE: &str =
+    "Maatwerk is ontworpen voor een computer: op een gsm zijn niet alle functies beschikbaar.";
+/// The browser's `localStorage` key that says [`PHONE_NOTICE`] was shown (per browser, not synced; G2's key).
+pub const PHONE_OK_KEY: &str = "mw-gsm-ok";
+
 /// The browser version's app: the main window with the web parts on, its host and its inbox.
 pub struct WebApp {
     /// The main window (as on the desktop).
@@ -345,6 +363,7 @@ impl WebApp {
         let mut ctrl = Controller::new(engine, EngineKind::Web);
         let mut link = WebLink::new(store.clone());
         link.page_url = host.page_url();
+        link.ram_default = host.ram_default();
         ctrl.web = Some(link);
         if let Some(k2) = host.k2() {
             ctrl.selection_spectrum.set_remote(k2);
@@ -352,6 +371,13 @@ impl WebApp {
         // A link to a song and a bar (web extras phase D): followed once the show is known.
         ctrl.web_set_link(link::Link::from_pairs(&host.link_query()));
         let mut app = MaatwerkApp::new(ctrl);
+        // A phone (after 0.7.0, part 2): the phone layout, and once per browser a word on what it leaves out.
+        app.phone = host.phone();
+        if app.phone && store.0.read(PHONE_OK_KEY).is_none() {
+            app.ctrl.info(PHONE_NOTICE);
+            // Not written: asked again next time (nothing more).
+            let _ = store.0.write(PHONE_OK_KEY, "1");
+        }
         app.load_config_store(store);
         WebApp {
             app,
@@ -362,13 +388,13 @@ impl WebApp {
     }
 
     /// Handles what the shell sent since the last frame; the open song changed elsewhere is loaded again once it
-    /// does not play; its original is asked for once it is shown.
+    /// does not play; what it was loaded without is asked for once the mix needs it.
     pub fn poll(&mut self) {
         while let Ok(e) = self.inbox.try_recv() {
             self.handle(e);
         }
         self.app.ctrl.web_reload_due();
-        self.app.ctrl.web_original_due();
+        self.app.ctrl.web_deferred_due();
     }
 
     /// One event.
@@ -387,12 +413,12 @@ impl WebApp {
                     m.sent(result);
                 }
             }
-            WebEvent::Original { show_id, key, result } => ctrl.web_original(&show_id, &key, result),
-            WebEvent::OriginalProgress {
+            WebEvent::Tracks { show_id, key, result } => ctrl.web_tracks(&show_id, &key, result),
+            WebEvent::TracksProgress {
                 show_id,
                 key,
                 fraction,
-            } => ctrl.web_original_progress(&show_id, &key, fraction),
+            } => ctrl.web_tracks_progress(&show_id, &key, fraction),
             WebEvent::Ik(ik) => ctrl.web_ik(ik),
             WebEvent::Offline(on) => ctrl.web_set_offline(on),
             WebEvent::LogoutUnsaved => {
@@ -404,16 +430,17 @@ impl WebApp {
         self.send_requests();
     }
 
-    /// Passes a song (or a song's original) the app wants on to the host, and a melding to send.
+    /// Passes a song (or tracks a song was loaded without) the app wants on to the host, and a melding to send.
     pub fn send_requests(&mut self) {
+        let limit_ram = self.app.ctrl.web_limit_ram();
         let Some(w) = self.app.ctrl.web.as_mut() else {
             return;
         };
         if let Some((show, key)) = w.request.take() {
-            self.host.request_song(&show, &key);
+            self.host.request_song(&show, &key, limit_ram);
         }
-        if let Some((show, key)) = w.request_original.take() {
-            self.host.request_original(&show, &key);
+        if let Some((show, key, ids)) = w.request_tracks.take() {
+            self.host.request_tracks(&show, &key, &ids);
         }
         if let Some(out) = self.app.melding.as_mut().and_then(|m| m.outgoing.take()) {
             self.host.send_melding(out.body, out.shot);
@@ -429,6 +456,10 @@ impl WebApp {
             Some(r @ (PageRequest::Logout | PageRequest::LogoutAnyway)) => {
                 self.flush_save();
                 self.host.logout(r == PageRequest::LogoutAnyway);
+            }
+            Some(PageRequest::Start) => {
+                self.flush_save();
+                self.app.ctrl.web_home();
             }
             None => {}
         }
@@ -545,7 +576,8 @@ pub fn new_app(
     // Theme and fonts are applied by the first frame (`MaatwerkApp::ui`), as on the desktop.
     let _ = cc;
     let mut app = WebApp::new(engine, host, inbox);
-    // The rondleiding is offered once (web extras phase E; host tests build `WebApp::new` without it).
+    // The rondleiding is offered once (web extras phase E; host tests build `WebApp::new` without it); never on a
+    // phone (the tour reads `phone`).
     app.app.tour.auto_offer = true;
     Box::new(app)
 }

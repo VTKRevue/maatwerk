@@ -16,7 +16,7 @@ use mw_audio::envelope::loudness_envelope;
 use mw_audio::facade::TrackPcm;
 use mw_audio::resample::resample_stereo;
 use mw_core::grid::{Grid, GridSource};
-use mw_core::mixer::{Track, TrackId, TrackRole};
+use mw_core::mixer::{Track, TrackId, TrackRole, stem_variant, variant_track_id};
 use mw_core::project::{Analysis, AudioSource, Project};
 use mw_core::{Command, GridCmd, ProjectState};
 use serde_json::Value;
@@ -424,12 +424,19 @@ fn build(
     let orig = orig?;
     notices.extend(orig.warnings.iter().cloned());
     let frames = orig.frames();
+    // The stems that are tracks, and the variants (`vocals_dry`, …: played instead of their base track's stem).
     let mut stem_audio = Vec::new();
+    let mut variant_audio = Vec::new();
     for (role, path, r) in stems {
         match r {
             Ok(d) => {
                 notices.extend(d.warnings);
-                stem_audio.push(StemAudio { role, pcm: d.pcm });
+                let s = StemAudio { role, pcm: d.pcm };
+                if stem_variant(&s.role).is_some() {
+                    variant_audio.push(s);
+                } else {
+                    stem_audio.push(s);
+                }
             }
             Err(e) => notices.push(format!(
                 "Spoor '{}' kon niet geladen worden ({}): {e}",
@@ -438,6 +445,8 @@ fn build(
             )),
         }
     }
+    // The factor the separation scaled every stem by (0.7.0; 1 = none).
+    let stems_gain = entry.as_ref().and_then(|e| e.manifest.stems_gain);
 
     // ---- alignment (DESIGN §4.2)
     progress(0.92, "Uitlijnen…");
@@ -457,7 +466,17 @@ fn build(
             }
             None => {
                 let refs: Vec<&[f32]> = stem_audio.iter().map(|s| s.pcm.as_slice()).collect();
-                let rep = check_alignment_tracks(&orig.pcm, &refs, CANONICAL_SR, &AlignParams::default());
+                // The stems at the gain g against the original at g: the same correlation and residual as the
+                // stems / g against the original, without copying the stems.
+                let scaled: Vec<f32>;
+                let original = match stems_gain {
+                    Some(g) if g != 1.0 => {
+                        scaled = orig.pcm.iter().map(|&s| s * g as f32).collect();
+                        &scaled
+                    }
+                    _ => &orig.pcm,
+                };
+                let rep = check_alignment_tracks(original, &refs, CANONICAL_SR, &AlignParams::default());
                 shift = rep.shift_frames;
                 (matches!(rep.verdict, Verdict::Rejected(_)), rep.summary_nl())
             }
@@ -492,8 +511,16 @@ fn build(
         a.cache_key = Some(key.clone());
         a.alignment_lag_frames = shift;
         a.stems_model = e.manifest.stems_model.clone();
+        a.stems_gain = stems_gain;
     }
+    let roles: Vec<&str> = (entry.iter())
+        .flat_map(|e| e.manifest.base_stems().map(|s| s.role.as_str()))
+        .collect();
+    drop_tracks_without_stems(&mut project, &roles);
     merge_tracks(&mut project, &stem_audio);
+    if !roles.is_empty() {
+        sort_tracks(&mut project);
+    }
     let pending_grid = match mode {
         GridMode::Keep => None,
         _ => apply_grid_rule(&mut project, entry.as_ref(), mode, &mut notices),
@@ -514,7 +541,7 @@ fn build(
         })
         .collect();
     let orig_pcm: Arc<[f32]> = Arc::from(orig.pcm);
-    let tracks: Vec<TrackPcm> = project
+    let mut tracks: Vec<TrackPcm> = project
         .tracks
         .iter()
         .filter_map(|t| {
@@ -534,10 +561,32 @@ fn build(
             })
         })
         .collect();
+    // The variants after the tracks, as engine tracks `<track id>~<suffix>` of the track of their base role
+    // (never a lane: no envelope).
+    let lanes = tracks.len();
+    for s in variant_audio {
+        let Some((base, variant)) = stem_variant(&s.role) else {
+            continue;
+        };
+        let base = TrackRole::from(base.to_owned());
+        let Some(t) = project.tracks.iter().find(|t| t.role == base) else {
+            continue;
+        };
+        tracks.push(TrackPcm {
+            id: variant_track_id(&t.id, variant),
+            role: Some(s.role.clone()),
+            sample_rate: CANONICAL_SR,
+            pcm: shift_into_arc(&s.pcm, shift, frames),
+        });
+    }
+    drop(stem_pcm);
+    apply_stem_moves(&project.stem_moves, &mut tracks);
     progress(0.97, "Luidheid meten…");
-    let envelopes = tracks
-        .iter()
-        .map(|t| loudness_envelope(&t.pcm, t.sample_rate, ENVELOPE_HOP_S))
+    let envelopes: Vec<Vec<f32>> = (tracks.iter().enumerate())
+        .map(|(i, t)| match i < lanes {
+            true => loudness_envelope(&t.pcm, t.sample_rate, ENVELOPE_HOP_S),
+            false => Vec::new(),
+        })
         .collect();
     progress(1.0, "Klaar");
     Ok(OpenedSession {
@@ -549,6 +598,33 @@ fn build(
         notices,
         dirty: false,
     })
+}
+
+/// "Stuk verplaatsen" (0.7): the song's moves on the PCM of the tracks they touch, in place (a buffer still
+/// shared is copied first), before the loudness lanes are measured.
+pub(crate) fn apply_stem_moves(moves: &[mw_core::StemMove], tracks: &mut [TrackPcm]) {
+    if moves.is_empty() {
+        return;
+    }
+    let mut touched: Vec<&mut TrackPcm> = (tracks.iter_mut())
+        .filter(|t| moves.iter().any(|m| m.touches(&t.id)))
+        .collect();
+    let Some(rate) = touched.first().map(|t| t.sample_rate) else {
+        return;
+    };
+    let mut pcm: Vec<mw_core::stem_move::MovePcm<'_>> = (touched.iter_mut())
+        .map(|t| {
+            if Arc::get_mut(&mut t.pcm).is_none() {
+                t.pcm = Arc::from(&t.pcm[..]);
+            }
+            mw_core::stem_move::MovePcm {
+                id: &t.id,
+                first: 0,
+                pcm: Arc::get_mut(&mut t.pcm).expect("unique"),
+            }
+        })
+        .collect();
+    mw_core::stem_move::apply(moves, rate, &mut pcm);
 }
 
 fn to_canonical(d: Decoded) -> Decoded {
@@ -563,19 +639,60 @@ fn to_canonical(d: Decoded) -> Decoded {
     }
 }
 
+/// Tracks follow the stems (0.7.0): with the stems of an analysis (`roles`, the base stems of the cache entry,
+/// non-empty), a stem track whose role has no stem any more goes with its mixer state (a separation into 4 stems
+/// after one into 6 drops guitar and piano). Without stems (no analysis, an emptied cache) nothing goes. Single
+/// files only (a stem folder's tracks are its files).
+fn drop_tracks_without_stems(project: &mut Project, roles: &[&str]) {
+    if roles.is_empty() {
+        return;
+    }
+    project
+        .tracks
+        .retain(|t| t.role == TrackRole::Original || roles.contains(&t.role.as_str()));
+}
+
 /// Tracks: keep the project's tracks (and their mixer settings); make sure the original exists (hidden by
-/// default) and add a track for every stem role that has none, in stem order.
+/// default) and add a track for every stem role that has none, in stem order. Variant stems
+/// ([`stem_variant`]) never become tracks.
 fn merge_tracks(project: &mut Project, stems: &[StemAudio]) {
     if !project.tracks.iter().any(|t| t.role == TrackRole::Original) {
         let id = unique_id(&project.tracks, "orig");
         project.tracks.insert(0, Track::new(id, TrackRole::Original));
     }
-    for s in stems {
+    for s in stems.iter().filter(|s| stem_variant(&s.role).is_none()) {
         let role = TrackRole::from(s.role.clone());
         if !project.tracks.iter().any(|t| t.role == role) {
             let id = unique_id(&project.tracks, &s.role);
-            project.tracks.push(Track::new(id, role));
+            // In mixer order (0.7.0): a 4-stem song separated again gets guitar and piano before "Rest", not after.
+            let rank = role_rank(role.as_str());
+            let at = (project.tracks.iter())
+                .position(|t| !t.is_original() && role_rank(t.role.as_str()) > rank)
+                .unwrap_or(project.tracks.len());
+            project.tracks.insert(at, Track::new(id, role));
         }
+    }
+}
+
+/// The separation's tracks in mixer order (`role_rank`, stable: other roles keep their order), the original first:
+/// a song that an older version gave guitar and piano after "Rest" gets them before it (0.7.0, the laptop).
+fn sort_tracks(project: &mut Project) {
+    project.tracks.sort_by_key(|t| {
+        if t.is_original() {
+            0
+        } else {
+            1 + role_rank(t.role.as_str())
+        }
+    });
+}
+
+/// Mixer rank of a role: the separation roles by [`mw_core::mixer::ROLE_ORDER`], any other role between them and
+/// "other" (Rest stays last).
+pub(crate) fn role_rank(role: &str) -> usize {
+    let order = &mw_core::mixer::ROLE_ORDER;
+    match order.iter().position(|x| *x == role) {
+        Some(i) => 2 * i,
+        None => 2 * (order.len() - 1) - 1,
     }
 }
 

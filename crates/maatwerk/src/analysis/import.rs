@@ -259,14 +259,15 @@ fn accumulate(sum: &mut Vec<f32>, stem: &StemPcm, sr: u32) {
     }
 }
 
-/// Decode the stems stored in a cache entry into one sum at `sr` (one stem in memory at a time).
+/// Decode the stems stored in a cache entry into one sum at `sr` (one stem in memory at a time): the base stems
+/// only (never a variant such as `vocals_dry`), with the separation's stem gain undone (`stems / g`).
 pub(super) fn stem_sum_from_entry(
     entry: &CacheEntry,
     sr: u32,
     notices: &mut Vec<String>,
 ) -> anyhow::Result<Vec<f32>> {
     let mut sum = Vec::new();
-    for s in &entry.manifest.stems {
+    for s in entry.manifest.base_stems() {
         let d = decode_file(&entry.file(&s.path)?)?;
         notices.extend(d.warnings);
         accumulate(
@@ -277,6 +278,11 @@ pub(super) fn stem_sum_from_entry(
             },
             sr,
         );
+    }
+    let g = entry.manifest.gain();
+    if g != 1.0 {
+        let undo = (1.0 / g) as f32;
+        sum.iter_mut().for_each(|s| *s *= undo);
     }
     Ok(sum)
 }
@@ -381,6 +387,7 @@ fn import_legacy(
                 .iter()
                 .all(|f| f.path.file_stem().and_then(|s| s.to_str()) == Some(f.role.as_str()));
             entry.manifest.stems_model = looks_like_transcribeer.then(|| "htdemucs_ft".to_owned());
+            entry.manifest.stems_gain = None;
             entry.manifest.jobs.insert(
                 stems_job.clone(),
                 JobEntry {

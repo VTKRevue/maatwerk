@@ -4,10 +4,11 @@
 //! that folder.
 //!
 //! ```text
-//! pakket.json                                   {"format":"maatwerk-package","version":1,"show":{…}}
+//! pakket.json                                   {"format":"maatwerk-package","version":2,"show":{…}}
 //! nummers/<NN Title>/<song>.maatwerk.json       audio paths inside the folder, analysis.folder = "analyse"
 //! nummers/<NN Title>/<audio file> | <stems folder>/<files>
-//! nummers/<NN Title>/analyse/<cache key>/…      the song's cache entry without canonical.flac, logs/, opened
+//! nummers/<NN Title>/analyse/<cache key>/…      the song's cache entry without canonical.flac, logs/, opened, and
+//!                                               without the vocal extras the song does not offer
 //! nummers/<NN Title>/<score>.mscz               only with "Partituren meesturen"
 //! ```
 //!
@@ -42,13 +43,18 @@ use crate::show::{self, GridStatus, PackageInfo, Show};
 mod unpack;
 
 pub use unpack::{
-    FROM_PACKAGE, UpdatePlan, apply_update, find_show, plan_update, stage_update, target_dir, unpack,
+    FROM_PACKAGE, UpdatePlan, apply_update, find_show, merge_track, plan_update, stage_update, target_dir,
+    unpack,
 };
 
 /// `format` of `pakket.json`.
 pub const FORMAT: &str = "maatwerk-package";
-/// Schema version of `pakket.json`.
-pub const VERSION: u32 = 1;
+/// Schema version of `pakket.json` that this app writes. 2 (0.7.0): six stems, the vocal extras, `dry_offered`,
+/// `parts`, `stems_gain`: a 0.6 app (which reads only 1) refuses it with "werk Maatwerk bij" instead of opening a
+/// song it cannot play right. The same layout as 1, so 1 is read as well ([`MIN_VERSION`]).
+pub const VERSION: u32 = 2;
+/// The oldest `pakket.json` version this app (and the server) reads.
+pub const MIN_VERSION: u32 = 1;
 /// The package's manifest entry.
 pub const MANIFEST: &str = "pakket.json";
 /// The folder with one folder per song.
@@ -214,6 +220,8 @@ pub fn sections_hash(project: &Project) -> String {
 #[derive(Debug, Clone, PartialEq)]
 struct PackFile {
     src: PathBuf,
+    /// Written instead of `src` (the cache entry's `manifest.json` without the stems left out).
+    content: Option<Vec<u8>>,
     /// Path inside the song's folder ('/' separators).
     name: String,
     size: u64,
@@ -244,10 +252,41 @@ pub struct SongPlan {
     pub score_bytes: u64,
     /// Of `bytes`, the audio (left out by "Zonder audio").
     pub audio_bytes: u64,
+    /// The vocal extras the song offers and that go along (0.7.0): the dry vocals ("reverb uit") …
+    pub dry: bool,
+    /// … and the lead/backing parts ("lead/backing").
+    pub parts: bool,
     song_file: PathBuf,
     project: Option<Project>,
     files: Vec<PackFile>,
     score: Option<PackFile>,
+}
+
+/// A stem of the song's analysis goes into a package (0.7.0 amendment): every stem, and a variant only when its
+/// track offers it: the dry ones only with `dry_offered`, the parts (and their dry pair) only when the maker shows
+/// them (`parts.shown`). So the band members (and the web) neither get nor download an extra the song does not use.
+fn stem_in_package(project: &Project, role: &str) -> bool {
+    use mw_core::mixer::{Variant, stem_variant};
+    let Some((base, v)) = stem_variant(role) else {
+        return true;
+    };
+    let part = !matches!(v, Variant::Dry);
+    (project.tracks.iter())
+        .any(|t| t.role.as_str() == base && t.offers(v) && (!part || t.shown_parts().is_some()))
+}
+
+/// `manifest.json` of a cache entry without the stems at `paths` (its unknown fields kept).
+fn manifest_without(manifest: &Path, paths: &HashSet<String>) -> anyhow::Result<Vec<u8>> {
+    let text = fs::read(manifest).with_context(|| format!("Kan {} niet lezen", manifest.display()))?;
+    let mut v: Value = serde_json::from_slice(&text)?;
+    if let Some(stems) = v.get_mut("stems").and_then(Value::as_array_mut) {
+        stems.retain(|s| {
+            !s.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| paths.contains(p))
+        });
+    }
+    Ok(serde_json::to_vec_pretty(&v)?)
 }
 
 /// The analysis cache root of a song: its own folder, else `global`.
@@ -316,6 +355,8 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
         bytes: 0,
         score_bytes: 0,
         audio_bytes: 0,
+        dry: false,
+        parts: false,
         song_file: song_file.clone(),
         project: None,
         files: Vec::new(),
@@ -339,6 +380,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
             Ok(a) if a.is_file() => {
                 let name = safe_name(&project_io::file_name(&a), "audio");
                 p.files.push(PackFile {
+                    content: None,
                     size: file_size(&a),
                     src: a,
                     name,
@@ -359,6 +401,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
                         let src = dir.join(&f);
                         let name = unique(&safe_name(&f, "spoor"), &mut taken);
                         p.files.push(PackFile {
+                            content: None,
                             size: file_size(&src),
                             src,
                             name: format!("{folder}/{name}"),
@@ -377,14 +420,36 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
     {
         let dir = root.join(&key);
         if let Ok(files) = entry_files(&dir) {
-            let mut stems = HashSet::new();
+            // The stems that are audio ("Zonder audio" leaves them out); the vocal extras the song offers are not:
+            // they are small, and the server has none of them when the maker just turned one on.
+            let (mut stems, mut left_out) = (HashSet::new(), HashSet::new());
             if let Ok(Some(e)) = cache::CacheEntry::load(&root, &key) {
                 p.stems |= !e.manifest.stems.is_empty();
-                stems.extend(e.manifest.stems.into_iter().map(|s| s.path));
+                for s in e.manifest.stems {
+                    let variant = mw_core::mixer::stem_variant(&s.role).map(|(_, v)| v);
+                    if !stem_in_package(&project, &s.role) {
+                        left_out.insert(s.path);
+                    } else if let Some(v) = variant {
+                        p.dry |= v == mw_core::mixer::Variant::Dry;
+                        p.parts |= v != mw_core::mixer::Variant::Dry;
+                    } else {
+                        stems.insert(s.path);
+                    }
+                }
             }
-            for (src, rel) in files {
+            for (src, rel) in files.into_iter().filter(|(_, rel)| !left_out.contains(rel)) {
+                let content = (!left_out.is_empty() && rel == "manifest.json")
+                    .then(|| manifest_without(&src, &left_out))
+                    .transpose();
+                let Ok(content) = content else {
+                    p.problem = Some("analyse onleesbaar".to_owned());
+                    continue;
+                };
                 p.files.push(PackFile {
-                    size: file_size(&src),
+                    size: content
+                        .as_ref()
+                        .map_or_else(|| file_size(&src), |c| c.len() as u64),
+                    content,
                     src,
                     audio: stems.contains(&rel),
                     name: format!("{ANALYSIS}/{key}/{rel}"),
@@ -398,6 +463,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
             let name = safe_name(&project_io::file_name(&src), "partituur.mscz");
             p.score_bytes = file_size(&src);
             p.score = Some(PackFile {
+                content: None,
                 size: p.score_bytes,
                 src,
                 name,
@@ -422,6 +488,10 @@ pub fn estimate(songs: &[SongPlan], selected: &HashSet<String>, extras: Extras) 
         })
         .sum()
 }
+
+/// The largest package the Maatwerk server takes: `MAX_PACKAGE_BYTES` in `server/config/settings.py` (env
+/// `MAX_PACKAGE_MB`, default 3000). "Pakket maken" warns above it (a package for the band members may be larger).
+pub const SERVER_MAX_BYTES: u64 = 3000 * 1024 * 1024;
 
 /// `pakket.json`'s mark of a package without audio (`show.package.zonder_audio`): for the server only, which takes
 /// the audio from the version it has; the desktop app does not unpack it.
@@ -461,7 +531,8 @@ pub struct Extras {
 
 /// Removes the maker's own state that is not in `extras` from a song going into a package (U6): always the
 /// playhead and the active loop; markers, saved loops and the mixer (tracks back to their defaults, the master
-/// too) unless asked for. Track names and roles stay.
+/// too) unless asked for. Track names and roles stay. Always (0.7.0): "reverb uit" off, the parts folded and at
+/// their default mix; `parts.shown` and `dry_offered` (the maker's choices) stay.
 pub fn strip_personal(p: &mut Project, extras: Extras) {
     p.playback.position = None;
     p.playback.active_loop = None;
@@ -479,7 +550,21 @@ pub fn strip_personal(p: &mut Project, extras: Extras) {
             *t = Track {
                 name: std::mem::take(&mut t.name),
                 extra: std::mem::take(&mut t.extra),
+                parts: t.parts.take(),
+                dry_offered: t.dry_offered,
                 ..fresh
+            };
+        }
+    }
+    // 0.7.0: "reverb uit", the folded-out sub-strips and the parts' volumes, mutes and solos are personal (with
+    // the mixer or not); the maker's "Lead en backing tonen" and "Reverb uit aanbieden" travel.
+    for t in &mut p.tracks {
+        t.dry = false;
+        if let Some(parts) = &mut t.parts {
+            *parts = mw_core::mixer::Parts {
+                shown: parts.shown,
+                extra: std::mem::take(&mut parts.extra),
+                ..Default::default()
             };
         }
     }
@@ -674,6 +759,11 @@ fn write_zip(
             let json = f.name.ends_with(".json");
             let opts = if json { deflate } else { stored(f.size) };
             zip.start_file(format!("{dir}/{}", f.name), opts)?;
+            if let Some(c) = &f.content {
+                zip.write_all(c)?;
+                done += c.len() as u64;
+                continue;
+            }
             let mut src =
                 fs::File::open(&f.src).with_context(|| format!("Kan {} niet lezen", f.src.display()))?;
             loop {
@@ -771,8 +861,9 @@ pub fn inspect(pkg: &Path) -> anyhow::Result<Inspected> {
     );
     let version = v.get("version").and_then(Value::as_u64).unwrap_or(0);
     anyhow::ensure!(
-        version == u64::from(VERSION),
-        "Pakketversie {version} wordt niet ondersteund (deze Maatwerk kent versie {VERSION}); werk Maatwerk bij."
+        (u64::from(MIN_VERSION)..=u64::from(VERSION)).contains(&version),
+        "Pakketversie {version} wordt niet ondersteund (deze Maatwerk kent versie {MIN_VERSION} tot {VERSION}); \
+         werk Maatwerk bij."
     );
     let manifest: PackageManifest = serde_json::from_value(v).context("pakket.json is ongeldig")?;
     let no_audio =

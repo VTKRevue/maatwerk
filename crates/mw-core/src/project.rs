@@ -15,6 +15,7 @@ use crate::anchors::{Extra, Loop, LoopPolicy, Marker, Section};
 use crate::grid::{Grid, GridError};
 use crate::mixer::{ClickSettings, Master, Track, TrackRole};
 use crate::score_map::{ScoreMap, ScoreMapError};
+use crate::stem_move::StemMove;
 use crate::time::{Snap, SourceTime};
 
 /// Value of the `format` field.
@@ -131,9 +132,14 @@ pub struct Analysis {
     /// Measured stem alignment lag in frames (DESIGN §4.2).
     #[serde(default)]
     pub alignment_lag_frames: i64,
-    /// Separation model, e.g. `htdemucs_ft`.
+    /// Separation model, e.g. `htdemucs_ft`, `fv4_sw`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stems_model: Option<String>,
+    /// 0.7.0: the factor (0 < g ≤ 1) the separation applied to every stem so none clips (manifest `stems_gain`,
+    /// copied here when the stems are loaded). Whoever plays or sums the stems multiplies them by `1/g`: the
+    /// mix adds `−20·log10(g)` dB to every stem track. `None` = 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stems_gain: Option<f64>,
     /// Phase 4a (unpacked packages): a folder relative to the song file that is this song's own cache root
     /// (`<folder>/<cache key>/` with the §6.4 layout) instead of the global cache root; never evicted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +408,10 @@ pub struct Project {
     /// Tracks in mixer order.
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// "Stuk verplaatsen" (0.7): ranges of one strip's stem moved to another, applied in order to the decoded
+    /// stems ([`crate::stem_move::apply`]). The maker's: it travels in a package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stem_moves: Vec<StemMove>,
     /// Master fader and master EQ (phase 2A; older files have none: 0 dB, no bands).
     #[serde(default)]
     pub master: Master,
@@ -485,6 +495,7 @@ impl Project {
             audio,
             analysis: None,
             tracks: Vec::new(),
+            stem_moves: Vec::new(),
             master: Master::default(),
             grid: None,
             score: None,

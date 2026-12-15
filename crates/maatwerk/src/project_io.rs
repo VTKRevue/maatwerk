@@ -73,6 +73,69 @@ pub fn canonical(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// How long [`exist_within`] waits for all its paths together.
+pub const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What [`exist_within`] checks of each path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Exists,
+    File,
+}
+
+/// Which of `paths` exist (or are files), checked each on a thread of its own and given `limit` in all. For paths
+/// Maatwerk did not just read (the recent list): one on a mount that hangs or answers slowly (FUSE, a network
+/// share, a cloud folder) counts as missing instead of blocking the caller (the UI thread: GNOME's "not
+/// responding" after 5 s). A thread still waiting on such a path ends on its own when the mount answers.
+pub fn exist_within(paths: &[PathBuf], probe: Probe, limit: std::time::Duration) -> Vec<bool> {
+    let check = move |p: &Path| match probe {
+        Probe::Exists => p.exists(),
+        Probe::File => p.is_file(),
+    };
+    // The browser version has no threads (and no file system: its paths are keys).
+    if cfg!(target_arch = "wasm32") {
+        return paths.iter().map(|p| check(p)).collect();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut found = vec![false; paths.len()];
+    let mut waiting = 0;
+    for (i, p) in paths.iter().enumerate() {
+        let (tx, p) = (tx.clone(), p.clone());
+        let spawned = std::thread::Builder::new()
+            .name("maatwerk-bestaat".into())
+            .spawn(move || {
+                let _ = tx.send((i, check(&p)));
+            });
+        match spawned {
+            Ok(_) => waiting += 1,
+            Err(_) => found[i] = check(&paths[i]),
+        }
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + limit;
+    while waiting > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((i, yes)) => {
+                found[i] = yes;
+                waiting -= 1;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "{waiting} recente paden antwoorden niet binnen {limit:?}: als ontbrekend getoond"
+                );
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// [`exist_within`] for one path, with [`PROBE_LIMIT`].
+pub fn exists_soon(path: &Path, probe: Probe) -> bool {
+    exist_within(&[path.to_path_buf()], probe, PROBE_LIMIT)[0]
+}
+
 /// `path` without a verbatim prefix (Windows; elsewhere as it is).
 fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
@@ -280,6 +343,24 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn exist_within_checks_every_path_in_order() {
+        let dir = crate::ui::test_support::temp_dir("exist");
+        let file = dir.path().join("a.maatwerk.json");
+        fs::write(&file, "{}").unwrap();
+        let paths = [file.clone(), dir.path().to_path_buf(), dir.path().join("weg.mp3")];
+        assert_eq!(
+            exist_within(&paths, Probe::Exists, PROBE_LIMIT),
+            [true, true, false]
+        );
+        assert_eq!(
+            exist_within(&paths, Probe::File, PROBE_LIMIT),
+            [true, false, false]
+        );
+        assert!(exist_within(&[], Probe::File, PROBE_LIMIT).is_empty());
+        assert!(exists_soon(&file, Probe::File));
     }
 
     #[test]

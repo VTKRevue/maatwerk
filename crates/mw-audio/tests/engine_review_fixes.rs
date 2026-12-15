@@ -87,20 +87,20 @@ fn loop_start_click_sounds_on_every_wrap_at_every_speed() {
     }
 }
 
-/// Review ENG-5: hiding a track (which lets a muted track qualify for rendering under the ≤ 6 visible policy)
+/// Review ENG-5: hiding a track (which lets a muted track qualify for rendering under the ≤ 8 visible policy)
 /// must not restart the epoch: no dropout.
 #[test]
 fn hiding_a_track_does_not_restart_the_epoch() {
-    let ids = ["a", "b", "c", "d", "e", "f", "g"];
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
     let tracks: Vec<_> = ids
         .iter()
         .map(|id| track(id, sine(4 * RATE as usize, 220.0, 0.05)))
         .collect();
     let mut m = mix_all(&ids);
-    m.tracks[6].gain_db = None; // g muted (visible): 7 visible → not rendered
+    m.tracks[8].gain_db = None; // i muted (visible): 9 visible → not rendered
     let mut hidden = m.clone();
-    hidden.tracks[5].visible = false; // hide f (the app resolves hidden → silent)
-    hidden.tracks[5].gain_db = None;
+    hidden.tracks[7].visible = false; // hide h (the app resolves hidden → silent)
+    hidden.tracks[7].gain_db = None;
     let mut c = cfg();
     c.probe = true;
     let r = run(
@@ -118,9 +118,9 @@ fn hiding_a_track_does_not_restart_the_epoch() {
     let fades = r.probe.iter().filter(|p| p.kind == ProbeKind::FadeOut).count();
     assert_eq!(epochs.len(), 1, "epochs over the run: {epochs:?}");
     assert_eq!(fades, 0);
-    // Unmuting g, which is not being rendered, does restart (it must become audible).
+    // Unmuting i, which is not being rendered, does restart (it must become audible).
     let mut unmute = hidden.clone();
-    unmute.tracks[6].gain_db = Some(0.0);
+    unmute.tracks[8].gain_db = Some(0.0);
     let r = run(
         &c,
         ids.iter()

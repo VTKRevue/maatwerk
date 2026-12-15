@@ -12,7 +12,7 @@ use maatwerk::web::WebApp;
 use mw_audio::facade::{EngineHandle, LoadState, Transport};
 use mw_core::Action;
 use mw_core::command::{EqCmd, LoopCmd, MarkerCmd, MixerCmd, TransportCmd};
-use mw_core::mixer::{EqBand, EqTarget};
+use mw_core::mixer::{EqBand, EqTarget, StripSource, Variant};
 use mw_core::time::SourceTime;
 use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
@@ -370,6 +370,18 @@ fn store_keys() -> Vec<String> {
     (0..n).filter_map(|i| s.key(i).ok().flatten()).collect()
 }
 
+/// `?auto=1&ram=1` (or `ram=0`): the self-test's "RAM-gebruik beperken" (after 0.7.0 R2; absent: the device's
+/// default), written after [`clear_store`], before the app reads its settings.
+pub(crate) fn set_ram(pairs: &[(String, String)]) {
+    let Some((_, v)) = pairs.iter().find(|(k, _)| k == "ram") else {
+        return;
+    };
+    if let Some(s) = local_storage() {
+        let text = format!("ram_beperken = {}\n", v != "0");
+        let _ = s.set_item(maatwerk::store::key::SETTINGS, &text);
+    }
+}
+
 /// The test profile starts without the user's songs and settings, and without sync state (`maatwerk-sync/`):
 /// before the app and the sync start read them.
 pub(crate) fn clear_store() {
@@ -414,7 +426,8 @@ async fn steps(report: &mut Value) -> Result<(), String> {
         return phase_d_step(report).await;
     }
     if !linked && !wait(3000.0, || requests() > 0).await {
-        request_song(&show.id, &show.songs.first().ok_or("no song")?.key);
+        let limit = try_app(|a| a.app.ctrl.web_limit_ram()).unwrap_or(false);
+        request_song(&show.id, &show.songs.first().ok_or("no song")?.key, limit);
         report["asked_first_song_itself"] = json!(true);
     }
     let ready = |n: usize| rt.engine.borrow().ready.len() >= n;
@@ -567,9 +580,11 @@ async fn steps(report: &mut Value) -> Result<(), String> {
     // fetched once and added without stopping; the A/B then plays it; hidden and shown again it is not fetched
     // again.
     phases.insert("original".into(), original_step().await?);
+    // "Reverb uit" (0.7.0): the dry vocals, loaded with the song, heard at once (when the song has them).
+    phases.insert("variants".into(), variants_step().await?);
 
-    // Another song while this one plays (stretched: the worker's hardest case): it plays on while the next one
-    // loads.
+    // Another song while this one plays (stretched: the worker's hardest case): the request releases this one
+    // first, so it stops (after 0.7.0 R1); the next one loads into the freed memory.
     exec(TransportCmd::SetSpeed { speed: 0.7 }).await?;
     exec(TransportCmd::SetPitch {
         semitones: -1,
@@ -944,6 +959,102 @@ async fn original_step() -> Result<Value, String> {
     sleep(1000).await;
     out["fetched_total"] = json!(fetched(&file));
     set_visible(false).await?;
+    Ok(out)
+}
+
+/// The open song's first track with a dry variant (0.7.0): its id, the variant's, and whether it came with the song
+/// (with "RAM-gebruik beperken" it is fetched once it is turned on, after 0.7.0 R2).
+fn dry_variant_of_open_song() -> Option<(mw_core::TrackId, mw_core::TrackId, bool)> {
+    try_app(|a| {
+        let c = &a.app.ctrl;
+        (c.state.project.tracks.iter()).find_map(|t| {
+            let v = mw_core::mixer::variant_track_id(&t.id, Variant::Dry);
+            let loaded = c.loaded_tracks.contains(&v);
+            (loaded || c.web_variant_deferred(t, Variant::Dry)).then(|| (t.id.clone(), v, loaded))
+        })
+    })
+    .flatten()
+}
+
+/// "Reverb uit" turned on while the song plays (0.7.0): the dry vocals came with the song (amendment), so they are
+/// heard at once, without a new epoch; with "RAM-gebruik beperken" (after 0.7.0 R2) they are fetched first, the
+/// button shows it, the song plays on meanwhile. Skipped when the song has none.
+async fn variants_step() -> Result<Value, String> {
+    let Some((track, dry, with_song)) = dry_variant_of_open_song() else {
+        return Ok(json!({ "skipped": "geen variant-sporen" }));
+    };
+    let epoch = reported_status().epoch;
+    let set_dry = |on: bool| {
+        let track = track.clone();
+        // As the console's "reverb uit" button.
+        app(move |a| {
+            a.app.ctrl.mixer(MixerCmd::SetDry {
+                track: track.clone(),
+                on,
+            })
+        })
+    };
+    // Where the track has sound (Rosanna's first verse): the dry one is heard, the normal one is not.
+    exec(TransportCmd::Seek { to: SourceTime(40.0) }).await?;
+    set_dry(true).await?;
+    let mut later = Value::Null;
+    if !with_song {
+        let t1 = now_ms();
+        let loading_shown = std::cell::Cell::new(false);
+        // Done once the strip plays "reverb uit" (the dry vocals, or the dry parts while the parts show).
+        let added = wait(60_000.0, || {
+            let (switched, loading) = try_app(|a| {
+                let c = &a.app.ctrl;
+                let t = c.state.project.tracks.iter().find(|t| t.id == track);
+                (
+                    t.is_some_and(|t| {
+                        matches!(
+                            c.strip_source(t),
+                            StripSource::Dry | StripSource::Parts { dry: true }
+                        )
+                    }),
+                    t.is_some_and(|t| c.web_variant_loading(t)),
+                )
+            })
+            .unwrap_or_default();
+            loading_shown.set(loading_shown.get() || loading);
+            switched
+        })
+        .await;
+        later = json!({
+            "added": added,
+            "ms": now_ms() - t1,
+            "loading_shown": loading_shown.get(),
+            // The song played on while the variant loaded (a stop would have left it stopped).
+            "still_playing": reported_status().transport == Transport::Playing,
+            "load": serde_json::to_value(rt().loader.borrow().loads.last()).unwrap_or_default(),
+        });
+        if !added {
+            return Ok(json!({ "variant": dry.as_str(), "later": later }));
+        }
+    }
+    let index =
+        |id: &mw_core::TrackId| try_app(|a| a.app.ctrl.loaded_tracks.iter().position(|x| x == id)).flatten();
+    let (k_dry, k_base) = (index(&dry), index(&track));
+    let (mut dry_rms, mut base_rms) = (0f32, 0f32);
+    for _ in 0..30 {
+        sleep(100).await;
+        let st = reported_status();
+        let rms = |k: Option<usize>| k.and_then(|k| st.track_meters.get(k)).map_or(0.0, |m| m.rms);
+        dry_rms = dry_rms.max(rms(k_dry));
+        base_rms = base_rms.max(rms(k_base));
+    }
+    screenshot("7d-reverb-uit").await;
+    let out = json!({
+        "variant": dry.as_str(),
+        "with_song": with_song,
+        "later": later,
+        "epoch_kept": reported_status().epoch == epoch,
+        "dry_rms_max": dry_rms,
+        "base_rms_max": base_rms,
+        "track_count": reported_status().track_count,
+    });
+    set_dry(false).await?;
     Ok(out)
 }
 

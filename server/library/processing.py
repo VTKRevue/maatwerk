@@ -1,6 +1,6 @@
 """A package from the desktop app (crates/maatwerk/src/package.rs) on the server:
 
-    pakket.json                                   {"format":"maatwerk-package","version":1,"show":{…}}
+    pakket.json                                   {"format":"maatwerk-package","version":2,"show":{…}}
     nummers/<NN Title>/<song>.maatwerk.json       audio paths inside the folder, analysis.folder = "analyse"
     nummers/<NN Title>/<audio file>
     nummers/<NN Title>/analyse/<cache key>/…      manifest.json (the stems), stems/*.flac, grid, …
@@ -9,10 +9,13 @@
 absolute paths, `..`, backslashes, drive letters, links, names outside that layout, too much data. The paths inside
 the song files and stems manifests (`audio.path`, `analysis.folder`, the cache key, `stems[].path`) are checked the
 same way when they are used (`_rel`, `_within`): a package must not reach files outside its own folder. `process`
-unpacks into DATA_DIR/packages/<pk>/show/, converts the lossless tracks (the song's audio and the stems, FLAC or
-WAV) to Opus with ffmpeg (±25 MB per song instead of ±90 MB; on the sample in time, WEB-CONCEPT §8), points the
-song file and the stems manifest at the .opus files, and makes the show's song list. The browser version reads that
-folder as it read the test show (crates/mw-web/src/data.rs).
+unpacks into DATA_DIR/packages/<pk>/show/, converts the lossless tracks (the song's audio and every stem of the
+manifest, FLAC or WAV: no role list, so 0.7's six stems and the vocal extras a song offers too) to Opus with ffmpeg,
+points the song file and the stems manifest at the .opus files, and makes the show's song list. Sizes per 4-minute
+song (measured on Sway, 0.7): Demucs's four stems ±25 MB in Opus (±90 MB in FLAC); the six stems and the original
+±40 MB (±85 MB). The vocal extras only travel when the maker offers them: the dry vocals ("reverb uit") ±5 MB more
+(±13 MB), the lead/backing parts with their dry pair (four more tracks) ±20 MB more (±70 MB). On the sample in time,
+WEB-CONCEPT §8. The browser version reads that folder as it read the test show (crates/mw-web/src/data.rs).
 """
 
 import hashlib
@@ -39,10 +42,13 @@ from .models import Package, Show, Song
 log = logging.getLogger(__name__)
 
 FORMAT = "maatwerk-package"
-VERSION = 1
+#: `pakket.json` versions read (package.rs MIN_VERSION..=VERSION): 2 since 0.7 (six stems, vocal extras), the
+#: same layout as 1.
+VERSIONS = (1, 2)
 MANIFEST = "pakket.json"
 SONGS = "nummers"
-#: Unpacked size accepted (a show of 15 songs in FLAC is ±2 GB).
+#: Unpacked size accepted (a show of 15 songs in FLAC is ±2 GB with Demucs's stems, ±3 GB with 0.7's six stems and
+#: every song's parts).
 MAX_UNPACKED = 12 * 1024**3
 #: Converted to Opus; anything else (mp3, ogg, m4a: already small) is served as it is.
 LOSSLESS = {".flac", ".wav", ".wave", ".aif", ".aiff"}
@@ -148,7 +154,8 @@ def inspect(path: Path) -> dict:
             raise PackageError(f"pakket.json is onleesbaar ({e}).") from e
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise PackageError("Dit is geen Maatwerk-pakket (onbekend formaat).")
-    if manifest.get("version") != VERSION:
+    version = manifest.get("version")
+    if type(version) is not int or version not in VERSIONS:
         raise PackageError(f"Pakketversie {manifest.get('version')} is te nieuw voor deze server: werk hem bij.")
     show = manifest.get("show")
     if not isinstance(show, dict) or not isinstance(show.get("id"), str) or not show["id"].strip():
@@ -181,22 +188,60 @@ def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
-def _audio_identity(project: dict) -> dict:
+#: The stems of a Demucs separation: a song with exactly these keeps the audio hash it had before 0.7 (the summaries
+#: in the database were made without the stem set).
+DEMUCS_STEMS = ("bass", "drums", "other", "vocals")
+
+
+def _audio_identity(project: dict, manifest: dict | None = None) -> dict:
     audio = project.get("audio") if isinstance(project.get("audio"), dict) else {}
     analysis = project.get("analysis") if isinstance(project.get("analysis"), dict) else {}
     tracks = [[str(t.get("role")), t.get("sha256") or posixpath.splitext(str(t.get("path")))[0]]
               for t in audio.get("tracks") or [] if isinstance(t, dict)]
-    return {"kind": audio.get("kind", "single"), "sha256": audio.get("sha256"), "tracks": sorted(tracks),
-            "cache_key": analysis.get("cache_key"), "stems_model": analysis.get("stems_model"),
-            "lag": analysis.get("alignment_lag_frames")}
+    identity = {"kind": audio.get("kind", "single"), "sha256": audio.get("sha256"), "tracks": sorted(tracks),
+                "cache_key": analysis.get("cache_key"), "stems_model": analysis.get("stems_model"),
+                "lag": analysis.get("alignment_lag_frames")}
+    # 0.7: the stem set (lead and backing added to a song, six stems instead of four) and the stem gain (the
+    # manifest's, else the song file's). Only when there are stems and they differ from a Demucs song's, so the hash
+    # of a Demucs song, a stems folder and a song without stems stays.
+    stems = manifest.get("stems") if isinstance(manifest, dict) else None
+    roles = (tuple(sorted({str(st.get("role")) for st in stems if isinstance(st, dict)}))
+             if isinstance(stems, list) else ())
+    # No stems (a stems folder, S3, or a song with beats only): as before 0.7 too.
+    if roles and roles != DEMUCS_STEMS:
+        identity["stems"] = list(roles)
+    gain = manifest.get("stems_gain") if isinstance(manifest, dict) else None
+    if gain is None:
+        gain = analysis.get("stems_gain")
+    if gain is not None:
+        identity["stems_gain"] = gain
+    return identity
 
 
-def song_summary(project: dict) -> dict:
-    """The hashes `compare` compares for one song file."""
+def song_summary(project: dict, manifest: dict | None = None) -> dict:
+    """The hashes `compare` compares for one song file (and its stems manifest, if it has one)."""
     return {"secties": _hash(project.get("sections") or []),
             "rooster": _hash([project.get("grid"), project.get("score_map")]),
             "notities": _hash(project.get("markers") or []),
-            "audio": _hash(_audio_identity(project))}
+            "audio": _hash(_audio_identity(project, manifest))}
+
+
+def _zip_manifest(z: zipfile.ZipFile, song_path: str, project: dict) -> dict | None:
+    """The song's stems manifest in the package (`<song folder>/<analysis.folder>/<cache key>/manifest.json`, as
+    `_manifest_file`), or None when it has none (or an unusable one)."""
+    folder = _rel((project.get("analysis") or {}).get("folder"))
+    key = cache_key(project)
+    if folder is None or key is None:
+        return None
+    name = posixpath.join(posixpath.dirname(song_path), folder, key, "manifest.json")
+    try:
+        info = z.getinfo(name)
+        if info.file_size > MAX_JSON:
+            return None
+        manifest = json.loads(z.read(info))
+    except (KeyError, ValueError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
 
 
 def summarise(path: Path) -> dict:
@@ -213,8 +258,9 @@ def summarise(path: Path) -> dict:
                 project = json.loads(z.read(info))
                 if not isinstance(project, dict):
                     raise PackageError(f"{s['path']} is geen songbestand.")
+                manifest = _zip_manifest(z, s["path"], project)
                 songs.append({"key": str(s.get("id") or project.get("id") or i),
-                              "titel": song_title(project, s["path"]), **song_summary(project)})
+                              "titel": song_title(project, s["path"]), **song_summary(project, manifest)})
     except (OSError, zipfile.BadZipFile, KeyError, TypeError, ValueError) as e:
         raise PackageError(f"Het pakket is onleesbaar ({type(e).__name__}).") from e
     return {"songs": songs}

@@ -21,8 +21,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, bail};
-use mw_core::TrackRole;
+use mw_core::mixer::Parts;
 use mw_core::project::{AudioSource, Project};
+use mw_core::{Track, TrackRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -975,13 +976,41 @@ fn merged_show(local: &Show, plan: &UpdatePlan, paths: &HashMap<String, PathBuf>
     new
 }
 
+/// A member's track brought onto the package's track with the same id (DESIGN "Changes in 0.4.0" step 2, 0.7.0):
+/// from `pkg` the role, the name and the maker's choices (`parts.shown`, [`merge_parts`], and `dry_offered`); the
+/// rest is `local`'s (fader, mute, solo, channel, EQ, visibility, `dry`, the parts' fold and mixes, unknown
+/// fields). One rule for the desktop's package update ([`merge_song`]) and the browser's copy on a new base
+/// (`web::on_base`).
+pub fn merge_track(local: &Track, pkg: &Track) -> Track {
+    Track {
+        role: pkg.role.clone(),
+        name: pkg.name.clone(),
+        parts: merge_parts(local.parts.as_ref(), pkg.parts.as_ref()),
+        dry_offered: pkg.dry_offered,
+        ..local.clone()
+    }
+}
+
+/// A track's lead/backing split after an update (0.7.0): the maker's `shown` (no split in the package: none), the
+/// member's own fold and part mixes. The member's `dry` stays with the rest of the track.
+fn merge_parts(local: Option<&Parts>, pkg: Option<&Parts>) -> Option<Parts> {
+    let pkg = pkg?;
+    Some(match local {
+        Some(l) => Parts {
+            shown: pkg.shown,
+            ..l.clone()
+        },
+        None => pkg.clone(),
+    })
+}
+
 /// A local song updated from the package's song (DESIGN "Changes in 0.4.0" step 2). From the package: audio,
 /// analysis link (and folder), grid and sections (the member's stay when the package has none), notes, id, the
 /// track list (role, name); title and artist unless the member changed them since `prev` ([`three_way`]). When
 /// the package has no stems for the member's stems ([`keeps_local_stems`]) the member's tracks and analysis
-/// link stay. Kept from `local`: per track (by id) `gain_db`, `mute`, `solo`, `channel`, `eq`, `visible` and its
-/// unknown fields; `master`, `markers`, `loops`, `playback`, `score`, `score_map` (flagged for review when the
-/// grid changed), `midi`, `clicktrack`, unknown fields.
+/// link stay. The maker's stem moves ("Stuk verplaatsen", 0.7) always. Kept from `local`: per track (by id) what [`merge_track`] keeps; `master`, `markers`, `loops`,
+/// `playback`, `score`, `score_map` (flagged for review when the grid changed), `midi`, `clicktrack`, unknown
+/// fields.
 pub fn merge_song(local: &Project, pkg: &Project, prev: Option<&FromPackage>) -> Project {
     let mut m = local.clone();
     m.audio = pkg.audio.clone();
@@ -989,15 +1018,13 @@ pub fn merge_song(local: &Project, pkg: &Project, prev: Option<&FromPackage>) ->
         m.analysis = pkg.analysis.clone();
         m.tracks = (pkg.tracks.iter())
             .map(|t| match local.tracks.iter().find(|l| l.id == t.id) {
-                Some(l) => mw_core::Track {
-                    role: t.role.clone(),
-                    name: t.name.clone(),
-                    ..l.clone()
-                },
+                Some(l) => merge_track(l, t),
                 None => t.clone(),
             })
             .collect();
     }
+    // "Stuk verplaatsen" (0.7) is the maker's.
+    m.stem_moves = pkg.stem_moves.clone();
     if pkg.grid.is_some() {
         m.grid = pkg.grid.clone();
     }

@@ -15,10 +15,18 @@ Download de nieuwste versie bij [Releases](https://github.com/VTKRevue/maatwerk/
 - **Linux** (x86-64, glibc 2.35 of nieuwer: Ubuntu 22.04, Debian 12, Fedora, Arch, …):
   `maatwerk-<versie>-linux-x86_64.tar.gz`, uitpakken, `./install.sh` (installeert in `~/.local`).
 
-Zelf sporen scheiden en maten tellen (de analyse) zit in beide downloads. De eerste keer vraagt Maatwerk of het
-de onderdelen mag downloaden (±0,7 GB: Python, PyTorch, Demucs, beat_this en de modellen; ±1,5 GB op schijf,
-enkele minuten). Sporen scheiden duurt daarna ±15 minuten per nummer (afhankelijk van de computer). Op Windows is
-de analyse nog experimenteel.
+Zelf sporen scheiden en maten tellen (de analyse) zit in beide downloads. De eerste keer vraagt Maatwerk hoe je
+de sporen wil scheiden, en pas daarna of het de onderdelen mag downloaden (Python, PyTorch, beat_this en de
+modellen; enkele minuten):
+
+| Keuze | Sporen | Per nummer (laptop) | Downloaden | Op schijf |
+|---|---|---|---|---|
+| **goed** (standaard) | 6: zang, drums, bas, gitaar, piano, rest | ±1 uur | ±2,0 GB | ±2,8 GB |
+| **snel** (Demucs) | 4: zang, drums, bas, rest | ±15 min | ±0,7 GB | ±1,5 GB |
+
+Plus ±150 MB per geanalyseerd nummer. Twee extra's per nummer, enkel als je erom vraagt (☰ → Sporen…): **reverb
+uit** (de zang zonder galm; ±30–40 min, de eerste keer ±0,9 GB downloaden) en **lead en backing** apart (±1 uur,
+de eerste keer ±0,2 GB). Op een snelle pc gaat alles ±2–3× sneller. Op Windows is de analyse nog experimenteel.
 
 Alles over installeren, een pakket openen, afspelen, vertragen, loops, sneltoetsen en een probleem melden staat in
 de **[handleiding](docs/handleiding.md)**. Een probleem of idee? Open een
@@ -49,7 +57,7 @@ lokaal. Die hebben ook de analyse-onderdelen nodig: `third_party/uv/fetch.sh` (v
 | `crates/mw-stretch` | tijdrekking: Bungee (C++, MPL-2.0) achter een Rust-interface |
 | `crates/mw-audio` | decoderen, DSP, de audio-engine, uitvoer |
 | `crates/maatwerk` | het programma: venster, projecten en pakketten, analyse, partituren (MuseScore), diagnose |
-| `workers/` | Python-workers voor de analyse (tellen met beat_this, sporen scheiden met Demucs) |
+| `workers/` | Python-workers voor de analyse (tellen met beat_this, sporen scheiden met Roformer-modellen of Demucs) |
 | `third_party/` | vaste versies en checksums van Bungee, de SoundFont, uv en beat_this |
 | `assets/` | icoon, `.desktop`-bestand, bestandstypes, lettertypes, het logo van de revue |
 

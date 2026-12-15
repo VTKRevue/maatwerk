@@ -44,6 +44,7 @@ fn mix(gains: [Option<f64>; 4], mode: ChannelMode, master_db: f64) -> MixSpec {
             .map(|(id, g)| TrackMix {
                 id: TrackId::new(*id),
                 visible: true,
+                standby: false,
                 gain_db: g,
                 channel: mode,
                 eq: Default::default(),

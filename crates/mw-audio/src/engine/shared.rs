@@ -9,9 +9,9 @@ use crate::dsp::eq::ChainCoeffs;
 use crate::facade::MAX_TRACKS;
 
 /// [`MixerSnapshot::spectrum_tap`]: no tap (RT feeds no spectrum samples).
-pub const TAP_NONE: u8 = u8::MAX;
-/// [`MixerSnapshot::spectrum_tap`]: the master chain.
-pub const TAP_MASTER: u8 = MAX_TRACKS as u8;
+pub const TAP_NONE: u32 = 0;
+/// [`MixerSnapshot::spectrum_tap`]: the master chain (the bit after the tracks').
+pub const TAP_MASTER: u32 = 1 << MAX_TRACKS;
 
 /// Per-track mixer parameters as RT uses them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,8 +52,9 @@ pub struct MixerSnapshot {
     pub midi_gain: f32,
     /// Shift of new piano notes in semitones (A5 "follow pitch").
     pub piano_transpose: f32,
-    /// Chain whose post-EQ signal feeds the spectrum: a track index, [`TAP_MASTER`] or [`TAP_NONE`].
-    pub spectrum_tap: u8,
+    /// What feeds the spectrum: a bit per track index whose post-EQ signals are summed (a strip's playing engine
+    /// tracks, 0.7.0), [`TAP_MASTER`] or [`TAP_NONE`].
+    pub spectrum_tap: u32,
     /// The user's `output_latency_ms`, in seconds.
     pub extra_latency_s: f32,
 }

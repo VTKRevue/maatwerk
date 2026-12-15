@@ -322,11 +322,12 @@ def test_mijn_gegevens_shows_what_is_kept(api_client, with_show):
     put(api_client, "maatwerk/keymap.toml", "")
     put(api_client, "maatwerk/oefenen.json", "{}")
     page = api_client.get("/mijn-gegevens/").content.decode()
-    for text in ("Lotte De Smet", "lotte@vtk.be", "Werkgroep in Shiften", "Revue 2027", "Rosanna", "oude-show",
+    for text in ("Lotte De Smet", "lotte@vtk.be", "Binnen via</dt><dd>een werkgroep", "Revue 2027", "Rosanna", "oude-show",
                  "hey-jude", "Warme bas", "Eigen sneltoetsen: ja", "Laatste nummer en scherm: nee",
                  "het aantal keer): ja",
-                 "Je account in Shiften", "Download alles"):
+                 "Download alles"):
         assert text in page, text
+    assert "Shiften" not in page, "members do not know it"
     assert "africa" not in page
 
 
@@ -406,11 +407,11 @@ def test_privacy_is_public_and_linked(client, db, lotte):
     r = client.get("/privacy/")
     assert r.status_code == 200
     text = r.content.decode()
-    for part in ("Google-id", "Shiften", "Crashmeldingen", "Serverlogs", "14 dagen", "Mijn gegevens", "Meldingen",
+    for part in ("Google-id", "ledenlijst van de", "Crashmeldingen", "Serverlogs", "14 dagen", "Mijn gegevens", "Meldingen",
                  "Statistieken", "90 dagen", "Een jaar", "nummers die je opende", "?debug=1", "30 dagen",
                  "niet in \"Download alles\"", "na het verwijderen van je account", "op die schermafbeelding"):
         assert part in text, part
-    assert 'href="/privacy/"' in client.get("/login/").content.decode()
+    assert "Shiften" not in text, "members do not know it"
     client.force_login(lotte)
     page = client.get("/mijn-gegevens/").content.decode()
     assert 'href="/privacy/"' in page

@@ -351,8 +351,9 @@ pub fn plan(files: &[String], known: &[StemFile]) -> Vec<PlannedStem> {
                 Guess::Backing => 1,
                 Guess::Role(TrackRole::Drums) => 2,
                 Guess::Role(TrackRole::Bass) => 3,
-                Guess::Role(_) => 4,
-                Guess::Extra => 5,
+                // "Rest" after the named instruments (0.7.0, the user).
+                Guess::Role(TrackRole::Other) => 5,
+                Guess::Role(_) | Guess::Extra => 4,
                 Guess::Click => 6,
             };
             (rank, *f, g, name)
@@ -369,7 +370,8 @@ pub fn plan(files: &[String], known: &[StemFile]) -> Vec<PlannedStem> {
             Guess::Role(r) if !out.iter().any(|p| p.role == r) => r,
             _ => {
                 let taken: Vec<String> = out.iter().map(|p| p.role.as_str().to_owned()).collect();
-                TrackRole::Extra(extra_role(&name, &taken))
+                // "guitar", "piano": the separation's roles (0.7.0), else an extra.
+                TrackRole::from(extra_role(&name, &taken))
             }
         };
         out.push(PlannedStem {
@@ -470,6 +472,19 @@ mod tests {
             .map(|(r, n, m)| ((*r).into(), (*n).into(), *m))
             .collect();
         assert_eq!(got, want);
+        // 0.7.0: a file named like a separation role gets that role (as it reads back from the project file).
+        let roles: Vec<TrackRole> = plan(&s(&["Guitar.mp3", "Piano.mp3", "Keys.mp3"]), &[])
+            .into_iter()
+            .map(|p| p.role)
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                TrackRole::Guitar,
+                TrackRole::Extra("keys".into()),
+                TrackRole::Piano
+            ]
+        );
     }
 
     #[test]

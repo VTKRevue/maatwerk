@@ -4,7 +4,9 @@
 //!
 //! - The audio worker makes `(L + R) / 2` of each track while converting it (shifted like the store) and posts it
 //!   (`{t:"mono"}`); the page passes it on to the analysis worker ([`forward_mono`]), which resamples it to 11 kHz
-//!   (`MonoTrack::from_mono`, as the desktop's thread does) and keeps the copies of the newest two songs.
+//!   (`MonoTrack::from_mono`, as the desktop's thread does) and keeps the copies of one song: a song request lets
+//!   go of the open song's first (`{t:"release"}`, after 0.7.0 R1), and the page drops a late copy of another song
+//!   than the one asked for.
 //! - The UI's `SelectionSpectrum` talks to [`WebK2`] (`maatwerk::ui::selection_spectrum::K2Remote`): a new track
 //!   set (`{t:"tracks", gen, song}`), a selection to compute (`{t:"compute", key, now, playing}`); the worker
 //!   answers `{t:"k2", done}` (JSON), kept here for `latest()`. A selection asked before its track's copy arrived
@@ -25,8 +27,6 @@ use super::audio::obj;
 use super::{js_err, log, repaint, rt};
 
 const WORKER_URL: &str = "k2-worker.js";
-/// Songs whose copies the worker keeps (the one playing and the one being loaded).
-const SONGS_KEPT: usize = 2;
 
 // --- The worker's side ------------------------------------------------------------------------------------------
 
@@ -34,8 +34,8 @@ const SONGS_KEPT: usize = 2;
 #[wasm_bindgen]
 pub struct K2Worker {
     core: K2Core,
-    /// The analysis copies per song, newest first.
-    songs: Vec<(String, HashMap<TrackId, Arc<MonoTrack>>)>,
+    /// The analysis copies of one song (the one asked for last).
+    song: Option<(String, HashMap<TrackId, Arc<MonoTrack>>)>,
     /// The track set the UI asks about: its generation and song.
     current: Option<(u64, String)>,
     /// The last selection asked for, and when (computed again when its copy arrives).
@@ -54,7 +54,7 @@ impl K2Worker {
     pub fn new() -> K2Worker {
         K2Worker {
             core: K2Core::default(),
-            songs: Vec::new(),
+            song: None,
             current: None,
             last: None,
         }
@@ -64,7 +64,7 @@ impl K2Worker {
     pub fn tracks(&mut self, generation: f64, song: String) {
         self.core.clear();
         self.last = None;
-        if let Some((_, copies)) = self.songs.iter().find(|(s, _)| *s == song) {
+        if let Some((_, copies)) = self.song.as_ref().filter(|(s, _)| *s == song) {
             for (id, m) in copies {
                 self.core.insert(id.clone(), Arc::clone(m));
             }
@@ -78,22 +78,25 @@ impl K2Worker {
         let m = Arc::new(MonoTrack::from_mono(&data, rate));
         drop(data);
         let id = TrackId::new(id);
-        match self.songs.iter().position(|(s, _)| *s == song) {
-            Some(i) => {
-                let entry = self.songs.remove(i);
-                self.songs.insert(0, entry);
-            }
-            None => {
-                self.songs.insert(0, (song.clone(), HashMap::new()));
-                self.songs.truncate(SONGS_KEPT);
-            }
+        if self.song.as_ref().is_none_or(|(s, _)| *s != song) {
+            self.song = Some((song.clone(), HashMap::new()));
         }
-        self.songs[0].1.insert(id.clone(), Arc::clone(&m));
+        if let Some((_, copies)) = self.song.as_mut() {
+            copies.insert(id.clone(), Arc::clone(&m));
+        }
         if self.current.as_ref().is_some_and(|(_, s)| *s == song) {
             self.core.insert(id.clone(), m);
             return self.last.as_ref().is_some_and(|(k, _)| k.track == id);
         }
         false
+    }
+
+    /// Lets go of every copy (a song request, after 0.7.0 R1): nothing is computed until the next track set.
+    pub fn release(&mut self) {
+        self.core.clear();
+        self.song = None;
+        self.current = None;
+        self.last = None;
     }
 
     /// Computes `key` (JSON of `Key`); its result as JSON (`Done`), or nothing when the key is of an older track
@@ -193,8 +196,25 @@ fn post(msg: &JsValue, transfer: Option<&js_sys::Array>) {
     });
 }
 
-/// The audio worker's `{t:"mono", song, id, rate, data}`, passed on (its buffer transferred, not copied).
+/// A song request (after 0.7.0, R1): the analysis worker lets go of every copy; its last result goes too.
+pub(crate) fn release() {
+    SIDE.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.done = None;
+        }
+    });
+    post(&obj(&[("t", "release".into())]).into(), None);
+}
+
+/// The audio worker's `{t:"mono", song, id, rate, data}`, passed on (its buffer transferred, not copied); dropped
+/// when it is of another song than the one asked for last (the audio worker made it before it let go of that song).
 pub(crate) fn forward_mono(data: &JsValue) {
+    let song = js_sys::Reflect::get(data, &"song".into())
+        .ok()
+        .and_then(|v| v.as_string());
+    if song.is_none() || song != rt().loader.borrow().song {
+        return;
+    }
     let buf = js_sys::Reflect::get(data, &"data".into())
         .ok()
         .and_then(|d| d.dyn_into::<js_sys::Float32Array>().ok());

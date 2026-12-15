@@ -6,6 +6,9 @@
 //! below [`TINY_W`] (a half-screen tile) the title block becomes a compact song-list button "▾ 06." unless the
 //! project could not be saved or the analysis runs, and the pitch button and the loop options' ▾ stay only where they fit (measured
 //! in the frame before).
+//!
+//! On a phone ([`MaatwerkApp::phone`], after 0.7.0 part 2) the bar has two rows with fewer controls
+//! ([`phone_bar`]).
 
 use egui::{Button, Id, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use mw_core::Action;
@@ -100,10 +103,16 @@ fn icon_button(
     tip: &str,
     enabled: bool,
     paint: fn(&egui::Painter, egui::Rect, egui::Color32),
+    size: egui::Vec2,
 ) -> bool {
-    let resp = ui.add_enabled(enabled, Button::new("").min_size(vec2(38.0, 36.0)));
+    let resp = ui.add_enabled(enabled, Button::new("").min_size(size));
     let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
-    paint(ui.painter(), resp.rect.shrink(11.0), color);
+    // The icon 16 × 14 in the middle, whatever the button's size.
+    paint(
+        ui.painter(),
+        egui::Rect::from_center_size(resp.rect.center(), vec2(16.0, 14.0)),
+        color,
+    );
     let resp = resp
         .on_hover_text(tip)
         .on_disabled_hover_text(format!("{tip} ({NO_GRID})"));
@@ -202,6 +211,10 @@ pub fn play_button(ui: &mut Ui, playing: bool, size: egui::Vec2, hint: Option<&s
 /// Draws the top bar.
 pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     let has = app.ctrl.has_session();
+    if app.phone && has {
+        phone_bar(app, ui);
+        return;
+    }
     let gridded = app.ctrl.state.grid().is_some();
     let width = ui.ctx().content_rect().width();
     // One row of BAR_H, everything centred on its middle line (laptop feedback W3a: the command field sat ~9 px
@@ -210,6 +223,12 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BAR_H), row, |ui| {
         ui.spacing_mut().item_spacing.x = if width < TINY_W { 6.0 } else { 10.0 };
         super::menu::button(app, ui);
+        // The browser version's start screen: a bar like the server's Beheer pages (logo, meldingen, Beheer,
+        // account).
+        if app.ctrl.is_web() && !has {
+            super::web_bar::show(app, ui);
+            return;
+        }
         super::notes::chip(app, ui);
         // Title; a save error stays in view here (the menu says where the project is saved).
         let save_error = app.ctrl.save_error().is_some();
@@ -263,23 +282,31 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
                         if let Some(f) = app.ctrl.web_original_loading() {
                             sub.push(format!("origineel laden {:.0} %", f * 100.0));
                         }
+                        // The browser version shows neither the length nor the tempo (user, 13 dec.: not useful
+                        // there): the song selector alone, on the bar's middle line like the transport.
+                        let web = app.ctrl.is_web();
                         if has {
-                            if analysis.is_none() {
+                            if analysis.is_none() && !web {
                                 sub.push(format_time(app.ctrl.song_end().0));
                             }
                             sub.push(match (app.ctrl.state.grid(), app.ctrl.engine_loading()) {
                                 (_, Some(p)) => format!("sporen laden {:.0} %", p * 100.0),
+                                (Some(_), None) if web => String::new(),
                                 (Some(g), None) => format!("{:.0} BPM", g.median_bpm()),
                                 (None, None) if analysis.is_some() => String::new(),
                                 (None, None) => NO_GRID.to_owned(),
                             });
                         }
                         sub.retain(|s| !s.is_empty());
-                        let sub = sub.join(" · ");
-                        ui.add(
-                            egui::Label::new(RichText::new(&sub).size(11.0).color(theme::TEXT3)).truncate(),
-                        )
-                        .on_hover_text(sub);
+                        // Nothing to say: no empty line (the title block is centred on its own height).
+                        if !sub.is_empty() {
+                            let sub = sub.join(" · ");
+                            ui.add(
+                                egui::Label::new(RichText::new(&sub).size(11.0).color(theme::TEXT3))
+                                    .truncate(),
+                            )
+                            .on_hover_text(sub);
+                        }
                     }
                 }
                 let real = ui.min_rect().bottom() - top;
@@ -295,72 +322,19 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         }
         // Transport.
         let km = &app.keymap;
-        let tip_prev = match key_hint(km, Action::SongStart) {
-            Some(k) => format!(
-                "{} · {k}: naar het begin",
-                with_key(km, "Maat terug", Action::BarPrev)
-            ),
-            None => with_key(km, "Maat terug", Action::BarPrev),
-        };
-        let tip_next = with_key(km, "Maat vooruit", Action::BarNext);
-        let tip_loop = match key_hint(km, Action::LoopSection) {
-            Some(k) => format!(
-                "{} · {k}: loop = huidige sectie",
-                with_key(km, "Loop aan / uit", Action::LoopToggle)
-            ),
-            None => with_key(km, "Loop aan / uit", Action::LoopToggle),
-        };
         let tip_click = with_key(km, "Metronoomklik aan / uit", Action::ClickToggle);
         // The rondleiding's transport area: from here to the pitch button.
         let transport_x = ui.cursor().min.x;
         // To the start of the song (from START_W on, the laptops' 1280 pt: narrower, Home still does it).
         if width >= START_W {
             let tip_start = with_key(km, "Naar het begin", Action::SongStart);
-            if icon_button(ui, START, &tip_start, true, paint_start) {
+            if icon_button(ui, START, &tip_start, true, paint_start, ICON) {
                 let fx = app.ctrl.run_action(Action::SongStart);
                 app.apply_effect(fx);
             }
         }
-        if icon_button(ui, "Vorige maat", &tip_prev, gridded, paint_prev) {
-            let fx = app.ctrl.run_action(Action::BarPrev);
-            app.apply_effect(fx);
-        }
-        if play_button(
-            ui,
-            app.ctrl.playing(),
-            vec2(50.0, 40.0),
-            key_hint(&app.keymap, Action::PlayPause).as_deref(),
-        ) {
-            app.ctrl.play_pause();
-        }
-        if icon_button(ui, "Volgende maat", &tip_next, gridded, paint_next) {
-            let fx = app.ctrl.run_action(Action::BarNext);
-            app.apply_effect(fx);
-        }
-        // Loop toggle.
-        let st = &app.ctrl.state;
-        let engaged = st.engaged_loop().is_some();
-        let loop_text = match &st.active_loop {
-            Some(l) => format!("Loop {}", loop_label(st, l.start, l.end)),
-            None => "Loop".to_owned(),
-        };
-        let (fill, stroke, color) = if engaged {
-            (theme::ACCENT_BG, theme::ACCENT_BORDER, theme::ACCENT_SOFT)
-        } else {
-            (theme::WIDGET, theme::BORDER2, theme::TEXT)
-        };
-        let resp = ui
-            .add(
-                Button::new(RichText::new(loop_text).color(color).strong())
-                    .fill(fill)
-                    .stroke(Stroke::new(1.0, stroke))
-                    .min_size(vec2(0.0, 36.0)),
-            )
-            .on_hover_text(tip_loop);
-        if resp.clicked() {
-            let fx = app.ctrl.run_action(Action::LoopToggle);
-            app.apply_effect(fx);
-        }
+        transport(app, ui, ICON);
+        let resp = loop_button(app, ui, ICON.y);
         // A half-screen tile: the ▾ and the pitch button only where the last frame left room for them.
         let room_id = Id::unique("bovenbalk-ruimte");
         let tiny = width < TINY_W;
@@ -415,6 +389,157 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
         }
     });
 }
+
+/// Bar back, play/pause, bar forward; `icon` = the size of the two bar buttons (play is a little wider).
+fn transport(app: &mut MaatwerkApp, ui: &mut Ui, icon: egui::Vec2) {
+    let km = &app.keymap;
+    let tip_prev = match key_hint(km, Action::SongStart) {
+        Some(k) => format!(
+            "{} · {k}: naar het begin",
+            with_key(km, "Maat terug", Action::BarPrev)
+        ),
+        None => with_key(km, "Maat terug", Action::BarPrev),
+    };
+    let tip_next = with_key(km, "Maat vooruit", Action::BarNext);
+    let gridded = app.ctrl.state.grid().is_some();
+    if icon_button(ui, PREV, &tip_prev, gridded, paint_prev, icon) {
+        let fx = app.ctrl.run_action(Action::BarPrev);
+        app.apply_effect(fx);
+    }
+    if play_button(
+        ui,
+        app.ctrl.playing(),
+        vec2(icon.x + PLAY_EXTRA_W, 40.0),
+        key_hint(&app.keymap, Action::PlayPause).as_deref(),
+    ) {
+        app.ctrl.play_pause();
+    }
+    if icon_button(ui, NEXT, &tip_next, gridded, paint_next, icon) {
+        let fx = app.ctrl.run_action(Action::BarNext);
+        app.apply_effect(fx);
+    }
+}
+
+/// The loop toggle ("Loop" or "Loop 63–66", lit while engaged), `height` high; its response (the loop options open
+/// from it).
+fn loop_button(app: &mut MaatwerkApp, ui: &mut Ui, height: f32) -> egui::Response {
+    let km = &app.keymap;
+    let tip = match key_hint(km, Action::LoopSection) {
+        Some(k) => format!(
+            "{} · {k}: loop = huidige sectie",
+            with_key(km, "Loop aan / uit", Action::LoopToggle)
+        ),
+        None => with_key(km, "Loop aan / uit", Action::LoopToggle),
+    };
+    let st = &app.ctrl.state;
+    let engaged = st.engaged_loop().is_some();
+    // A phone shows only "Loop" (lit while engaged; review, touch #7): the position keeps its room.
+    let loop_text = match &st.active_loop {
+        Some(l) if !app.phone => format!("Loop {}", loop_label(st, l.start, l.end)),
+        _ => "Loop".to_owned(),
+    };
+    let (fill, stroke, color) = if engaged {
+        (theme::ACCENT_BG, theme::ACCENT_BORDER, theme::ACCENT_SOFT)
+    } else {
+        (theme::WIDGET, theme::BORDER2, theme::TEXT)
+    };
+    let resp = ui
+        .add(
+            Button::new(RichText::new(loop_text).color(color).strong())
+                .fill(fill)
+                .stroke(Stroke::new(1.0, stroke))
+                .min_size(vec2(0.0, height)),
+        )
+        .on_hover_text(tip);
+    if resp.clicked() {
+        let fx = app.ctrl.run_action(Action::LoopToggle);
+        app.apply_effect(fx);
+    }
+    resp
+}
+
+/// The top bar on a phone (after 0.7.0, part 2; [`MaatwerkApp::phone`]), in two rows: ☰, the song selector and
+/// the transport; then Loop, the speed as "− 75 % +" and the position. Held wider than tall
+/// ([`MaatwerkApp::phone_landscape`]) all in one row. Left out: to the start, the loop options, Klik (it is in the
+/// mixer), the pitch and the command field (what they set keeps applying).
+fn phone_bar(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let w = ui.available_width();
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.spacing_mut().item_spacing = vec2(PHONE_GAP, PHONE_ROW_GAP);
+    let one_row = app.phone_landscape(ui.ctx());
+    ui.allocate_ui_with_layout(vec2(w, if one_row { BAR_H } else { PHONE_ROW_H }), row, |ui| {
+        super::menu::button(app, ui);
+        // The song selector takes what the transport (and in one row Loop, the speed and the position) leaves.
+        let transport_w = 3.0 * TAP.x + PLAY_EXTRA_W + 3.0 * PHONE_GAP;
+        let rest_w = if one_row { PHONE_REST_W } else { 0.0 };
+        let title_w = (ui.available_width() - transport_w - rest_w).max(TAP.x);
+        ui.allocate_ui_with_layout(vec2(title_w, TAP.y), row, |ui| {
+            ui.set_width(title_w);
+            super::show::title(app, ui, false);
+        });
+        transport(app, ui, TAP);
+        if one_row {
+            ui.add_space(PHONE_GAP);
+            phone_loop_speed(app, ui);
+        }
+    });
+    if !one_row {
+        ui.allocate_ui_with_layout(vec2(w, BAR_H), row, |ui| phone_loop_speed(app, ui));
+    }
+}
+
+/// The phone bar's Loop, speed and position (where it fits: a narrower phone leaves it out).
+fn phone_loop_speed(app: &mut MaatwerkApp, ui: &mut Ui) {
+    loop_button(app, ui, TAP.y);
+    ui.add_space(PHONE_GAP);
+    phone_speed(app, ui);
+    if ui.available_width() >= PHONE_POSITION_W {
+        position(app, ui);
+    }
+}
+
+/// The phone's speed control: "−  75 %  +", the buttons stepping like the speed keys.
+fn phone_speed(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let step = |ui: &mut Ui, text: &str, label: &'static str| {
+        let r = ui.add(Button::new(RichText::new(text).size(20.0)).min_size(TAP));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        r.clicked()
+    };
+    if step(ui, "−", SPEED_DOWN) {
+        app.ctrl.run_action(Action::SpeedDown);
+    }
+    let pct = app.ctrl.state.project.playback.speed * 100.0;
+    let r = ui.add_sized(
+        vec2(PHONE_SPEED_W, TAP.y),
+        egui::Label::new(RichText::new(format!("{pct:.0} %")).font(theme::mono(15.0))),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Snelheid {pct:.0} %")));
+    if step(ui, "+", SPEED_UP) {
+        app.ctrl.run_action(Action::SpeedUp);
+    }
+}
+
+/// Accessible labels of the transport's bar buttons.
+pub const PREV: &str = "Vorige maat";
+pub const NEXT: &str = "Volgende maat";
+/// Accessible labels of the phone's speed buttons.
+pub const SPEED_DOWN: &str = "Trager";
+pub const SPEED_UP: &str = "Sneller";
+/// The desktop bar's icon buttons.
+const ICON: egui::Vec2 = vec2(38.0, 36.0);
+/// The play button is this much wider than the bar buttons.
+const PLAY_EXTRA_W: f32 = 12.0;
+/// A phone's buttons (tap-sized), the room between them, the height of the first row and the gap between the rows.
+const TAP: egui::Vec2 = vec2(44.0, 40.0);
+const PHONE_GAP: f32 = 6.0;
+const PHONE_ROW_H: f32 = 44.0;
+const PHONE_ROW_GAP: f32 = 4.0;
+/// Width of the percentage between the phone's speed buttons ("100 %").
+const PHONE_SPEED_W: f32 = 50.0;
+/// The phone bar in one row (landscape): what the song selector leaves for Loop, the speed and the position.
+const PHONE_REST_W: f32 = 350.0;
+/// The phone's position block (a three-digit bar, "tel 4", the time below it, 108 px): shown when it has this room.
+const PHONE_POSITION_W: f32 = 110.0;
 
 /// The "to the start" button's label.
 pub const START: &str = "Naar het begin";
@@ -818,8 +943,11 @@ fn position(app: &mut MaatwerkApp, ui: &mut Ui) -> f32 {
         let ph = app.ctrl.playhead();
         let st = &app.ctrl.state;
         let p = st.position_info(ph);
-        let section = p
-            .section
+        // A phone (after 0.7.0, part 2): without "MAAT" and the section (its lane shows it), so it fits beside the
+        // speed.
+        let phone = app.phone;
+        let section = (p.section)
+            .filter(|_| !phone)
             .and_then(|i| st.project.sections.get(i))
             .map(|s| s.name.clone());
         let time = format!("{} / {}", format_time(ph.0), format_time(app.ctrl.song_end().0));
@@ -837,8 +965,10 @@ fn position(app: &mut MaatwerkApp, ui: &mut Ui) -> f32 {
                         None => b.to_string(),
                     };
                     ui.label(RichText::new(n).font(big.clone()).strong());
-                    let small = egui::FontId::proportional(11.0);
-                    on_baseline(ui, "MAAT", &small, theme::TEXT3, &big);
+                    if !phone {
+                        let small = egui::FontId::proportional(11.0);
+                        on_baseline(ui, "MAAT", &small, theme::TEXT3, &big);
+                    }
                 }
                 _ if st.grid().is_none() => {
                     ui.label(RichText::new(format_time(ph.0)).font(theme::mono(26.0)).strong());

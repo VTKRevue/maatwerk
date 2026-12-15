@@ -255,7 +255,7 @@ fn stems_folder_audio() {
             tracks, duration_s, ..
         } => {
             assert_eq!(*duration_s, Some(245.0));
-            assert_eq!(tracks[1].role, TrackRole::Extra("guitar".into()));
+            assert_eq!(tracks[1].role, TrackRole::Guitar);
         }
         other => panic!("{other:?}"),
     }

@@ -49,12 +49,21 @@ enum Cmd {
     Analyze {
         /// The song's audio file.
         audio: PathBuf,
-        /// Demucs model: `htdemucs_ft` (good, default from the settings) or `htdemucs` (fast).
-        #[arg(long, value_parser = ["htdemucs_ft", "htdemucs"])]
+        /// Separation model: `fv4_sw` (goed, 6 stems), `htdemucs_ft` (snel) or `htdemucs` (snelst); default from
+        /// the settings. Stems of another model are separated again.
+        #[arg(long, value_parser = ["fv4_sw", "htdemucs_ft", "htdemucs"])]
         model: Option<String>,
         /// Run every job again, also when the cache already has its result.
         #[arg(long)]
         force: bool,
+        /// Also the vocal extras ("reverb uit" and the lead/backing split) after the separation, those the cache
+        /// does not have yet (all after a new separation).
+        #[arg(long)]
+        extras: bool,
+        /// Threads of the separation and the vocal extras (default: half the cores, 2 to 4); for a batch on a big
+        /// machine.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+        threads: Option<u16>,
     },
 }
 
@@ -95,9 +104,21 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Cmd::ImportAnalysis { dir, audio }) => analysis::import_cli(&dir, audio.as_deref()),
         Some(Cmd::SetupAnalysis) => analysis::setup::setup_cli(),
-        Some(Cmd::Analyze { audio, model, force }) => {
-            analysis::orchestrator::analyze_cli(&audio, model.as_deref(), force)
-        }
+        Some(Cmd::Analyze {
+            audio,
+            model,
+            force,
+            extras,
+            threads,
+        }) => analysis::orchestrator::analyze_cli(
+            &audio,
+            &analysis::orchestrator::CliOptions {
+                model,
+                force,
+                extras,
+                threads: threads.map(usize::from),
+            },
+        ),
         None => ui::run(cli.file),
     }
 }

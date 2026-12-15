@@ -7,7 +7,7 @@
 //!
 //! | Engine command | Derived from |
 //! |---|---|
-//! | `SetMix` | `mixer::effective_gains_db` (mute/solo/visibility/listen source) + channel modes + EQ chains + master |
+//! | `SetMix` | [`Controller::tracks_heard`] (mute/solo/visibility/listen source) → `mixer::strip_mix` (variants, stem gain) + channel modes + EQ chains + master |
 //! | `SetSpectrumTap` | the chain shown in the EQ panel, only while the panel is open |
 //! | `SetBandSolo` | [`Controller::band_listen`] (set by the EQ panel), only while it refers to an existing band of the chain in the open panel |
 //! | `SetClick` | all grid beats (accent = downbeat), click on/off and level; empty when gridless |
@@ -41,7 +41,7 @@ use mw_core::cmdbar::Resolved;
 use mw_core::command::{GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, SectionCmd, TransportCmd, ViewCmd};
 use mw_core::grid::{GridDerive, LabeledAnchor, ManualGridParams, TapLine};
 use mw_core::mixer::ClickSubdivision;
-use mw_core::mixer::{EqTarget, Track, TrackId};
+use mw_core::mixer::{EqTarget, StripSource, Track, TrackId, Variant};
 use mw_core::project::{AudioSource, Project};
 use mw_core::time::{Snap, SourceTime};
 use mw_core::{Action, ActionOutcome, CmdBar, Command, Grid, GridSource, History, ProjectState};
@@ -54,6 +54,7 @@ use crate::usage::Feature;
 mod analysis;
 mod grid_edit;
 mod link;
+mod moves;
 mod package;
 mod show;
 mod start;
@@ -62,22 +63,24 @@ mod web;
 pub use grid_edit::{BeatDrop, DISAGREE_MARGIN_S, ShortBarFix, set_beats_per_bar, set_factor};
 mod midi;
 #[cfg(all(test, unix))]
-pub use analysis::{BANNER_TEXT, REDO_GRID, REDO_STEMS};
+pub use analysis::{BANNER_TEXT, CLOSE_RESTARTS, REDO_GRID};
 pub use analysis::{
-    GRID_TIME, INSTALL_BUTTON, LocalAnalysis, Redo, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, STEMS_READY,
-    WINDOWS_EXPERIMENTAL,
+    DEREVERB_DOWNLOAD, DEREVERB_TIME, DRY_OFFERED, GRID_TIME, INSTALL_BUTTON, LocalAnalysis, PARTS_SHOWN,
+    REDO_STEMS, REDO_STEMS_EXTRAS, Redo, SETUP_CONFIRM, SETUP_MODEL_QUESTION, SETUP_QUESTION, SPLIT_DOWNLOAD,
+    SPLIT_TIME, STEMS_READY, WINDOWS_EXPERIMENTAL,
 };
 pub use link::LinkOverride;
 pub use midi::{MidiConfig, MidiPlay};
+pub use moves::{MOVE_NO_LOOP, MOVE_SAME, MOVED, MOVES_CLEARED};
 #[cfg(test)]
 pub use package::UnpackAsk;
 pub use package::{PackageState, default_unpack_parent};
 pub use show::{OpenShow, ShowEntry};
 pub use start::{
-    BEHEER, Changes, Go, HELP, MELDINGEN, MIJN_GEGEVENS, MISSED, PRIVACY, PageRequest, StartInfo, VERSION,
-    newer_version,
+    BEHEER, Changes, Go, HELP, HOME_ROW, MELDINGEN, MIJN_GEGEVENS, MISSED, NOT_HOME, PRIVACY, PageRequest,
+    StartInfo, VERSION, newer_version,
 };
-pub use web::{OriginalFetch, WebLink, WebSessie};
+pub use web::{DeferredFetch, WebLink, WebSessie};
 
 /// Autosave delay after the last edit (DESIGN §5).
 pub const AUTOSAVE_DELAY_S: f64 = 2.0;
@@ -189,6 +192,8 @@ pub(crate) enum LoadKind {
     Attach,
     /// New stems of the analysis jobs (S1) on the open song: only the tracks and the analysis link change.
     Stems,
+    /// The same stems with other stem moves ("Stuk verplaatsen", 0.7): only the tracks' PCM changes.
+    Moves,
 }
 
 struct Loader {
@@ -197,6 +202,9 @@ struct Loader {
     /// The path a [`LoadKind::Open`] opens (recorded in `sessie.json` once it is open).
     source: Option<PathBuf>,
     progress: Arc<Mutex<(f32, String)>>,
+    /// The song's name for the loading bar ("Piano Man — Billy Joel"), filled in by the loader thread once it has
+    /// read the song file (`None`: the file name `what`).
+    label: Option<Arc<Mutex<Option<String>>>>,
     rx: Receiver<anyhow::Result<OpenedSession>>,
 }
 
@@ -314,6 +322,8 @@ pub struct Controller {
     scrub: Option<ScrubDrag>,
     /// The browser version (W3a, `controller/web.rs`): its store, show and song requests. `None` on the desktop.
     pub web: Option<WebLink>,
+    /// The stem moves the tracks in the engine have (`controller/moves.rs`): a list that differs loads them again.
+    moves_loaded: Vec<mw_core::StemMove>,
     /// What this session used (web extras phase C, [`crate::usage`]): the browser sends the summary, anonymously.
     pub usage: crate::usage::Usage,
 }
@@ -339,6 +349,18 @@ impl std::fmt::Debug for Controller {
 
 fn placeholder_project() -> Project {
     Project::new(AudioSource::single("", None, None))
+}
+
+/// The name of the song at `path` for the loading bar: the project's title (else the cleaned file name) and its
+/// artist, "Piano Man — Billy Joel".
+fn song_name_of(path: &Path) -> String {
+    let (title, artist) =
+        match crate::project_io::is_project_file(path).then(|| crate::project_io::load(path)) {
+            Some(Ok(p)) => (p.title.filter(|t| !t.trim().is_empty()), p.artist),
+            _ => (None, None),
+        };
+    let title = title.unwrap_or_else(|| clean_title(&title_for(path)));
+    crate::show::song_label(None, &title, artist.as_deref())
 }
 
 /// Title for a project path: `Rosanna.maatwerk.json` → `Rosanna`, `x.mp3` → `x`.
@@ -474,6 +496,7 @@ impl Controller {
             song_gen: 0,
             scrub: None,
             web: None,
+            moves_loaded: Vec::new(),
             usage: Default::default(),
         }
     }
@@ -605,6 +628,25 @@ impl Controller {
         tracks.iter().filter(|t| t.visible || !stems).collect()
     }
 
+    /// Variant `v` of track `track` is an engine track (0.7.0; `mixer::variant_track_id`): the mix can play it.
+    pub fn variant_loaded(&self, track: &TrackId, v: Variant) -> bool {
+        let id = mw_core::mixer::variant_track_id(track, v);
+        self.loaded_tracks.contains(&id)
+    }
+
+    /// Strip `t` has the "reverb uit" button: its `~dry` is loaded (the desktop and the browser load every variant
+    /// with the song, 0.7.0 amendment), or in the browser with "RAM-gebruik beperken" fetched once it is turned on
+    /// (after 0.7.0 R2), and the maker offers it (`Track::dry_offered`).
+    pub fn has_dry(&self, t: &Track) -> bool {
+        t.offers(Variant::Dry)
+            && (self.variant_loaded(&t.id, Variant::Dry) || self.web_variant_deferred(t, Variant::Dry))
+    }
+
+    /// What strip `t` plays now (0.7.0 mixing rules) given the loaded variants.
+    pub fn strip_source(&self, t: &Track) -> StripSource {
+        StripSource::of(t, |v| self.variant_loaded(&t.id, v))
+    }
+
     /// Background load in progress.
     pub fn load_progress(&self) -> Option<LoadProgress> {
         if let Some(p) = self.web.as_ref().and_then(|w| w.loading.clone()) {
@@ -615,7 +657,11 @@ impl Controller {
         Some(LoadProgress {
             title: match l.kind {
                 LoadKind::Stems => "Sporen laden…".to_owned(),
-                _ => format!("{} openen…", l.what),
+                LoadKind::Moves => "Stuk verplaatsen…".to_owned(),
+                _ => {
+                    let label = (l.label.as_ref()).and_then(|m| m.lock().ok().and_then(|g| g.clone()));
+                    format!("{} openen…", label.as_deref().unwrap_or(&l.what))
+                }
             },
             what: l.what.clone(),
             fraction,
@@ -817,8 +863,12 @@ impl Controller {
             Command::Transport(TransportCmd::SetPitch { .. }) => Feature::Toonhoogte,
             Command::Loop(LoopCmd::SetPolicy(p)) if p.count_in && !count_in_before => Feature::Aftellen,
             Command::Loop(_) => Feature::Loop,
-            Command::Mixer(MixerCmd::Mute { .. } | MixerCmd::ToggleMute { .. }) => Feature::Dempen,
-            Command::Mixer(MixerCmd::Solo { .. } | MixerCmd::ToggleSolo { .. }) => Feature::Solo,
+            Command::Mixer(
+                MixerCmd::Mute { .. } | MixerCmd::ToggleMute { .. } | MixerCmd::SetPartMute { .. },
+            ) => Feature::Dempen,
+            Command::Mixer(
+                MixerCmd::Solo { .. } | MixerCmd::ToggleSolo { .. } | MixerCmd::SetPartSolo { .. },
+            ) => Feature::Solo,
             Command::Mixer(MixerCmd::ToggleOriginal) => Feature::OrigineelAb,
             Command::Mixer(MixerCmd::SetClick { .. } | MixerCmd::ToggleClick) => Feature::Klik,
             Command::Eq(_) => Feature::Eq,
@@ -895,6 +945,7 @@ impl Controller {
 
     fn after_change(&mut self) {
         self.sync();
+        self.check_stem_moves();
         if self.prev_project.as_ref() != Some(&self.state.project) {
             self.prev_project = Some(self.state.project.clone());
             // A link's speed or mix the user changed themselves is theirs from now on (web extras phase D).
@@ -1417,16 +1468,27 @@ impl Controller {
         let tracks = &self.state.project.tracks;
         // Mute, solo and a soloed MIDI strip (MS1): one rule (`tracks_heard`).
         let heard = self.tracks_heard();
+        // 0.7.0: the stem gain undone on every stem track; "reverb uit" and the parts play variants (`strip_mix`),
+        // with the strip's channel mode and EQ.
+        let offset = mw_core::mixer::stems_gain_offset_db(
+            (self.state.project.analysis.as_ref()).and_then(|a| a.stems_gain),
+        );
         MixSpec {
             tracks: tracks
                 .iter()
                 .zip(heard)
-                .map(|(t, heard)| TrackMix {
-                    id: t.id.clone(),
-                    visible: t.visible || heard,
-                    gain_db: heard.then_some(t.gain_db),
-                    channel: t.channel,
-                    eq: t.eq.clone(),
+                .flat_map(|(t, heard)| {
+                    let loaded = |v| self.variant_loaded(&t.id, v);
+                    mw_core::mixer::strip_mix(t, heard, offset, loaded)
+                        .into_iter()
+                        .map(|m| TrackMix {
+                            id: m.id,
+                            visible: m.render,
+                            standby: m.standby,
+                            gain_db: m.gain_db,
+                            channel: t.channel,
+                            eq: t.eq.clone(),
+                        })
                 })
                 .collect(),
             master_gain_db: self.state.project.master.gain_db,
@@ -1641,6 +1703,7 @@ impl Controller {
         self.pending_grid = pending_grid;
         self.score_follow_up = None;
         self.load_tracks(tracks, envelopes);
+        self.moves_loaded = self.state.project.stem_moves.clone();
         // IO-5: what open/attach changed is not on disk yet: autosave it (never for the demo). Not in the browser
         // version: there a song is the base until the user changes something (opening alone never copies it;
         // the recolouring is done again on the next open).
@@ -1685,12 +1748,22 @@ impl Controller {
             .unwrap_or_else(|| path.display().to_string());
         let root = self.cache_root.clone();
         let source = path.clone();
-        let spawned = self.spawn_loader(LoadKind::Open, what, move |progress| match root {
-            Some(r) => session::open_in(&path, &r, progress),
-            None => session::open(&path, progress),
+        let label = Arc::new(Mutex::new(None));
+        let label_set = Arc::clone(&label);
+        let spawned = self.spawn_loader(LoadKind::Open, what, move |progress| {
+            // The song's name for the loading bar, read here (never on the UI thread: the file may be slow).
+            if let Ok(mut g) = label_set.lock() {
+                *g = Some(song_name_of(&path));
+            }
+            progress(0.0, "Starten…");
+            match root {
+                Some(r) => session::open_in(&path, &r, progress),
+                None => session::open(&path, progress),
+            }
         });
         if spawned && let Some(l) = self.loader.as_mut() {
             l.source = Some(source);
+            l.label = Some(label);
         }
     }
 
@@ -1770,6 +1843,7 @@ impl Controller {
                     what,
                     source: None,
                     progress,
+                    label: None,
                     rx,
                 });
                 true
@@ -1787,6 +1861,7 @@ impl Controller {
             Ok(Ok(opened)) => match self.loader.take().map(|l| (l.kind, l.source)) {
                 Some((LoadKind::Attach, _)) => self.install_attached(opened),
                 Some((LoadKind::Stems, _)) => self.install_stems(opened),
+                Some((LoadKind::Moves, _)) => self.install_moved(opened),
                 Some((_, source)) => {
                     self.install(opened, true, None);
                     self.opened_from = source;
@@ -1796,7 +1871,16 @@ impl Controller {
             },
             Ok(Err(e)) => {
                 let what = match self.loader.take() {
-                    Some(l) if l.kind == LoadKind::Stems => "Sporen laden".to_owned(),
+                    Some(l) if l.kind == LoadKind::Stems => {
+                        self.stems_load_failed();
+                        "Sporen laden".to_owned()
+                    }
+                    Some(l) if l.kind == LoadKind::Moves => {
+                        // The engine kept the old PCM: the next change loads again; the song stays open.
+                        self.moves_failed();
+                        self.error(format!("Stuk verplaatsen mislukt: {e:#}"));
+                        return;
+                    }
                     Some(l) => format!("{} openen", l.what),
                     None => String::new(),
                 };
@@ -1805,7 +1889,11 @@ impl Controller {
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
-                self.loader = None;
+                match self.loader.take().map(|l| l.kind) {
+                    Some(LoadKind::Stems) => self.stems_load_failed(),
+                    Some(LoadKind::Moves) => self.moves_failed(),
+                    _ => {}
+                }
                 self.error("Laden is onverwacht gestopt.");
             }
         }
@@ -2530,6 +2618,18 @@ mod tests {
         ] {
             assert_eq!(clean_title(a), b, "{a}");
         }
+    }
+
+    #[test]
+    fn the_loading_bar_names_the_song_not_the_file() {
+        let dir = crate::ui::test_support::temp_dir("laadnaam");
+        let path = dir.path().join("01. piano man.maatwerk.json");
+        let mut p = Project::new(AudioSource::single("x.mp3", None, None));
+        p.title = Some("Piano Man".into());
+        p.artist = Some("Billy Joel".into());
+        crate::project_io::save_atomic(&path, &p, false).unwrap();
+        assert_eq!(song_name_of(&path), "Piano Man — Billy Joel");
+        assert_eq!(song_name_of(&dir.path().join("01. Piano Man.mp3")), "Piano Man");
     }
 
     #[test]

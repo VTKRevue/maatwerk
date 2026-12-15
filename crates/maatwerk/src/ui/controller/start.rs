@@ -56,6 +56,8 @@ pub enum PageRequest {
     Logout,
     /// Log out although not everything reached the server (the user said so).
     LogoutAnyway,
+    /// Back to the start screen (after saving): [`Controller::web_home`].
+    Start,
 }
 
 /// Server pages (relative to the app's page; the Django server's URLs).
@@ -65,6 +67,11 @@ pub const MIJN_GEGEVENS: &str = "mijn-gegevens/";
 pub const PRIVACY: &str = "privacy/";
 /// The help page (in the web bundle, `web/site/help/`).
 pub const HELP: &str = "help/";
+/// The ☰ row and the song list's row back to the start screen ([`Controller::web_home`]).
+pub const HOME_ROW: &str = "Startscherm";
+/// Why the start screen cannot show now (unsaved changes stay with their song).
+pub const NOT_HOME: &str =
+    "Je wijzigingen zijn nog niet bewaard: blijf even bij dit nummer en probeer het straks opnieuw.";
 
 /// The app's own version (the web bundle's: the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -248,8 +255,12 @@ impl Controller {
             {
                 return None;
             }
-            let info = self.web_start_decide(now, Clock::at(now), now);
+            let mut info = self.web_start_decide(now, Clock::at(now), now);
             if let Some(w) = self.web.as_mut() {
+                // Back from a song (☰ → Startscherm): the same greeting as before.
+                if let Some(g) = w.keep_greeting.take() {
+                    info.greeting = g;
+                }
                 w.start = Some(info);
             }
         }
@@ -302,7 +313,6 @@ impl Controller {
         let ik = w.ik.clone().unwrap_or_default();
         let facts = Facts {
             name: Some(ik.voornaam.clone()).filter(|n| !n.trim().is_empty()),
-            arranger: ik.beheerder,
             first_visit: oef.bezoek.is_none() && oef.nummers.is_empty() && sessie.songs.is_empty(),
             days_away: oef.bezoek.map(|b| (now.saturating_sub(b) / 86_400) as u32),
             loop_often: only_show.top_loop().and_then(|(song, l)| {
@@ -318,10 +328,6 @@ impl Controller {
                     minutes: (s / 60.0) as u32,
                 })
             }),
-            premiere_in: (w.premiere.as_deref())
-                .and_then(greet::parse_date)
-                .map(|d| d - clock.days()),
-            new_package: changes.is_some(),
         };
         let g = greet::choose(&clock, &facts, oef.begroeting.as_deref(), seed);
         oef.begroeting = Some(g.id);
@@ -346,6 +352,55 @@ impl Controller {
             .map(|g| g.key.clone());
         if let Some(k) = key {
             self.open_show_song(&k);
+        }
+    }
+
+    /// The browser version's way back to the start screen (☰ → Startscherm, the song list's first row): saves,
+    /// closes the open song and shows the start screen again, decided anew ("Verder met" this song, at this bar)
+    /// but with the same greeting. Refused (with a notice) while a song loads, while the song's saves are held
+    /// (it waits to be loaded again) or when the save failed: nothing unsaved is ever dropped. The host saves
+    /// first ([`PageRequest::Start`]: the practice counts too).
+    pub fn web_home(&mut self) {
+        if !self.is_web() || !self.has_session() {
+            return;
+        }
+        if self.loading() {
+            self.info(super::BUSY);
+            return;
+        }
+        self.finish_calibration(false);
+        self.flush_save();
+        if self.web_hold() || self.dirty_since.is_some() || self.save_error.is_some() {
+            self.info(NOT_HOME);
+            return;
+        }
+        self.web_close_song();
+    }
+
+    /// Closes the open song (saved before) and lets the start screen be decided anew, with the same greeting:
+    /// [`Controller::web_home`], and a song that can no longer play ([`Controller::web_error`]).
+    pub(super) fn web_close_song(&mut self) {
+        // Pauses the engine and empties it (the song's memory goes).
+        self.load_tracks(Vec::new(), Vec::new());
+        self.state = super::ProjectState::new(super::placeholder_project());
+        self.history.clear();
+        self.cmdbar.reset();
+        self.grid_draft = Default::default();
+        self.taps = None;
+        self.pending_grid = None;
+        self.score_follow_up = None;
+        self.saved = None;
+        self.prev_project = None;
+        self.last_seek = None;
+        self.session = None;
+        if let Some(o) = self.show.as_mut() {
+            o.open_song = None;
+        }
+        if let Some(w) = self.web.as_mut() {
+            w.fetch = None;
+            w.deferred.clear();
+            w.link_override = None;
+            w.keep_greeting = w.start.take().map(|s| s.greeting);
         }
     }
 

@@ -133,7 +133,7 @@ pub const STEPS: [Step; 9] = [
         text: |app, _| {
             format!(
                 "Met de oranje knop (of {}) speel je af en pauzeer je. Met − en + zet je het nummer trager of \
-                 sneller, om rustig mee te oefenen; met Toon zet je het hoger of lager, zonder dat het tempo \
+                 sneller, zodat je elke noot hoort; met Toon zet je het hoger of lager, zonder dat het tempo \
                  verandert.",
                 key(app, Action::PlayPause, "de spatiebalk").to_lowercase()
             )
@@ -156,8 +156,9 @@ pub const STEPS: [Step; 9] = [
         title: "De mengtafel",
         spots: &[Spot::Mixer],
         text: |_, _| {
-            "Elk instrument heeft hier zijn eigen strook. M zet het stil, bijvoorbeeld je eigen partij om zelf \
-             mee te spelen; S laat enkel dat instrument horen. Met de schuif maak je het luider of stiller."
+            "Elk instrument heeft hier zijn eigen strook. M zet het stil, bijvoorbeeld de zang als die de rest \
+             verbergt; S laat enkel dat instrument horen, handig om één partij uit te schrijven. Met de schuif \
+             maak je het luider of stiller."
                 .to_owned()
         },
     },
@@ -362,7 +363,9 @@ pub fn begin_frame(app: &mut MaatwerkApp, ctx: &egui::Context) {
 
 /// The offer, and the keys and wheel while the question or the tour shows.
 fn keys(app: &mut MaatwerkApp, ctx: &egui::Context) {
-    if app.tour.auto_offer && !app.tour.offered && app.ctrl.has_session() && !app.ctrl.loading() {
+    // Never on a phone (after 0.7.0, part 2): half of what it shows is not there.
+    if app.tour.auto_offer && !app.phone && !app.tour.offered && app.ctrl.has_session() && !app.ctrl.loading()
+    {
         app.tour.offered = true;
         if !seen(app) {
             ask(app);

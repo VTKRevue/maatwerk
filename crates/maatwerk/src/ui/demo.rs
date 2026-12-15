@@ -12,7 +12,10 @@
 //! "Vertraging/versnelling" window for the last chord, 2,3 s before the song's end), `rooster-afwijking` (on a song
 //! opened from the command line: the edit bar at the first tempo disagreement), `partituur` (links the `.mscz` in `MAATWERK_DEMO_SCORE`
 //! and opens its window), `midi` (plays the `.mid` in `MAATWERK_DEMO_MIDI` along and opens its window), `loops`,
-//! `instellingen`, `notities` (notes and markers in the console's panel), `notities-vast` (the same, read-only as from
+//! `instellingen`, `console-parts` (0.7.0: 6 stems, "reverb uit" on, the vocals' lead and backing open; with
+//! `MAATWERK_DEMO_MIDI` its MIDI strip too; `console-parts-dicht` folded; `console-reverb` / `console-reverb-aan`
+//! "reverb uit" only, off / on; `console-lead-backing` / `console-lead-backing-dicht` the parts only, open / folded;
+//! `console-zes` neither), `notities` (notes and markers in the console's panel), `notities-vast` (the same, read-only as from
 //! a package, with the window open), `naam-artiest`, `lege-partituur`, `eq-bewaren` (one dialog each).
 //! `MAATWERK_DEMO_SCENE` also applies to a song opened from the command line, once it has loaded (screenshots of
 //! real songs). It edits the song, so autosave is off for that session: the project file is never written.
@@ -113,6 +116,12 @@ pub enum Scene {
     /// The tour (web extras phase E) on the main window playing, with notes and markers: 0 = the question
     /// "Korte rondleiding?", n = step n (`rondleiding`, `rondleiding-3`).
     Tour(u8),
+    /// 0.7.0: a 6-stem song, playing: "reverb uit" offered (`Some(on)`) or not (`None`), lead and backing shown
+    /// (`Some(open)`) or not (`None`) (`console-parts` = both, on and open; the others in [`Scene::parse`]). With
+    /// "reverb uit" and the parts, the parts' mix is changed (the handle's dot).
+    ConsoleParts(Option<bool>, Option<bool>),
+    /// 0.7 laptop test: the Sporen window with "Stuk verplaatsen", a loop and two moves (`stuk-verplaatsen`).
+    StemMoves,
 }
 
 impl Scene {
@@ -162,6 +171,14 @@ impl Scene {
             "naam-artiest" => Scene::NameDialog,
             "lege-partituur" => Scene::EmptyScoreConfirm,
             "eq-bewaren" => Scene::EqSave,
+            "console-parts" => Scene::ConsoleParts(Some(true), Some(true)),
+            "console-parts-dicht" => Scene::ConsoleParts(Some(true), Some(false)),
+            "console-reverb" => Scene::ConsoleParts(Some(false), None),
+            "console-reverb-aan" => Scene::ConsoleParts(Some(true), None),
+            "console-lead-backing" => Scene::ConsoleParts(None, Some(true)),
+            "console-lead-backing-dicht" => Scene::ConsoleParts(None, Some(false)),
+            "console-zes" => Scene::ConsoleParts(None, None),
+            "stuk-verplaatsen" => Scene::StemMoves,
             "rondleiding" => Scene::Tour(0),
             s if s.starts_with("rondleiding-") => {
                 Scene::Tour(s["rondleiding-".len()..].parse().unwrap_or(1).max(1))
@@ -321,6 +338,55 @@ pub fn session() -> OpenedSession {
         notices: vec!["Demomodus: geen geluid, niets wordt bewaard.".to_owned()],
         dirty: false,
     }
+}
+
+/// The demo song as the 6-stem separation gives it (0.7.0): vocals, drums, bass, guitar, piano, other, a stem gain,
+/// and the vocals' variants loaded as engine tracks (`~dry`, `~lead`, `~backing` and their dry ones), the vocals
+/// split shown by the maker.
+pub fn six_stem_session() -> OpenedSession {
+    use mw_core::mixer::{Parts, Track, Variant, variant_track_id};
+    let mut s = session();
+    let p = &mut s.project;
+    p.tracks.retain(|t| t.role != TrackRole::Other);
+    p.tracks.push(Track::new("guitar", TrackRole::Guitar));
+    p.tracks.push(Track::new("piano", TrackRole::Piano));
+    p.tracks.push(Track::new("other", TrackRole::Other));
+    p.tracks[1].dry_offered = true;
+    p.tracks[1].parts = Some(Parts {
+        shown: true,
+        ..Parts::default()
+    });
+    p.analysis = Some(mw_core::project::Analysis {
+        stems_model: Some("fv4_sw".into()),
+        stems_gain: Some(0.724),
+        ..Default::default()
+    });
+    let pcm = Arc::clone(&s.tracks[0].pcm);
+    let duration = p.duration().map_or(0.0, |d| d.0);
+    let ids = (p
+        .tracks
+        .iter()
+        .map(|t| (t.id.clone(), t.role.as_str().to_owned())))
+    .chain(Variant::ALL.map(|v| {
+        let base = mw_core::mixer::TrackId::new("vocals");
+        (variant_track_id(&base, v), v.role("vocals"))
+    }))
+    .collect::<Vec<_>>();
+    s.tracks = (ids.iter())
+        .map(|(id, role)| TrackPcm {
+            id: id.clone(),
+            role: Some(role.clone()),
+            sample_rate: 100,
+            pcm: Arc::clone(&pcm),
+        })
+        .collect();
+    s.envelopes = (ids.iter())
+        .map(|(_, role)| {
+            let base = TrackRole::from(role.split('_').next().unwrap_or("").to_owned());
+            envelope(&base, &p.sections, duration)
+        })
+        .collect();
+    s
 }
 
 /// A made-up loudness envelope (N4) per role that follows the sections: no vocals in the intro, solos and

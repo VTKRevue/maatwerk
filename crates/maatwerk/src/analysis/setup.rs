@@ -18,8 +18,8 @@
 //!
 //! [`setup`] runs `uv venv` + `uv sync --frozen` from the shipped lock (the workers project is installed
 //! editable, so new worker code needs no new sync), then the self-test (`maatwerk_workers.selftest`: imports
-//! everything and loads the beat_this checkpoint and the chosen Demucs model, so the models are downloaded now
-//! and the first analysis works offline) and writes the stamp: the sha256 of `uv.lock`. It is idempotent: with a
+//! everything and loads the beat_this checkpoint and the chosen separation model, so the models are downloaded
+//! now and the first analysis works offline) and writes the stamp: the sha256 of `uv.lock`. It is idempotent: with a
 //! matching stamp it does nothing. It can be stopped (uv and its children are killed; no stamp, so the state is
 //! `Missing`). No HTTP in Rust: uv and the workers download.
 
@@ -225,8 +225,9 @@ impl DataDir {
         }
     }
 
-    /// Environment of the workers (DESIGN §6.1): 2 threads; model caches in `{data}/models` unless the user's
-    /// environment already sets them; Hugging Face quiet (no token warnings, no implicit token).
+    /// Environment of the workers (DESIGN §6.1): 2 threads (the separation and the split raise it,
+    /// [`with_threads`]); model caches in `{data}/models` unless the user's environment already sets them;
+    /// Hugging Face quiet (no token warnings, no implicit token).
     pub fn worker_env(&self) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = [
             ("OMP_NUM_THREADS", "2"),
@@ -269,6 +270,24 @@ impl DataDir {
     }
 }
 
+/// The threads of the separation and the vocal split (0.7.0): half the computer's, at least 2, at most 4
+/// (the laptop's i5 has 8: 4; beats stays at 2).
+pub fn ml_threads() -> usize {
+    let n = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    (n / 2).clamp(2, 4)
+}
+
+/// `env` with the thread variables (`OMP_NUM_THREADS`, MKL, OpenBLAS) set to `n`.
+pub fn with_threads(env: &[(String, String)], n: usize) -> Vec<(String, String)> {
+    const THREADS: [&str; 3] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"];
+    let mut out: Vec<(String, String)> = (env.iter())
+        .filter(|(k, _)| !THREADS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    out.extend(THREADS.iter().map(|k| ((*k).to_owned(), n.to_string())));
+    out
+}
+
 /// What [`setup`] did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetupReport {
@@ -281,7 +300,7 @@ pub struct SetupReport {
 }
 
 /// Creates or updates `{data}/venv` from the workers' `uv.lock` and downloads the beat_this checkpoint and the
-/// Demucs `model` (see the module docs). `progress(fraction, text)` with Dutch texts; the output goes to
+/// separation `model` (see the module docs). `progress(fraction, text)` with Dutch texts; the output goes to
 /// `{data}/logs/setup.log`. Setting `cancel` stops it: the error is then [`SETUP_STOPPED`].
 pub fn setup(
     dd: &DataDir,
@@ -528,7 +547,7 @@ pub fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
-/// `maatwerk setup-analysis` (the Demucs model of `settings.toml`).
+/// `maatwerk setup-analysis` (the separation model of `settings.toml`).
 pub fn setup_cli() -> anyhow::Result<()> {
     let dd = DataDir::from_env_with_bundle()?;
     eprintln!("Datamap: {}", dd.root.display());
@@ -755,6 +774,15 @@ fi
         }
         assert_eq!(dd.python(), Path::new("/d/venv/bin/python"));
         assert_eq!(dd.uv, Path::new("/d/bin/uv"));
+        // The separation and the split: more threads, the rest unchanged.
+        assert!((2..=4).contains(&ml_threads()));
+        let more = with_threads(&env, 3);
+        assert_eq!(more.len(), env.len());
+        for k in ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"] {
+            assert!(more.contains(&(k.into(), "3".into())), "{k}");
+            assert_eq!(more.iter().filter(|(x, _)| x == k).count(), 1, "{k}");
+        }
+        assert!(more.contains(&("HF_HUB_VERBOSITY".into(), "error".into())));
     }
 
     /// Without workers (a development build) the app offers no analysis.

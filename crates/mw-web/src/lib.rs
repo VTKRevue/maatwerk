@@ -6,13 +6,15 @@
 //!
 //! The pure parts build on every target and are tested on the host: [`data`] (the test data's layout, which
 //! file feeds which track, the alignment shift), [`playhead`] (the smooth playhead between the worker's
-//! reports), [`keys`] (browser shortcuts to keep away from the browser) and [`ring`] (the audio ring's adaptive
-//! target fill).
+//! reports), [`keys`] (browser shortcuts to keep away from the browser), [`ring`] (the audio ring's adaptive
+//! target fill) and [`gate`] (the loader's decode gate).
 
 pub mod client;
 pub mod data;
+pub mod gate;
 pub mod keys;
 pub mod playhead;
+pub mod resume;
 pub mod ring;
 
 #[cfg(target_arch = "wasm32")]

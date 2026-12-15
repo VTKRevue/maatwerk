@@ -143,6 +143,8 @@ pub struct RtMixer {
     shared: Arc<Shared>,
     fade_len: u32,
     ramp_len: u32,
+    /// A track's gain to or from silence (`dsp::XFADE_MS`).
+    xfade_len: u32,
 
     cur: Option<u16>,
     pos: usize,
@@ -176,7 +178,8 @@ pub struct RtMixer {
     notes: rtrb::Consumer<(u8, bool)>,
     /// Post-EQ mono samples of the tapped chain, for the spectrum worker.
     spectrum: rtrb::Producer<f32>,
-    tap: u8,
+    /// [`MixerSnapshot::spectrum_tap`].
+    tap: u32,
     meters: [MeterState; MAX_TRACKS],
     /// MIDI play-along level (MS1), ramped like a track, and its meter.
     midi_gain: Ramp,
@@ -258,6 +261,7 @@ impl RtMixer {
             shared,
             fade_len: dsp::ms_frames(dsp::FADE_MS, rate) as u32,
             ramp_len: dsp::ms_frames(dsp::RAMP_MS, rate) as u32,
+            xfade_len: dsp::ms_frames(dsp::XFADE_MS, rate) as u32,
             cur: None,
             pos: 0,
             playing_epoch: 0,
@@ -399,7 +403,13 @@ impl RtMixer {
         for i in 0..MAX_TRACKS {
             let p = &snap.tracks[i];
             if self.audible {
-                self.gains[i].set(p.gain, self.ramp_len);
+                // To or from silence: the longer crossfade (a strip switching variants, a mute).
+                let len = if (p.gain == 0.0) != (self.gains[i].target() == 0.0) {
+                    self.xfade_len
+                } else {
+                    self.ramp_len
+                };
+                self.gains[i].set(p.gain, len);
                 self.matrices[i].set(p.matrix, self.ramp_len);
             } else {
                 self.gains[i] = Ramp::new(p.gain);
@@ -689,11 +699,15 @@ impl RtMixer {
         let mut tmp = [0.0f32; 2 * CHUNK];
         let tmp = &mut tmp[..2 * m];
         let nt = (s.n_tracks as usize).min(MAX_TRACKS);
+        // The tapped tracks' post-EQ sum (a strip's playing engine tracks, 0.7.0).
+        let mut tap = [0.0f32; 2 * CHUNK];
+        let tap = &mut tap[..2 * m];
+        let mut tapped_any = false;
         for t in 0..MAX_TRACKS {
             let gain = &mut self.gains[t];
             let mat = &mut self.matrices[t];
             let rendered = t < nt && s.rendered & (1 << t) != 0;
-            let tapped = self.tap as usize == t;
+            let tapped = self.tap & (1 << t) != 0;
             // A silent track is skipped, unless the spectrum shows it (pre-fader, so muting keeps the picture).
             if !rendered || (gain.is_silent() && !tapped) {
                 gain.advance(m as u32);
@@ -719,7 +733,10 @@ impl RtMixer {
             }
             self.eqs[t].process(trk);
             if tapped {
-                tap_push(&mut self.spectrum, trk);
+                for (s, x) in tap.iter_mut().zip(trk.iter()) {
+                    *s += x;
+                }
+                tapped_any = true;
             }
             let mut peak = 0.0f32;
             let mut sum = 0.0f64;
@@ -767,6 +784,9 @@ impl RtMixer {
         }
         // Master EQ after the sum, before the master fader, epoch fades and the soft clip.
         self.master_eq.process(tmp);
+        if tapped_any {
+            tap_push(&mut self.spectrum, tap);
+        }
         if self.tap == TAP_MASTER {
             tap_push(&mut self.spectrum, tmp);
         }

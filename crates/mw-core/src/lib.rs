@@ -13,6 +13,7 @@
 //! - [`cmdbar`]: command-bar parse + resolve.
 //! - [`action`]: actions, key chords, keymap.
 //! - [`project`]: project file schema v1 + migrations.
+//! - [`stem_move`]: "Stuk verplaatsen": a range of one stem moved to another (0.7).
 #![forbid(unsafe_code)]
 
 pub mod action;
@@ -24,18 +25,20 @@ pub mod mixer;
 pub mod project;
 pub mod score_map;
 pub mod state;
+pub mod stem_move;
 pub mod time;
 
 pub use action::{Action, ActionOutcome, ActionScope, Key, KeyChord, Keymap};
 pub use anchors::{Loop, LoopPolicy, Marker, Section, Transport};
 pub use cmdbar::{CmdBar, CmdInput, Resolved};
 pub use command::{
-    Command, EqCmd, GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, ScoreMapCmd, SectionCmd, TransportCmd,
-    ViewCmd,
+    Command, EqCmd, GridCmd, LoopCmd, MarkerCmd, MixerCmd, Panel, ScoreMapCmd, SectionCmd, StemMoveCmd,
+    TransportCmd, ViewCmd,
 };
 pub use grid::{Bar, BarLabel, BarMap, BeatInfo, Grid, GridError, GridSource, TempoFactor};
 pub use mixer::{ChannelMode, ClickSubdivision, ListenSource, Track, TrackId, TrackRole};
 pub use project::{AudioSource, Project, SchemaError, migrate};
 pub use score_map::{AfterGridChange, ScoreMap, Segment};
 pub use state::{CommandError, History, Inverse, Nav, ProjectState};
+pub use stem_move::StemMove;
 pub use time::{GridPos, MusicalPos, RecBar, Snap, SourceTime, TimeSig};

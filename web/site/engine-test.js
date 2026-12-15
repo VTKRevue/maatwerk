@@ -1,13 +1,14 @@
 // W3a engine test page (agent B): Rosanna's stems through engine-worker.js + output-worklet.js, a scripted minute
 // of commands (mute, seek, speed, pitch, loop with count-in, click, band solo, spectrum, scrub, a song switch while
 // playing), then a JSON report (underruns, worker load, ring fill, latencies) to POST /report.
-// Needs stems/{drums,bass,other,vocals}.flac and beats.json next to this page.
+// Needs stems/{drums,bass,other,vocals}.flac and beats.json next to this page; `?stems=` names other stem files (0.7:
+// `?stems=vocals,drums,bass,guitar,piano,other,vocals_dry&tracks=12` for a six-stem song with its variants).
 'use strict';
 
 const P = new URLSearchParams(location.search);
 const AUTO = P.has('auto'), NT = +(P.get('tracks') || 4), RING = +(P.get('ring') || 2048), SECS = +(P.get('secs') || 60);
-const STEMS = ['drums', 'bass', 'other', 'vocals'];
-const IDS = Array.from({ length: NT }, (_, k) => STEMS[k % 4] + (k >= 4 ? '-2' : ''));
+const STEMS = (P.get('stems') || 'drums,bass,other,vocals').split(',');
+const IDS = Array.from({ length: NT }, (_, k) => STEMS[k % STEMS.length] + (k >= STEMS.length ? '-' + (1 + Math.floor(k / STEMS.length)) : ''));
 const $ = (id) => document.getElementById(id);
 const log = (s) => { $('log').textContent += s + '\n'; };
 const report = { ua: navigator.userAgent, tracks: NT, ring: RING, secs: SECS, load: {}, events: [], stats: [], errors: [], logs: [] };
@@ -66,7 +67,7 @@ async function decodeAll() {
 async function sendPcm(song, bufs) {
 	const t = performance.now();
 	const envs = IDS.map((id, k) => {
-		const b = bufs[k % 4];
+		const b = bufs[k % STEMS.length];
 		const l = b.getChannelData(0).slice(), r = (b.numberOfChannels > 1 ? b.getChannelData(1) : b.getChannelData(0)).slice();
 		const p = waitFor(`env:${song}:${id}`);
 		// Every track with its shift and the song's length (applied while converting; see setTracks).
@@ -80,7 +81,7 @@ async function sendPcm(song, bufs) {
 async function setTracks(song) {
 	const p = waitFor(`loaded:${song}`);
 	// One track with an alignment shift (10 ms), as session.rs would send it.
-	worker.postMessage({ t: 'tracks', song, tracks: IDS.map((id, k) => ({ id, role: STEMS[k % 4], shift: k === 1 ? SHIFT() : 0 })) });
+	worker.postMessage({ t: 'tracks', song, tracks: IDS.map((id, k) => ({ id, role: STEMS[k % STEMS.length], shift: k === 1 ? SHIFT() : 0 })) });
 	const m = await p;
 	return { ms: +m.ms.toFixed(1), engineMs: +m.engineMs.toFixed(1) };
 }

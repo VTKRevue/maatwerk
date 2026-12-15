@@ -17,6 +17,7 @@ use egui::{
 use super::app::{DialogKind, MaatwerkApp};
 use super::controller::{clean_title, title_for};
 use super::theme;
+use crate::project_io;
 use crate::sessie::{self, Sessie};
 
 /// Width of the recent list.
@@ -88,9 +89,14 @@ fn web_rows(ctrl: &super::controller::Controller) -> Vec<Row> {
 pub fn rows(dir: Option<&Path>, now: u64) -> Vec<Row> {
     let Some(dir) = dir else { return Vec::new() };
     let home = crate::settings::home_dir();
-    (Sessie::load(dir).recent.into_iter())
+    let recent: Vec<_> = (Sessie::load(dir).recent.into_iter())
         .filter(|r| r.kind == sessie::SONG || r.kind == sessie::PROJECT)
-        .map(|r| {
+        .collect();
+    // Checked together with a time limit: a path on a mount that hangs shows as missing, the start screen does not.
+    let paths: Vec<PathBuf> = recent.iter().map(|r| r.path.clone()).collect();
+    let found = project_io::exist_within(&paths, project_io::Probe::Exists, project_io::PROBE_LIMIT);
+    (recent.into_iter().zip(found))
+        .map(|(r, exists)| {
             let title = match r.title.trim() {
                 "" => clean_title(&title_for(&r.path)),
                 t => t.to_owned(),
@@ -103,7 +109,7 @@ pub fn rows(dir: Option<&Path>, now: u64) -> Vec<Row> {
             };
             let when = sessie::parse_rfc3339(&r.opened).map_or_else(String::new, |t| fmt_when(t, now));
             Row {
-                exists: r.path.exists(),
+                exists,
                 project: r.kind == sessie::PROJECT,
                 path: r.path,
                 title,
@@ -296,8 +302,11 @@ fn desktop_top(app: &mut MaatwerkApp, ui: &mut Ui, k: f32) {
     // The time of day (web extras phase D: the browser's start screen greets; the desktop briefly too).
     ui.add_space(14.0);
     let clock = crate::greet::Clock::at(crate::diag::unix_now());
+    // One seed per run: the line stays put while the screen is shown.
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let seed = *SEED.get_or_init(crate::diag::unix_now);
     ui.label(
-        RichText::new(crate::greet::desktop(&clock))
+        RichText::new(crate::greet::desktop(&clock, seed))
             .size(16.0)
             .color(theme::TEXT2),
     );
@@ -350,8 +359,11 @@ fn web_top(app: &mut MaatwerkApp, ui: &mut Ui, info: Option<&super::controller::
         if r.clicked() {
             app.ctrl.web_continue();
         }
-        ui.add_space(5.0);
-        ui.label(RichText::new("Enter").size(11.0).color(theme::TEXT_DIM));
+        // The key, not on a phone (after 0.7.0, part 2).
+        if !app.phone {
+            ui.add_space(5.0);
+            ui.label(RichText::new("Enter").size(11.0).color(theme::TEXT_DIM));
+        }
     }
     if let Some(c) = info.and_then(|i| i.changes.as_ref()) {
         ui.add_space(26.0 * k);

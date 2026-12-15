@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from library import processing
 from library.models import Package, Show
-from tests.conftest import package_bytes
+from tests.conftest import SIX_STEMS, package_bytes
 from tests.test_packages import rewrite, run_worker, upload, without_audio
 
 ROSANNA, PIANO, AFRICA = ("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel"), \
@@ -168,3 +168,44 @@ def test_compare_is_pure():
     b = {"songs": [{**a["songs"][0], "titel": "B", "audio": "2"}]}
     assert processing.compare(a, b) == [{"key": "a", "titel": "B", "wat": ["titel", "audio"]}]
     assert processing.compare(a, {"songs": []}) == [{"key": "a", "titel": "A", "wat": ["weg"]}]
+
+
+def test_the_audio_changes_with_the_stem_set_and_the_stem_gain(beheer_client):
+    # 0.7: the parts added to a song (same model, same audio), a new gain: "audio" changed; the same again: nothing.
+    put_online(beheer_client, package_bytes(stems=SIX_STEMS[:7], stems_gain=0.724))
+    second = put_online(beheer_client, package_bytes(stems=SIX_STEMS, stems_gain=0.724))
+    assert second.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["audio"]}]
+    third = put_online(beheer_client, package_bytes(stems=SIX_STEMS, stems_gain=0.8))
+    assert third.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["audio"]}]
+    assert put_online(beheer_client, package_bytes(stems=SIX_STEMS, stems_gain=0.8)).changes == []
+
+
+def test_a_demucs_song_keeps_the_audio_hash_it_had_before_the_stem_set_counted():
+    project = {"audio": {"kind": "single", "sha256": "ab"},
+               "analysis": {"cache_key": "ab", "stems_model": "htdemucs_ft"}}
+    demucs = {"stems": [{"role": r, "path": f"stems/{r}.flac"} for r in ("vocals", "drums", "bass", "other")]}
+    # As 0.6 computed it (the song file only).
+    before = processing._hash({"kind": "single", "sha256": "ab", "tracks": [], "cache_key": "ab",
+                               "stems_model": "htdemucs_ft", "lag": None})
+    assert processing.song_summary(project, demucs)["audio"] == before
+    assert processing.song_summary(project)["audio"] == before
+    six = {"stems": [{"role": r, "path": f"stems/{r}.flac"} for r in SIX_STEMS[:6]]}
+    assert processing.song_summary(project, six)["audio"] != before
+    # The gain from the song file when the manifest has none.
+    with_gain = {**project, "analysis": {**project["analysis"], "stems_gain": 0.9}}
+    assert processing.song_summary(with_gain, demucs)["audio"] != before
+
+
+def test_a_song_without_analysis_stems_keeps_its_hash_too():
+    # Review of 0.7 (F1 item 2): a stems folder (S3: its stems are the song's audio) and a song with only beats have
+    # a manifest without stems: their hash is the one 0.6 made.
+    beats_only = {"audio": {"kind": "single", "sha256": "ab"}, "analysis": {"cache_key": "ab"}}
+    before = processing._hash({"kind": "single", "sha256": "ab", "tracks": [], "cache_key": "ab",
+                               "stems_model": None, "lag": None})
+    assert processing.song_summary(beats_only, {"stems": [], "beats": "beats.json"})["audio"] == before
+    assert processing.song_summary(beats_only, {"beats": "beats.json"})["audio"] == before
+    s3 = {"audio": {"kind": "stems_folder", "tracks": [{"role": "bass", "path": "sporen/Bass.wav", "sha256": "b1"}]},
+          "analysis": {"cache_key": "cd"}}
+    before = processing._hash({"kind": "stems_folder", "sha256": None, "tracks": [["bass", "b1"]], "cache_key": "cd",
+                               "stems_model": None, "lag": None})
+    assert processing.song_summary(s3, {"stems": []})["audio"] == before

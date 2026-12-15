@@ -16,8 +16,17 @@ function handle(m) {
 		case 'tracks':
 			k2.tracks(m.gen, m.song);
 			break;
-		case 'mono':
-			if (k2.add_mono(m.song, m.id, m.rate, m.data)) post(k2.recompute());
+		case 'mono': {
+			const again = k2.add_mono(m.song, m.id, m.rate, m.data);
+			// The module copied it: its memory goes at once (review fix A3; `free` in engine-worker.js).
+			try {
+				if (m.data.buffer.transfer && !m.data.buffer.detached) m.data.buffer.transfer(0);
+			} catch (_) { /* collected later */ }
+			if (again) post(k2.recompute());
+			break;
+		}
+		case 'release':
+			k2.release();
 			break;
 		case 'compute':
 			post(k2.compute(m.key, m.now, m.playing));

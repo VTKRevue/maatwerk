@@ -4,7 +4,7 @@
 [project]
 name = "maatwerk-workers"
 version = "0.1.0"
-description = "Maatwerk analysis workers: beat_this (beats), Demucs (stems)"
+description = "Maatwerk analysis workers: beat_this (beats), Roformer and Demucs (stems)"
 requires-python = "==3.11.*"
 license = "GPL-2.0-or-later"
 dependencies = [
@@ -15,6 +15,8 @@ dependencies = [
     "beat-this",
     "soundfile==0.14.0",
     "numpy==2.4.6",
+    # The vendored Roformer models (maatwerk_workers/roformer/; their rotary embedding is our own code).
+    "einops==0.8.2",
 ]
 
 [tool.uv]

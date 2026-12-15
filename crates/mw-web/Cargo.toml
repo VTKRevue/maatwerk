@@ -22,6 +22,10 @@ mw-audio = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+# The decode gate's test drives it as the loader does (shared futures under try_join_all).
+futures-util = { workspace = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { workspace = true }
 wasm-bindgen = { workspace = true }

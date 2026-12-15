@@ -82,6 +82,7 @@ fn main() {
         tracks: vec![TrackMix {
             id: TrackId::new("mix"),
             visible: true,
+            standby: false,
             gain_db: Some(0.0),
             channel: ChannelMode::Stereo,
             eq: Default::default(),

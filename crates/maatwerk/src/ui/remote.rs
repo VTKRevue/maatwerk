@@ -427,7 +427,7 @@ impl Controller {
                     .position(|x| x.id == t.id)
                     .is_some_and(|i| heard[i]),
                 mute: t.mute,
-                solo: t.solo,
+                solo: t.soloed(),
             })
             .collect();
         MiniStatus {

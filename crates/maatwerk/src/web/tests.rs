@@ -10,7 +10,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use mw_audio::facade::EngineCommand;
 use mw_core::Action;
-use mw_core::command::MarkerCmd;
+use mw_core::command::{MarkerCmd, MixerCmd};
+use mw_core::mixer::Variant::{self, Dry};
 use mw_core::time::SourceTime;
 
 use super::*;
@@ -18,16 +19,23 @@ use crate::store::MemStore;
 use crate::ui::controller::WebSessie;
 use crate::ui::engine::{FakeEngine, FakeProbe, ManualClock};
 
-/// Records `request_song`, `request_original` and the meldingen sent (body, with a screenshot).
+/// Records `request_song`, `request_tracks` (of the original: show and song) and the meldingen sent (body, with a
+/// screenshot).
 struct Host {
     store: Rc<dyn Store>,
     asked: Rc<RefCell<Vec<(String, String)>>>,
+    /// `request_song`'s "RAM-gebruik beperken", per request.
+    limits: Rc<RefCell<Vec<bool>>>,
     originals: Rc<RefCell<Vec<(String, String)>>>,
+    /// Every `request_tracks`: the ids asked for.
+    later: Rc<RefCell<Vec<Vec<mw_core::TrackId>>>>,
     sent: Sent,
     /// The page's link query (web extras phase D).
     query: Vec<(String, String)>,
     /// Pages opened, "reload" and "logout" (web extras phase D), with whether the song was saved by then.
     pages: Pages,
+    /// The page runs on a phone (after 0.7.0, part 2).
+    phone: bool,
 }
 
 type Pages = Rc<RefCell<Vec<String>>>;
@@ -38,10 +46,13 @@ impl Host {
         Host {
             store,
             asked: Rc::default(),
+            limits: Rc::default(),
             originals: Rc::default(),
+            later: Rc::default(),
             sent: Sent::default(),
             query: Vec::new(),
             pages: Pages::default(),
+            phone: false,
         }
     }
 }
@@ -49,14 +60,26 @@ impl Host {
 type Sent = Rc<RefCell<Vec<(serde_json::Value, bool)>>>;
 
 impl WebHost for Host {
-    fn request_song(&self, show_id: &str, key: &str) {
+    fn request_song(&self, show_id: &str, key: &str, limit_ram: bool) {
         self.asked.borrow_mut().push((show_id.to_owned(), key.to_owned()));
+        self.limits.borrow_mut().push(limit_ram);
     }
 
-    fn request_original(&self, show_id: &str, key: &str) {
-        self.originals
-            .borrow_mut()
-            .push((show_id.to_owned(), key.to_owned()));
+    fn request_tracks(&self, show_id: &str, key: &str, ids: &[mw_core::TrackId]) {
+        self.later.borrow_mut().push(ids.to_vec());
+        if ids.iter().any(|id| id.as_str() == "orig") {
+            self.originals
+                .borrow_mut()
+                .push((show_id.to_owned(), key.to_owned()));
+        }
+    }
+
+    fn ram_default(&self) -> bool {
+        false
+    }
+
+    fn phone(&self) -> bool {
+        self.phone
     }
 
     fn store(&self) -> Rc<dyn Store> {
@@ -111,8 +134,10 @@ struct W {
     tx: Sender<WebEvent>,
     store: Rc<MemStore>,
     asked: Rc<RefCell<Vec<(String, String)>>>,
+    limits: Rc<RefCell<Vec<bool>>>,
     sent: Sent,
     originals: Rc<RefCell<Vec<(String, String)>>>,
+    later: Rc<RefCell<Vec<Vec<mw_core::TrackId>>>>,
     probe: FakeProbe,
     pages: Pages,
     clock: Arc<ManualClock>,
@@ -124,13 +149,24 @@ fn web_with(store: MemStore) -> W {
 
 /// The app opened on a page with query `q` ("nummer=rosanna&maat=12").
 fn web_with_query(store: MemStore, q: &str) -> W {
+    build(store, q, false)
+}
+
+/// The app on a phone (after 0.7.0, part 2), on `store`.
+fn phone_with(store: MemStore) -> W {
+    build(store, "", true)
+}
+
+fn build(store: MemStore, q: &str, phone: bool) -> W {
     let clock = Arc::new(ManualClock::default());
     let fake = FakeEngine::with_clock(clock.clone(), 0.0);
     let probe = fake.probe();
     let store = Rc::new(store);
     let asked = Rc::new(RefCell::new(Vec::new()));
+    let limits = Rc::new(RefCell::new(Vec::new()));
     let sent = Sent::default();
     let originals = Rc::new(RefCell::new(Vec::new()));
+    let later = Rc::new(RefCell::new(Vec::new()));
     let (tx, rx) = channel();
     let pages = Pages::default();
     let query = (q.split('&'))
@@ -140,10 +176,13 @@ fn web_with_query(store: MemStore, q: &str) -> W {
     let host = Host {
         store: store.clone(),
         asked: asked.clone(),
+        limits: limits.clone(),
         sent: sent.clone(),
         originals: originals.clone(),
+        later: later.clone(),
         query,
         pages: pages.clone(),
+        phone,
     };
     let app = WebApp::new(Box::new(fake), Box::new(host), rx);
     W {
@@ -151,8 +190,10 @@ fn web_with_query(store: MemStore, q: &str) -> W {
         tx,
         store,
         asked,
+        limits,
         sent,
         originals,
+        later,
         probe,
         pages,
         clock,
@@ -205,6 +246,7 @@ fn loaded(key: &str, project: Option<Project>) -> WebSong {
         title: key.to_owned(),
         project: project.unwrap_or(demo.project),
         tracks,
+        deferred: Vec::new(),
     }
 }
 
@@ -349,6 +391,62 @@ fn a_full_store_is_a_save_error_and_retried() {
     w.tick(6.0);
     assert_eq!(w.app.app.ctrl.save_error(), None);
     assert!(stored_project(&*w.store, SHOW, "rosanna").is_some());
+}
+
+#[test]
+fn startscherm_saves_closes_the_song_and_shows_the_start_screen_again() {
+    let mut w = web();
+    w.open();
+    let greeting = w.app.app.ctrl.web_start(NOW).unwrap().greeting.clone();
+    w.tick(1.0);
+    w.app.app.ctrl.execute_or_toast(MarkerCmd::Add {
+        at: SourceTime(7.0),
+        text: "eerst".into(),
+    });
+    // ☰ → Startscherm (the song list has the same row on top).
+    let tx = w.tx.clone();
+    let store = w.store.clone();
+    let mut h = harness(w.app);
+    h.get_by_label(crate::ui::menu::MENU).click();
+    h.run_steps(3);
+    h.get_by_label(crate::ui::controller::HOME_ROW).click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(!app.app.ctrl.has_session(), "the song is closed");
+    let old = stored_project(&*store, SHOW, "rosanna").expect("saved first");
+    assert!(old.markers.iter().any(|m| m.text == "eerst"));
+    let info = app
+        .app
+        .ctrl
+        .web_start(NOW + 60)
+        .cloned()
+        .expect("the start screen again");
+    assert_eq!(info.greeting, greeting, "the same greeting");
+    assert_eq!(info.go.unwrap().key, "rosanna", "Verder met this song");
+    h.run_steps(2);
+    h.get_by_label(crate::ui::start::GO);
+    // Verder opens it again (asked of the host, as at the start).
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    drop(tx);
+    assert!(h.state().app.ctrl.loading());
+
+    // The song list's row does the same; a failing save keeps the song open (nothing unsaved is dropped).
+    let mut w = web();
+    w.open();
+    *w.store.fail.borrow_mut() = Some("de opslag van de browser is vol".into());
+    w.app.app.ctrl.execute_or_toast(MarkerCmd::Add {
+        at: SourceTime(5.0),
+        text: "x".into(),
+    });
+    let mut h = harness(w.app);
+    h.get_by_label("▾ 02. rosanna").click();
+    h.run_steps(3);
+    h.get_by_label(crate::ui::controller::HOME_ROW).click();
+    h.run_steps(3);
+    let c = &h.state().app.ctrl;
+    assert!(c.has_session(), "kept: its changes are not saved");
+    assert!(c.toasts.iter().any(|t| t.text == crate::ui::controller::NOT_HOME));
 }
 
 #[test]
@@ -757,6 +855,52 @@ fn a_copy_from_before_the_fingerprint_keeps_its_own_layer_on_the_same_files() {
     assert_eq!(p.sections, b.sections);
 }
 
+/// Review of 0.7 (F1 item 1): the copy on a new base takes the maker's "Lead en backing tonen" and "Reverb uit
+/// aanbieden" as the desktop's package update does (one rule, `package::merge_track`); the user's "reverb uit",
+/// fold and part mixes stay.
+#[test]
+fn a_copy_on_a_new_base_takes_the_makers_extras_and_keeps_its_own_mix() {
+    use mw_core::mixer::{PartMix, Parts};
+    let store = MemStore::new();
+    let (old, _) = base("Rosanna.opus", "k1");
+    let mut copy = old.clone();
+    copy.tracks[1].dry = true;
+    copy.tracks[1].dry_offered = false;
+    let mine = PartMix {
+        gain_db: -3.0,
+        mute: false,
+        solo: true,
+    };
+    copy.tracks[1].parts = Some(Parts {
+        shown: false,
+        open: true,
+        backing: mine,
+        ..Parts::default()
+    });
+    store
+        .write(&key::song(SHOW, "rosanna"), &copy.to_json_string())
+        .unwrap();
+    let (mut new, _) = base("Rosanna.opus", "k2");
+    new.tracks[1].dry_offered = true;
+    new.tracks[1].parts = Some(Parts {
+        shown: true,
+        ..Parts::default()
+    });
+    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string()).unwrap();
+    let t = &p.tracks[1];
+    assert!(t.dry_offered && t.dry, "the maker's offer, the user's choice");
+    let parts = t.parts.as_ref().unwrap();
+    assert!(parts.shown && parts.open);
+    assert_eq!(parts.backing, mine);
+    // The maker hid the parts and stopped offering "reverb uit": hidden here too, the user's mix kept.
+    new.tracks[1].dry_offered = false;
+    new.tracks[1].parts.as_mut().unwrap().shown = false;
+    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string()).unwrap();
+    let t = &p.tracks[1];
+    assert!(!t.dry_offered && !t.parts.as_ref().unwrap().shown);
+    assert_eq!(t.parts.as_ref().unwrap().backing, mine);
+}
+
 /// Another device's version of the open song in the store, as the sync host writes it (plain, unmarked), and the
 /// event it sends.
 fn changed_elsewhere(w: &mut W, marker: &str) -> String {
@@ -1157,6 +1301,7 @@ fn the_app_writes_through_the_sync_store() {
 fn without_original(key: &str) -> WebSong {
     let mut song = loaded(key, None);
     song.tracks.retain(|t| t.id.as_str() != "orig");
+    song.deferred.push(mw_core::TrackId::new("orig"));
     song
 }
 
@@ -1194,7 +1339,7 @@ fn the_original_is_fetched_once_it_is_shown_and_joins_the_loaded_tracks() {
     set_original_visible(&mut w, true);
     assert_eq!(*w.originals.borrow(), [(SHOW.to_owned(), "rosanna".to_owned())]);
     assert_eq!(w.app.app.ctrl.web_original_loading(), Some(0.0));
-    w.send(WebEvent::OriginalProgress {
+    w.send(WebEvent::TracksProgress {
         show_id: SHOW.into(),
         key: "rosanna".into(),
         fraction: 0.4,
@@ -1207,10 +1352,10 @@ fn the_original_is_fetched_once_it_is_shown_and_joins_the_loaded_tracks() {
     );
     // In the engine: appended to the loaded tracks (the engine appended it too), with its lane.
     w.probe.take_log();
-    w.send(WebEvent::Original {
+    w.send(WebEvent::Tracks {
         show_id: SHOW.into(),
         key: "rosanna".into(),
-        result: Ok(original_track()),
+        result: Ok(vec![original_track()]),
     });
     let c = &w.app.app.ctrl;
     assert_eq!(c.web_original_loading(), None);
@@ -1237,7 +1382,7 @@ fn a_failed_original_is_said_once_and_asked_again_after_hiding_it() {
     w.start();
     w.send(WebEvent::Song(without_original("rosanna")));
     set_original_visible(&mut w, true);
-    w.send(WebEvent::Original {
+    w.send(WebEvent::Tracks {
         show_id: SHOW.into(),
         key: "rosanna".into(),
         result: Err("HTTP 404".into()),
@@ -1267,14 +1412,1086 @@ fn an_original_of_another_song_is_dropped() {
     w.send(WebEvent::Song(pm));
     assert_eq!(w.app.app.ctrl.web_original_loading(), None);
     let n = w.app.app.ctrl.loaded_tracks.len();
-    w.send(WebEvent::Original {
+    w.send(WebEvent::Tracks {
         show_id: SHOW.into(),
         key: "rosanna".into(),
-        result: Ok(original_track()),
+        result: Ok(vec![original_track()]),
     });
     assert_eq!(w.app.app.ctrl.loaded_tracks.len(), n);
     // Piano Man has its original: nothing to ask.
     assert_eq!(w.originals.borrow().len(), 1);
+}
+
+// ------------------------------------------------------------------------------------------ 0.7.0 variant stems
+
+fn tid(id: &str) -> mw_core::TrackId {
+    mw_core::TrackId::new(id)
+}
+
+fn web_track(id: &str, db: f32) -> WebTrack {
+    WebTrack {
+        id: tid(id),
+        sample_rate: 48_000,
+        frames: 48_000 * 300,
+        envelope: vec![db; 6000],
+    }
+}
+
+/// Whether the mix sent to the engine plays the vocals stem and its dry variant.
+fn heard(w: &mut W) -> (bool, bool) {
+    w.app.app.ctrl.sync();
+    let mix = (w.probe.log().into_iter().rev())
+        .find_map(|c| match c {
+            EngineCommand::SetMix(m) => Some(m),
+            _ => None,
+        })
+        .expect("a mix was sent");
+    let plays = |id: &str| (mix.tracks.iter()).any(|t| t.id.as_str() == id && t.gain_db.is_some());
+    (plays("vocals"), plays("vocals~dry"))
+}
+
+fn frame(w: &mut W) {
+    w.app.poll();
+    w.app.send_requests();
+}
+
+/// 0.7.0 amendment: every variant stem the song has comes with the song (the loader sends them with the stems):
+/// they are loaded engine tracks with their stems' roles, without lanes; "reverb uit" and the parts switch at once,
+/// nothing is asked of the host afterwards.
+#[test]
+fn variants_come_with_the_song_and_switch_at_once() {
+    let mut w = web();
+    w.start();
+    let mut song = loaded("rosanna", None);
+    for id in ["vocals~dry", "vocals~lead", "vocals~backing"] {
+        song.tracks.push(web_track(id, -20.0));
+    }
+    w.probe.take_log();
+    w.send(WebEvent::Song(song));
+    frame(&mut w);
+    let roles: Vec<_> = (w.probe.log().iter())
+        .find_map(|c| match c {
+            EngineCommand::SetTracks(t) => Some(
+                t.iter()
+                    .map(|t| (t.id.0.clone(), t.role.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .unwrap();
+    assert!(roles.contains(&("vocals~dry".into(), Some("vocals_dry".into()))));
+    assert!(roles.contains(&("vocals~lead".into(), Some("vocals_lead".into()))));
+    // The maker offers "reverb uit" (review 0.7: off by default).
+    w.app.app.ctrl.mixer(mw_core::command::MixerCmd::SetDryOffered {
+        track: tid("vocals"),
+        on: true,
+    });
+    let c = &w.app.app.ctrl;
+    assert!(c.variant_loaded(&tid("vocals"), Dry) && c.variant_loaded(&tid("vocals"), Variant::Lead));
+    let lanes = crate::ui::timeline::lanes(c);
+    assert!(
+        !lanes.iter().any(|l| l.id.as_str().contains('~')),
+        "no lane for a variant"
+    );
+    let v = c
+        .state
+        .project
+        .tracks
+        .iter()
+        .find(|t| t.id.as_str() == "vocals")
+        .unwrap();
+    assert!(c.has_dry(v));
+    // "Reverb uit" (the console's command): the dry vocals play instead of the normal ones, at once.
+    assert_eq!(heard(&mut w), (true, false));
+    w.app.app.ctrl.mixer(MixerCmd::SetDry {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(&mut w);
+    assert_eq!(heard(&mut w), (false, true));
+    assert!(w.originals.borrow().is_empty() && w.asked.borrow().len() == 1);
+}
+
+// ------------------------------------------------------------------------------------------ after 0.7.0: memory
+
+/// R1: a song request lets go of the open song's audio first, so a load that fails leaves no song that looks
+/// loaded but is silent: it closes (saved first) and the start screen shows.
+#[test]
+fn a_failed_switch_closes_the_song_and_shows_the_start_screen() {
+    let mut w = web();
+    w.open();
+    w.app.app.ctrl.execute_or_toast(MarkerCmd::Add {
+        at: SourceTime(5.0),
+        text: "net gezet".into(),
+    });
+    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.send_requests();
+    assert_eq!(w.asked().last().unwrap().1, "piano-man");
+    w.probe.take_log();
+    w.send(WebEvent::Error("Piano Man.flac niet gevonden (404)".into()));
+    let c = &w.app.app.ctrl;
+    assert!(!c.loading() && !c.has_session(), "no song shown");
+    assert!(
+        (c.toasts.iter()).any(|t| t.text == "Piano Man openen mislukt: Piano Man.flac niet gevonden (404)")
+    );
+    assert!(
+        (w.probe.log().iter()).any(|c| matches!(c, EngineCommand::SetTracks(t) if t.is_empty())),
+        "the engine is emptied"
+    );
+    // Saved before it closed.
+    let saved = stored_project(&*w.store, SHOW, "rosanna").expect("saved");
+    assert!(saved.markers.iter().any(|m| m.text == "net gezet"));
+    assert!(w.app.app.ctrl.web_start(NOW).is_some(), "the start screen");
+}
+
+/// R2: with "RAM-gebruik beperken" a song can come without its "reverb uit" stem: the button is there, turning it
+/// on asks for the stem once (the button shows it loads, the normal vocals play meanwhile), then the dry vocals
+/// play; no `SetTracks`, no pause.
+#[test]
+fn a_deferred_reverb_uit_is_fetched_when_turned_on() {
+    let mut w = web();
+    w.start();
+    let mut song = loaded("rosanna", None);
+    song.tracks.push(web_track("vocals~lead", -20.0));
+    song.deferred = vec![tid("vocals~dry"), tid("vocals~backing")];
+    w.send(WebEvent::Song(song));
+    w.app.app.ctrl.mixer(MixerCmd::SetDryOffered {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(&mut w);
+    let vocals = |w: &W| track_of(w, mw_core::mixer::TrackRole::Vocals);
+    assert!(w.app.app.ctrl.has_dry(&vocals(&w)));
+    assert!(
+        w.later.borrow().is_empty(),
+        "nothing asked while the mix does not need it"
+    );
+    w.app.app.ctrl.mixer(MixerCmd::SetDry {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(&mut w);
+    frame(&mut w);
+    assert_eq!(*w.later.borrow(), [vec![tid("vocals~dry")]]);
+    assert!(w.app.app.ctrl.web_variant_loading(&vocals(&w)));
+    assert_eq!(heard(&mut w), (true, false), "the normal vocals meanwhile");
+    w.probe.take_log();
+    w.send(WebEvent::TracksProgress {
+        show_id: SHOW.into(),
+        key: "rosanna".into(),
+        fraction: 0.5,
+    });
+    w.send(WebEvent::Tracks {
+        show_id: SHOW.into(),
+        key: "rosanna".into(),
+        result: Ok(vec![web_track("vocals~dry", -20.0)]),
+    });
+    frame(&mut w);
+    let c = &w.app.app.ctrl;
+    assert!(!c.web_variant_loading(&vocals(&w)));
+    assert_eq!(c.loaded_tracks.last(), Some(&tid("vocals~dry")));
+    assert_eq!(c.lane_levels.len(), c.loaded_tracks.len());
+    assert_eq!(heard(&mut w), (false, true), "then the dry ones");
+    assert!(!(w.probe.log().iter()).any(|c| matches!(c, EngineCommand::SetTracks(_) | EngineCommand::Pause)));
+    // Off and on again: it is there.
+    for on in [false, true] {
+        w.app.app.ctrl.mixer(MixerCmd::SetDry {
+            track: tid("vocals"),
+            on,
+        });
+        frame(&mut w);
+    }
+    assert_eq!(w.later.borrow().len(), 1);
+}
+
+/// R2, review fix B7: "reverb uit" whose stem cannot be loaded is said once and switched off, so the button says
+/// what you hear; it is not asked again by itself, turning it on again asks again.
+#[test]
+fn a_failed_reverb_uit_is_said_and_switched_off_and_asked_again_when_turned_on() {
+    let mut w = web();
+    w.start();
+    let mut song = loaded("rosanna", None);
+    song.deferred = vec![tid("vocals~dry")];
+    w.send(WebEvent::Song(song));
+    let set_dry = |w: &mut W, on: bool| {
+        w.app.app.ctrl.mixer(MixerCmd::SetDryOffered {
+            track: tid("vocals"),
+            on: true,
+        });
+        w.app.app.ctrl.mixer(MixerCmd::SetDry {
+            track: tid("vocals"),
+            on,
+        });
+        frame(w);
+    };
+    set_dry(&mut w, true);
+    w.send(WebEvent::Tracks {
+        show_id: SHOW.into(),
+        key: "rosanna".into(),
+        result: Err("HTTP 404".into()),
+    });
+    frame(&mut w);
+    frame(&mut w);
+    let c = &w.app.app.ctrl;
+    assert!((c.toasts.iter()).any(|t| t.text == "Reverb uit kon niet geladen worden: HTTP 404"));
+    let vocals = track_of(&w, mw_core::mixer::TrackRole::Vocals);
+    assert!(!vocals.dry, "switched off");
+    assert!(!c.web_variant_loading(&vocals));
+    assert_eq!(w.later.borrow().len(), 1);
+    set_dry(&mut w, true);
+    assert_eq!(w.later.borrow().len(), 2);
+}
+
+/// Review fix B6: the A/B to the original is refused while the original is not loaded, also before its request
+/// went out and after it failed (not only while the fetch runs).
+#[test]
+fn the_ab_waits_for_the_original_whatever_the_fetch_does() {
+    let mut w = web();
+    w.start();
+    w.send(WebEvent::Song(without_original("rosanna")));
+    let refused = Err("Het origineel wordt nog geladen; even geduld.".to_owned());
+    // Shown, no frame yet: nothing asked for, still refused.
+    w.app.app.ctrl.mixer(MixerCmd::SetVisible {
+        track: tid("orig"),
+        on: true,
+    });
+    assert_eq!(w.app.app.ctrl.web_original_loading(), None);
+    assert!(w.app.app.ctrl.web_original_missing());
+    assert_eq!(w.app.app.ctrl.execute(MixerCmd::ToggleOriginal), refused);
+    frame(&mut w);
+    w.send(WebEvent::Tracks {
+        show_id: SHOW.into(),
+        key: "rosanna".into(),
+        result: Err("HTTP 404".into()),
+    });
+    // Failed: still not loaded.
+    assert_eq!(w.app.app.ctrl.execute(MixerCmd::ToggleOriginal), refused);
+    assert_eq!(w.app.app.ctrl.state.listen, mw_core::mixer::ListenSource::Stems);
+}
+
+/// Review fix B6: "reverb uit" turned on while the original is being fetched shows it is loading at once (it is
+/// asked for after the original).
+#[test]
+fn a_wanted_variant_shows_it_loads_while_another_fetch_runs() {
+    let mut w = web();
+    w.start();
+    let mut song = without_original("rosanna");
+    song.deferred.push(tid("vocals~dry"));
+    w.send(WebEvent::Song(song));
+    set_original_visible(&mut w, true);
+    assert_eq!(w.app.app.ctrl.web_original_loading(), Some(0.0));
+    w.app.app.ctrl.mixer(MixerCmd::SetDryOffered {
+        track: tid("vocals"),
+        on: true,
+    });
+    w.app.app.ctrl.mixer(MixerCmd::SetDry {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(&mut w);
+    let vocals = track_of(&w, mw_core::mixer::TrackRole::Vocals);
+    assert!(w.app.app.ctrl.web_variant_loading(&vocals));
+    assert_eq!(*w.later.borrow(), [vec![tid("orig")]], "one request at a time");
+}
+
+/// Review fix B8: the parts that cannot be loaded are named in correct Dutch, said once and not asked again while
+/// the mix needs them.
+#[test]
+fn failed_parts_are_said_in_the_plural_once() {
+    let mut w = web();
+    w.start();
+    let mut song = loaded("rosanna", None);
+    song.deferred = vec![tid("vocals~lead"), tid("vocals~backing")];
+    w.send(WebEvent::Song(song));
+    w.app.app.ctrl.mixer(MixerCmd::SetPartsShown {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(&mut w);
+    assert_eq!(
+        *w.later.borrow(),
+        [vec![tid("vocals~lead"), tid("vocals~backing")]]
+    );
+    w.send(WebEvent::Tracks {
+        show_id: SHOW.into(),
+        key: "rosanna".into(),
+        result: Err("HTTP 404".into()),
+    });
+    frame(&mut w);
+    frame(&mut w);
+    let toasts: Vec<_> = (w.app.app.ctrl.toasts.iter())
+        .filter(|t| t.text.contains("niet geladen"))
+        .map(|t| t.text.clone())
+        .collect();
+    assert_eq!(toasts, ["Hoofdzang en koor konden niet geladen worden: HTTP 404"]);
+    assert_eq!(w.later.borrow().len(), 1);
+}
+
+/// Review fix B11: when the open song's changes cannot be saved at an engine error it stays open, silent; the one
+/// toast says so.
+#[test]
+fn an_error_with_unsaved_changes_says_the_song_no_longer_plays() {
+    let mut w = web();
+    w.open();
+    *w.store.fail.borrow_mut() = Some("de opslag van de browser is vol".into());
+    w.app.app.ctrl.execute_or_toast(MarkerCmd::Add {
+        at: SourceTime(5.0),
+        text: "x".into(),
+    });
+    w.app.app.ctrl.toasts.clear();
+    w.send(WebEvent::Error("De engine liet de sporen vallen".into()));
+    let c = &w.app.app.ctrl;
+    assert!(c.has_session(), "stays open");
+    let errors: Vec<_> = (c.toasts.iter())
+        .filter(|t| t.text.starts_with("De engine"))
+        .map(|t| t.text.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "De engine liet de sporen vallen. Je wijzigingen konden niet bewaard worden. Het nummer speelt niet \
+             meer: open het opnieuw."
+        ]
+    );
+}
+
+/// Review fix B5: Instellingen fits a phone held upright (390 px): its check box and ✕ are on the screen.
+#[test]
+fn the_settings_window_fits_a_phone_in_portrait() {
+    let mut w = web();
+    w.open();
+    w.app.app.settings_open = true;
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(390.0, 844.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut WebApp| app.frame(ui), w.app);
+    h.run_steps(4);
+    for label in [crate::ui::settings::RAM_LIMIT, "Instellingen sluiten"] {
+        let r = h.get_by_label(label).rect();
+        assert!(r.left() >= 0.0 && r.right() <= 390.0, "{label}: {r:?}");
+    }
+}
+
+// ------------------------------------------------------------------------------------------ after 0.7.0, part 2
+
+/// A Pixel 8 held upright, in CSS px (the user's phone).
+const PHONE: Vec2 = Vec2::new(412.0, 915.0);
+
+/// A song with six stems (FV4 → SW), "reverb uit" offered and lead/backing shown: everything a desktop strip
+/// can have.
+fn six_stems(w: &mut W) {
+    use mw_core::mixer::{Track, TrackRole};
+    w.start();
+    let mut song = loaded("rosanna", None);
+    song.project.tracks = vec![
+        Track::new("orig", TrackRole::Original),
+        Track::new("vocals", TrackRole::Vocals),
+        Track::new("drums", TrackRole::Drums),
+        Track::new("bass", TrackRole::Bass),
+        Track::new("guitar", TrackRole::Guitar),
+        Track::new("piano", TrackRole::Piano),
+        Track::new("other", TrackRole::Other),
+    ];
+    song.tracks = ["orig", "vocals", "drums", "bass", "guitar", "piano", "other"]
+        .into_iter()
+        .chain(["vocals~dry", "vocals~lead", "vocals~backing"])
+        .map(|id| web_track(id, -20.0))
+        .collect();
+    w.send(WebEvent::Song(song));
+    let c = &mut w.app.app.ctrl;
+    c.mixer(MixerCmd::SetDryOffered {
+        track: tid("vocals"),
+        on: true,
+    });
+    c.mixer(MixerCmd::SetPartsShown {
+        track: tid("vocals"),
+        on: true,
+    });
+    frame(w);
+}
+
+fn harness_at(app: WebApp, size: Vec2) -> Harness<'static, WebApp> {
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut WebApp| app.frame(ui), app);
+    h.run_steps(4);
+    h
+}
+
+/// The stems' names as the mixer shows them.
+fn stem_names(w: &W) -> Vec<String> {
+    (w.app.app.ctrl.mixer_tracks().iter())
+        .map(|t| t.display_name().to_owned())
+        .collect()
+}
+
+/// After 0.7.0, part 2: a phone's top bar has two rows with ☰, the song, the transport, Loop and the speed, all of
+/// them on the screen and tap-sized; to the start, the loop options, Klik, the pitch and the command field are not
+/// there. The speed's − and + step like the keys. In portrait; landscape: the test after the mixer's.
+#[test]
+fn on_a_phone_the_top_bar_fits_in_two_rows() {
+    let size = PHONE;
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    assert!(w.app.app.phone);
+    let mut h = harness_at(w.app, size);
+    let song = h.get_by_label_contains("▾").rect();
+    let kept = [
+        crate::ui::menu::MENU,
+        crate::ui::topbar::PREV,
+        "Afspelen",
+        crate::ui::topbar::NEXT,
+        "Loop",
+        crate::ui::topbar::SPEED_DOWN,
+        crate::ui::topbar::SPEED_UP,
+    ];
+    let mut bottom: f32 = song.bottom();
+    for label in kept {
+        let r = h.get_by_label(label).rect();
+        assert!(
+            r.left() >= 0.0 && r.right() <= size.x && r.top() >= 0.0 && r.height() >= 40.0,
+            "{label} at {size:?}: {r:?}"
+        );
+        bottom = bottom.max(r.bottom());
+    }
+    assert!(
+        song.left() >= 0.0 && song.right() <= size.x && song.height() >= 40.0,
+        "{song:?}"
+    );
+    assert!(h.query_by_label_contains("Snelheid 100 %").is_some());
+    // Two rows: the transport on the first, Loop and the speed on the second.
+    let play = h.get_by_label("Afspelen").rect();
+    let speed = h.get_by_label(crate::ui::topbar::SPEED_UP).rect();
+    assert!(speed.top() >= play.bottom(), "{play:?} {speed:?}");
+    assert!(bottom < 120.0, "the bar ends at {bottom}");
+    for gone in [
+        crate::ui::topbar::START,
+        crate::ui::topbar::LOOP_OPTIONS,
+        crate::ui::topbar::PITCH,
+        "Opdracht",
+    ] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} at {size:?}");
+    }
+    // "Klik" only in the mixer (below the bar).
+    assert!(
+        (h.query_all_by_label("Klik")).all(|n| n.rect().top() > bottom),
+        "Klik in the top bar"
+    );
+    h.get_by_label(crate::ui::topbar::SPEED_DOWN).click();
+    h.run_steps(2);
+    let speed = h.state().app.ctrl.state.project.playback.speed;
+    assert!((speed - 0.95).abs() < 1e-9, "{speed}");
+    assert!(h.query_by_label_contains("Snelheid 95 %").is_some());
+    // With a loop the button reads "Loop", never its range (review fix, touch #7), and the position keeps its
+    // room beside the speed.
+    for (start, end) in [(10.3, 21.7), (10.3, 11.0)] {
+        h.state_mut()
+            .app
+            .ctrl
+            .execute_or_toast(mw_core::command::LoopCmd::Set {
+                start: SourceTime(start),
+                end: SourceTime(end),
+            });
+        h.run_steps(4);
+        phone_bar_keeps_loop_and_position(&h, size, bottom);
+    }
+}
+
+/// With a loop set: the phone bar's Loop button reads "Loop" and sits left of the speed's +, the position is shown
+/// right of it on the screen, and no label of the bar lies over +.
+fn phone_bar_keeps_loop_and_position(h: &Harness<'_, WebApp>, size: Vec2, bottom: f32) {
+    let in_bar = |r: &egui::Rect| r.top() < bottom;
+    let plus = h.get_by_label(crate::ui::topbar::SPEED_UP).rect();
+    let over = (h.query_all_by_role(egui::accesskit::Role::Label))
+        .map(|n| n.rect())
+        .filter(|r| in_bar(r) && r.intersects(plus))
+        .count();
+    assert_eq!(over, 0, "a label over + at {size:?}");
+    let ranged = (h.query_all_by_label_contains("Loop ").map(|n| n.rect())).find(in_bar);
+    assert!(ranged.is_none(), "the loop's range on the button at {size:?}");
+    let looped = h.get_by_label("Loop").rect();
+    assert!(looped.right() <= plus.left(), "{looped:?}");
+    let time = (h.query_all_by_label_contains(" / ").map(|n| n.rect()))
+        .find(in_bar)
+        .expect("the position");
+    assert!(
+        time.left() >= plus.right() && time.right() <= size.x,
+        "{time:?} at {size:?}"
+    );
+}
+
+/// After 0.7.0, part 2 (the user, 15 Dec.): a phone's mixer strips are narrow: the name, the fader (its track the
+/// meter) and the level; no M/S buttons, no EQ, no stereo menu, no "reverb uit", no lead/backing columns, no Master.
+/// Six stems and Klik fit 412 px without scrolling. A tap on a strip solos it, the fader at the bottom is silent,
+/// moving the fader of a strip muted elsewhere unmutes it, a tap on Klik switches the click.
+#[test]
+fn on_a_phone_the_mixer_strips_are_slim() {
+    let size = PHONE;
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let names = stem_names(&w);
+    assert_eq!(names.len(), 6, "{names:?}");
+    let mut h = harness_at(w.app, size);
+    let klik = h.get_by_label(crate::ui::console::CLICK_TAP).rect();
+    let klik_fader = h.get_by_label("Volume klik").rect();
+    let mut lefts = Vec::new();
+    for name in names.iter().map(String::as_str).chain(["klik"]) {
+        let fader = h.get_by_label(&format!("Volume {name}")).rect();
+        let strip = if name == "klik" {
+            klik
+        } else {
+            h.get_by_label(&format!("{name} solo")).rect()
+        };
+        assert!(
+            h.query_by_label_contains(&format!("{name} dempen")).is_none(),
+            "M of {name}"
+        );
+        assert!(
+            strip.width() >= 44.0 && strip.height() >= 40.0 && fader.height() >= 40.0,
+            "{name}: {strip:?} {fader:?}"
+        );
+        assert!(
+            strip.left() >= 0.0 && strip.right() <= size.x && strip.bottom() <= size.y,
+            "{name} not all on the screen: {strip:?}"
+        );
+        assert!(
+            strip.contains_rect(fader) && fader.width() >= strip.width() - 8.0,
+            "{name}: {fader:?}"
+        );
+        assert!((fader.top() - klik_fader.top()).abs() < 0.5, "the faders line up");
+        lefts.push(strip.left());
+    }
+    assert!(lefts.windows(2).all(|p| p[1] > p[0]), "one row: {lefts:?}");
+    assert!(lefts[1] - lefts[0] <= 50.0, "narrow strips: {lefts:?}");
+    let more = |h: &Harness<'_, WebApp>, label: &str| h.query_by_label(label).is_some();
+    assert!(!more(&h, crate::ui::console::MORE_RIGHT) && !more(&h, crate::ui::console::MORE_LEFT));
+    // A tap on the strip (its name, not the fader) solos it; again: off.
+    let name = names[1].as_str();
+    let id = h.state().app.ctrl.mixer_tracks()[1].id.clone();
+    let solo = |h: &Harness<'_, WebApp>| {
+        (h.state().app.ctrl.state.project.tracks.iter()).any(|t| t.id == id && t.solo)
+    };
+    let strip = h.get_by_label(&format!("{name} solo")).rect();
+    tap(&mut h, egui::pos2(strip.center().x, strip.top() + 8.0));
+    assert!(solo(&h), "a tap solos {name}");
+    tap(&mut h, egui::pos2(strip.center().x, strip.top() + 8.0));
+    assert!(!solo(&h));
+    // The fader all the way down: silent.
+    let fader = h.get_by_label(&format!("Volume {name}")).rect();
+    drag(&mut h, fader.center(), egui::vec2(0.0, 1000.0));
+    let t = (h.state().app.ctrl.state.project.tracks.iter())
+        .find(|t| t.id == id)
+        .cloned()
+        .unwrap();
+    assert_eq!(t.gain_db, mw_core::mixer::GAIN_FLOOR_DB);
+    // Muted (review fix: the one rule), so silent and dimmed.
+    let c = &h.state().app.ctrl;
+    let k = (c.state.project.tracks.iter()).position(|t| t.id == id).unwrap();
+    let heard = c.tracks_heard()[k];
+    assert!(!heard, "the fader at its bottom is muted");
+    let mix = mw_core::mixer::strip_mix(&t, heard, 0.0, |_| false);
+    assert_eq!(mix[0].gain_db, None, "the fader at its bottom is silent");
+    assert!(!solo(&h), "dragging the fader is no tap");
+    // Muted on a computer: moving the fader on the phone unmutes it.
+    h.state_mut()
+        .app
+        .ctrl
+        .mixer(MixerCmd::ToggleMute { track: id.clone() });
+    h.run_steps(2);
+    drag(&mut h, fader.center(), egui::vec2(0.0, -20.0));
+    let t = (h.state().app.ctrl.state.project.tracks.iter())
+        .find(|t| t.id == id)
+        .cloned()
+        .unwrap();
+    assert!(!t.mute && t.gain_db > mw_core::mixer::GAIN_FLOOR_DB, "{t:?}");
+    // A tap on Klik switches the click.
+    let on = h.state().app.ctrl.state.project.playback.click.on;
+    tap(&mut h, egui::pos2(klik.center().x, klik.top() + 8.0));
+    assert_ne!(
+        h.state().app.ctrl.state.project.playback.click.on,
+        on,
+        "Klik tapped"
+    );
+    for gone in ["EQ van ", "Volume master", crate::ui::console::CLICK_SUB] {
+        assert!(h.query_by_label_contains(gone).is_none(), "{gone}");
+    }
+    let vocals = track_of_app(h.state(), mw_core::mixer::TrackRole::Vocals);
+    assert!(
+        h.query_by_label(&crate::ui::console::dry_label(&vocals))
+            .is_none()
+    );
+    assert!(
+        h.query_by_label(&crate::ui::console::fold_label(&vocals))
+            .is_none()
+    );
+    assert!(h.query_by_label_contains("Lead dempen").is_none());
+    // The same song on a computer has them all (the test above is not empty).
+    let mut w = web();
+    six_stems(&mut w);
+    let h = harness_at(w.app, Vec2::new(1920.0, 1080.0));
+    let vocals = track_of_app(h.state(), mw_core::mixer::TrackRole::Vocals);
+    for label in [
+        crate::ui::console::dry_label(&vocals),
+        crate::ui::console::fold_label(&vocals),
+        "Volume master".to_owned(),
+        crate::ui::console::CLICK_SUB.to_owned(),
+    ] {
+        assert!(h.query_by_label(&label).is_some(), "{label} on a computer");
+    }
+}
+
+/// After 0.7.0, part 2, landscape: a phone held wider than tall (915×412, a Pixel 8; 915×360 with the browser's own
+/// bar) has the top bar in one row and lower mixer strips (shorter faders, thinner margins), so the timeline keeps
+/// its loop lane and ruler. Every kept control is on the screen and tap-sized, no mixer control is cut off.
+#[test]
+fn on_a_phone_in_landscape_the_bar_is_one_row_and_the_timeline_keeps_its_ruler() {
+    for size in [Vec2::new(PHONE.y, PHONE.x), Vec2::new(PHONE.y, 360.0)] {
+        let mut w = phone_with(MemStore::new());
+        six_stems(&mut w);
+        let names = stem_names(&w);
+        // The harness draws the app 8 px in from each side: the app gets the phone's whole viewport.
+        let mut h = harness_at(w.app, size + Vec2::splat(16.0));
+        let size = size + Vec2::splat(8.0);
+        // The top bar: one row, in this order.
+        let play = h.get_by_label("Afspelen").rect();
+        let song = h.get_by_label_contains("▾").rect();
+        let kept = [
+            crate::ui::menu::MENU,
+            "▾",
+            crate::ui::topbar::PREV,
+            "Afspelen",
+            crate::ui::topbar::NEXT,
+            "Loop",
+            crate::ui::topbar::SPEED_DOWN,
+            crate::ui::topbar::SPEED_UP,
+        ];
+        let (mut bottom, mut right) = (0.0_f32, 0.0_f32);
+        for label in kept {
+            let r = if label == "▾" {
+                song
+            } else {
+                h.get_by_label(label).rect()
+            };
+            assert!(
+                r.left() >= 0.0 && r.right() <= size.x && r.top() >= 0.0 && r.height() >= 40.0,
+                "{label} at {size:?}: {r:?}"
+            );
+            assert!(
+                r.top() < play.center().y && r.bottom() > play.center().y,
+                "{label} not in the row of Play at {size:?}: {r:?}"
+            );
+            assert!(
+                r.left() >= right - 0.5,
+                "{label} overlaps what comes before it: {r:?}"
+            );
+            bottom = bottom.max(r.bottom());
+            right = r.right();
+        }
+        assert!(bottom < 70.0, "the bar ends at {bottom}");
+        // The position fits beside the speed.
+        let time = (h.query_all_by_label_contains(" / ").map(|n| n.rect()))
+            .find(|r| r.top() < bottom)
+            .expect("the position");
+        assert!(time.left() >= right && time.right() <= size.x, "{time:?}");
+        for gone in [
+            crate::ui::topbar::START,
+            crate::ui::topbar::LOOP_OPTIONS,
+            crate::ui::topbar::PITCH,
+            "Opdracht",
+        ] {
+            assert!(h.query_by_label(gone).is_none(), "{gone} at {size:?}");
+        }
+        // The mixer: every strip (a tap target) and its fader whole on the screen, the faders tap-sized.
+        let klik = h.get_by_label("Volume klik").rect();
+        let mut mixer_top = size.y;
+        for name in names.iter().map(String::as_str).chain(["klik"]) {
+            let fader = h.get_by_label(&format!("Volume {name}")).rect();
+            let strip = if name == "klik" {
+                h.get_by_label(crate::ui::console::CLICK_TAP).rect()
+            } else {
+                h.get_by_label(&format!("{name} solo")).rect()
+            };
+            assert!(
+                fader.height() >= 40.0 && strip.contains_rect(fader),
+                "{name}: {fader:?}"
+            );
+            assert!(
+                strip.left() >= 0.0 && strip.right() <= size.x && strip.bottom() <= size.y,
+                "{name} at {size:?}: {strip:?}"
+            );
+            assert!((fader.top() - klik.top()).abs() < 0.5, "the faders line up");
+            mixer_top = mixer_top.min(strip.top());
+        }
+        // The timeline: its loop lane and ruler above the mixer.
+        let g = h.state().app.geom.expect("the timeline");
+        assert!(g.loops.top() > bottom && g.loops.height() > 20.0, "{:?}", g.loops);
+        assert!(
+            g.ruler.bottom() <= g.rect.bottom() && g.ruler.bottom() < mixer_top,
+            "the ruler ({:?}) under the mixer ({mixer_top}) at {size:?}",
+            g.ruler
+        );
+        // With a loop: "Loop" on the button, the position stays (review fix, touch #7).
+        h.state_mut()
+            .app
+            .ctrl
+            .execute_or_toast(mw_core::command::LoopCmd::Set {
+                start: SourceTime(10.3),
+                end: SourceTime(21.7),
+            });
+        h.run_steps(4);
+        phone_bar_keeps_loop_and_position(&h, size, bottom);
+    }
+}
+
+/// A finger's tap at `at`.
+fn tap(h: &mut Harness<'_, WebApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(2);
+}
+
+/// A finger's drag from `from` by `by`.
+fn drag(h: &mut Harness<'_, WebApp>, from: egui::Pos2, by: Vec2) {
+    h.hover_at(from);
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(from + by / 2.0);
+    h.run_steps(1);
+    h.hover_at(from + by);
+    h.run_steps(1);
+    h.drop_at(from + by);
+    h.run_steps(2);
+}
+
+/// After 0.7.0, part 2 (the user, 15 Dec.): with more strips than fit, a fade shows where strips are hidden: on the
+/// right at first, on the left (and no longer on the right) once scrolled to the end.
+#[test]
+fn on_a_phone_a_fade_shows_hidden_strips() {
+    use crate::ui::console::{MORE_LEFT, MORE_RIGHT};
+    let mut w = phone_with(MemStore::new());
+    let names = ten_stems(&mut w);
+    let mut h = harness_at(w.app, PHONE);
+    assert!(h.query_by_label(MORE_RIGHT).is_some() && h.query_by_label(MORE_LEFT).is_none());
+    let last = format!("Volume {}", names[9]);
+    h.query_all_by_label(&last).last().unwrap().scroll_to_me();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label(MORE_LEFT).is_some(),
+        "the fade on the left after scrolling"
+    );
+    assert!(
+        h.query_by_label(MORE_RIGHT).is_none(),
+        "no fade on the right at the end"
+    );
+}
+
+/// A song with ten stems (more strips than a phone shows); their names.
+fn ten_stems(w: &mut W) -> Vec<String> {
+    use mw_core::mixer::{Track, TrackRole};
+    w.start();
+    let mut song = loaded("rosanna", None);
+    let ids: Vec<String> = (1..=10).map(|i| format!("extra{i}")).collect();
+    song.project.tracks = std::iter::once(Track::new("orig", TrackRole::Original))
+        .chain(ids.iter().map(|id| Track::new(id, TrackRole::Other)))
+        .collect();
+    song.tracks = (std::iter::once("orig").chain(ids.iter().map(String::as_str)))
+        .map(|id| web_track(id, -20.0))
+        .collect();
+    w.send(WebEvent::Song(song));
+    frame(w);
+    let names = stem_names(w);
+    assert_eq!(names.len(), 10, "{names:?}");
+    names
+}
+
+/// Review fixes (after 0.7.0 part 2, touch #4, #2, #12): a tap anywhere on a phone's strip solos it, also on its
+/// fader (no level change, no double tap to 0 dB); a tap on a strip muted on a computer turns the mute off and
+/// solos it; that strip's small "M" has its own room beside a shortened name.
+#[test]
+fn on_a_phone_a_tap_anywhere_on_a_strip_solos() {
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let id = w.app.app.ctrl.mixer_tracks()[2].id.clone();
+    w.app.app.ctrl.mixer(MixerCmd::SetGain {
+        track: id.clone(),
+        db: -10.0,
+    });
+    let mut h = harness_at(w.app, PHONE);
+    let track = |h: &Harness<'_, WebApp>| {
+        (h.state().app.ctrl.state.project.tracks.iter())
+            .find(|t| t.id == id)
+            .cloned()
+            .unwrap()
+    };
+    let name = track(&h).display_name().to_owned();
+    let fader = h.get_by_label(&format!("Volume {name}")).rect();
+    tap(&mut h, fader.center());
+    assert!(track(&h).solo, "a tap on the fader solos {name}");
+    tap(&mut h, fader.center());
+    let t = track(&h);
+    assert!(!t.solo, "a second tap: solo off");
+    assert_eq!(t.gain_db, -10.0, "a tap (or a double tap) changes no level");
+    // Muted on a computer, with a long name: the "M" beside the shortened name; a tap unmutes and solos.
+    let long = "Elektrische gitaar 2";
+    let app = &mut h.state_mut().app;
+    app.ctrl.mixer(MixerCmd::Mute {
+        track: id.clone(),
+        on: true,
+    });
+    (app.ctrl.state.project.tracks.iter_mut())
+        .find(|t| t.id == id)
+        .unwrap()
+        .name = long.to_owned();
+    h.run_steps(2);
+    let m = h.get_by_label(&format!("{long} gedempt")).rect();
+    let strip = h.get_by_label(&format!("{long} solo")).rect();
+    let shown = (h.query_all_by_label_contains("…"))
+        .map(|n| n.rect())
+        .find(|r| strip.contains_rect(*r))
+        .expect("the shortened name");
+    assert!(
+        strip.contains_rect(m) && !shown.intersects(m.shrink(0.5)),
+        "the M ({m:?}) over the name ({shown:?})"
+    );
+    tap(&mut h, egui::pos2(strip.center().x, strip.top() + 8.0));
+    let t = track(&h);
+    assert!(!t.mute && t.solo, "the tap unmutes and solos: {t:?}");
+}
+
+/// Review fix (after 0.7.0 part 2, touch #3): a mostly sideways drag over a phone's faders scrolls the strips and
+/// changes no level; up or down it still moves the level.
+#[test]
+fn on_a_phone_a_sideways_drag_over_the_faders_scrolls() {
+    use crate::ui::console::MORE_LEFT;
+    let mut w = phone_with(MemStore::new());
+    let names = ten_stems(&mut w);
+    let mut h = harness_at(w.app, PHONE);
+    let gains = |h: &Harness<'_, WebApp>| -> Vec<f64> {
+        (h.state().app.ctrl.state.project.tracks.iter())
+            .map(|t| t.gain_db)
+            .collect()
+    };
+    let before = gains(&h);
+    // The stems are all "Rest": the faders by their place.
+    let volume = format!("Volume {}", names[0]);
+    let fader = |h: &Harness<'_, WebApp>, k: usize| h.query_all_by_label(&volume).nth(k).unwrap().rect();
+    let at = fader(&h, 4).center();
+    drag(&mut h, at, egui::vec2(-160.0, 12.0));
+    assert_eq!(gains(&h), before, "a sideways drag changes no level");
+    assert!(h.query_by_label(MORE_LEFT).is_some(), "the strips scrolled");
+    let fader = fader(&h, 6);
+    drag(&mut h, fader.center(), egui::vec2(6.0, 30.0));
+    assert_ne!(gains(&h), before, "down moves the level");
+}
+
+/// Review fix (after 0.7.0 part 2, touch #1): a phone edits no sections: a drag on a section (or the empty sections
+/// lane) pans the timeline, and the section stays where it was; a tap still seeks there.
+#[test]
+fn on_a_phone_a_drag_on_a_section_pans() {
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let mut h = harness_at(w.app, PHONE);
+    let sections = |h: &Harness<'_, WebApp>| h.state().app.ctrl.state.project.sections.clone();
+    let before = sections(&h);
+    let section = |h: &Harness<'_, WebApp>| h.query_all_by_label_contains("Sectie ").nth(1).unwrap().rect();
+    let start = h.state().app.view.start_s;
+    let at = section(&h).center();
+    drag(&mut h, at, egui::vec2(-80.0, 0.0));
+    assert_eq!(sections(&h), before, "no section moved");
+    let panned = h.state().app.view.start_s;
+    assert!(panned > start, "the view panned: {start} → {panned}");
+    let r = section(&h);
+    tap(&mut h, r.center());
+    let at = h.state().app.ctrl.playhead().0;
+    assert!(
+        before.iter().any(|s| (s.at.0 - at).abs() < 1e-6),
+        "a tap seeks to the section: {at}"
+    );
+}
+
+/// After 0.7.0, part 2 (the user, 15 Dec.): every window ☰ opens on a phone fits its width: its × is on the screen
+/// (and closes it). "Sneltoetsen" is not in the phone's menu.
+/// Review fixes (after 0.7.0 part 2, touch #9, #10): a phone shows no key hints (Sporen, Notities, Instellingen)
+/// and no piano settings; the ☰ menu's rows and the Loops window's small buttons are at least 36 px high.
+#[test]
+fn on_a_phone_no_key_hints_no_piano_settings_and_tap_sized_rows() {
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let c = &mut w.app.app.ctrl;
+    assert!(c.set_loop(SourceTime(10.0), SourceTime(20.0)));
+    c.execute_or_toast(mw_core::command::LoopCmd::Save { name: None });
+    c.state.project.markers.clear();
+    let mut h = harness_at(w.app, PHONE);
+    // The ☰ menu's rows: tap-sized.
+    h.get_by_label(crate::ui::menu::MENU).click();
+    h.run_steps(3);
+    for row in ["Loops…", "Sporen…", "Instellingen…"] {
+        let r = h.get_by_label(row).rect();
+        assert!(r.height() >= 36.0, "{row}: {r:?}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // Sporen, Notities, Instellingen: no keys, no piano.
+    let app = &mut h.state_mut().app;
+    (app.tools.tracks, app.tools.notes, app.settings_open) = (true, true, true);
+    h.run_steps(6);
+    for label in [
+        "Alles terug aan",
+        crate::ui::notes::ADD_MARKER,
+        "Nog geen markers. Zet er een met “+ marker hier”, ook tijdens het spelen.",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(h.query_by_label_contains("Origineel ↔ sporen · ").is_some());
+    for gone in [
+        "(O)",
+        "(Alt + 0)",
+        "Shift + M",
+        "met T tikt",
+        "Volume van het klavier",
+        "Klavier volgt de toonhoogte",
+    ] {
+        assert!(h.query_by_label_contains(gone).is_none(), "{gone} on a phone");
+    }
+    // The Loops window's small buttons: tap-sized.
+    let app = &mut h.state_mut().app;
+    (app.tools.tracks, app.tools.notes, app.settings_open) = (false, false, false);
+    app.tools.loops = true;
+    h.run_steps(6);
+    for what in ["hernoemen", "verwijderen"] {
+        let r = h.get_by_label(&format!("Loop 1 {what}")).rect();
+        assert!(r.height() >= 36.0, "{what}: {r:?}");
+    }
+}
+
+#[test]
+fn on_a_phone_every_window_from_the_menu_fits() {
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    // The harness draws the app 8 px in from each side: the app gets the phone's whole width.
+    let mut h = harness_at(w.app, PHONE + Vec2::splat(16.0));
+    let right = PHONE.x + 8.0;
+    let rows = [
+        ("Loops…", "Loops"),
+        ("Sporen…", "Sporen"),
+        (crate::ui::notes::MENU_ROW, "Notities en markers"),
+        (crate::ui::link_dialog::MENU_ROW, crate::ui::link_dialog::TITLE),
+        ("Instellingen…", "Instellingen"),
+        (crate::ui::melding::PROBLEM_ROW, "Probleem melden"),
+        (crate::ui::melding::IDEA_ROW, "Idee voorstellen"),
+    ];
+    for (row, title) in rows {
+        h.get_by_label(crate::ui::menu::MENU).click();
+        h.run_steps(3);
+        h.get_by_label_contains(row).click();
+        h.run_steps(2);
+        // A melding waits for its screenshot (none in a test).
+        if let Some(m) = h.state_mut().app.melding.as_mut() {
+            m.phase = crate::ui::melding::Phase::Editing;
+        }
+        // A window centred on its contents: let it settle.
+        h.run_steps(10);
+        let close = format!("{title} sluiten");
+        let r = h.get_by_label(&close).rect();
+        assert!(
+            r.left() >= 8.0 && r.right() <= right && r.top() >= 0.0,
+            "{close}: {r:?}"
+        );
+        h.get_by_label(&close).click();
+        h.run_steps(4);
+        assert!(h.query_by_label(&close).is_none(), "{close} did not close it");
+    }
+    // "Uitloggen" with changes only in this browser asks first.
+    h.state_mut().app.ctrl.web.as_mut().unwrap().logout_ask = true;
+    h.run_steps(3);
+    let close = format!("{} sluiten", crate::ui::menu::LOGOUT_ROW);
+    let r = h.get_by_label(&close).rect();
+    assert!(r.left() >= 8.0 && r.right() <= right, "{close}: {r:?}");
+}
+
+fn track_of_app(app: &WebApp, role: mw_core::mixer::TrackRole) -> mw_core::Track {
+    (app.app.ctrl.state.project.tracks.iter())
+        .find(|t| t.role == role)
+        .cloned()
+        .unwrap()
+}
+
+/// After 0.7.0, part 2: a phone has no piano (nor its spectrum) and no EQ panel, also when the song was saved with
+/// them open (they stay open for a computer), and the rondleiding is not offered nor in the menu.
+#[test]
+fn on_a_phone_no_piano_no_eq_panel_no_rondleiding() {
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let view = &mut w.app.app.ctrl.state.view;
+    view.piano_open = true;
+    view.eq_open = true;
+    w.app.app.tour.auto_offer = true;
+    let mut h = harness_at(w.app, PHONE);
+    h.run_steps(4);
+    assert!(h.query_by_label(crate::ui::piano::CLOSE).is_none());
+    assert!(h.state().app.piano.keys_rect.is_none());
+    assert!(h.state().app.ctrl.state.view.piano_open, "only hidden");
+    assert!(h.state().app.eq.panel.is_none());
+    assert!(!h.state().app.tour.asking, "no rondleiding offered");
+    h.get_by_label(crate::ui::menu::MENU).click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Instellingen").is_some(),
+        "the menu is open"
+    );
+    for gone in [crate::ui::tour::MENU_ROW, "Klavier", "EQ-paneel", "Sneltoetsen"] {
+        assert!(h.query_by_label_contains(gone).is_none(), "{gone} in the menu");
+    }
+}
+
+/// After 0.7.0, part 2: the first start on a phone says, once per browser, that not everything is there; a computer
+/// never.
+#[test]
+fn a_phone_says_once_that_not_everything_is_there() {
+    let says = |w: &W| (w.app.app.ctrl.toasts.iter()).any(|t| t.text == PHONE_NOTICE);
+    let w = phone_with(MemStore::new());
+    assert!(says(&w));
+    assert_eq!(w.store.read(PHONE_OK_KEY).as_deref(), Some("1"));
+    // The next start in that browser.
+    let store = MemStore::new();
+    store.write(PHONE_OK_KEY, "1").unwrap();
+    assert!(!says(&phone_with(store)), "once per browser");
+    let w = web();
+    assert!(!says(&w) && !w.app.app.phone);
+    assert!(w.store.read(PHONE_OK_KEY).is_none());
+}
+
+/// R2: the setting in the web's Instellingen: the device's default until the user chooses; the choice is written
+/// to this browser's settings and applies to the next song load (the song request carries it; review fix A4).
+#[test]
+fn ram_beperken_is_a_web_setting_with_the_devices_default() {
+    let mut w = web();
+    assert!(!w.app.app.ctrl.web_limit_ram());
+    w.app.app.ctrl.web.as_mut().unwrap().ram_default = true;
+    assert!(w.app.app.ctrl.web_limit_ram(), "a phone: on by default");
+    w.app.app.ctrl.web.as_mut().unwrap().ram_default = false;
+    w.app.app.settings_open = true;
+    let store = w.store.clone();
+    let mut h = harness(w.app);
+    h.get_by_label(crate::ui::settings::RAM_LIMIT).click();
+    h.run_steps(3);
+    assert_eq!(h.state().app.ctrl.settings.ram_beperken, Some(true));
+    let text = store.read(key::SETTINGS).unwrap();
+    assert!(text.contains("ram_beperken = true"), "{text}");
+    // The song request carries what applies: the device's default, else the user's choice.
+    for (default, choice, want) in [
+        (true, None, true),
+        (true, Some(false), false),
+        (false, Some(true), true),
+    ] {
+        let mut w = web();
+        w.app.app.ctrl.web.as_mut().unwrap().ram_default = default;
+        w.app.app.ctrl.settings.ram_beperken = choice;
+        w.start();
+        assert_eq!(*w.limits.borrow(), [want], "default {default}, choice {choice:?}");
+    }
 }
 
 // ------------------------------------------------------------------------------------------ web extras phase C
@@ -1755,15 +2972,14 @@ fn the_greeting_uses_the_name_and_the_users_own_counts() {
         minute: 30,
     };
     let mut seen = std::collections::BTreeSet::new();
-    for seed in 0..60 {
+    for seed in 0..1000 {
         let info = w.app.app.ctrl.web_start_decide(NOW, night, seed);
         seen.insert(info.greeting);
     }
     for want in [
-        "Late transcribeersessie, Lotte.",
-        "Late oefensessie, Lotte.",
+        "Late uitschrijfsessie, Lotte.",
         "Maat 24 in Rosanna al 87 keer beluisterd: komt goed!",
-        "Al 50 minuten Rosanna geoefend. Dat hoor je straks.",
+        "Al 50 minuten aan Rosanna gewerkt. Dat hoor je straks.",
     ] {
         assert!(seen.contains(want), "{want}: {seen:?}");
     }
@@ -1919,6 +3135,46 @@ fn a_setting_the_user_changes_after_a_link_is_theirs() {
     assert!(get(TrackRole::Drums).mute && get(TrackRole::Vocals).mute && get(TrackRole::Bass).solo);
 }
 
+/// Fix 0.7 F2.3: a link that sets the mix names strips, so it clears the parts' own mutes and solos too (a soloed
+/// "backing" would otherwise keep soloing the vocals); Terugzetten puts them back with the rest.
+#[test]
+fn a_link_clears_the_parts_mutes_and_solos_for_now() {
+    use mw_core::mixer::{PartMix, Parts, TrackRole};
+    let mut project = crate::ui::demo::session().project;
+    let vocals = (project.tracks.iter_mut())
+        .find(|t| t.role == TrackRole::Vocals)
+        .unwrap();
+    let own = Parts {
+        shown: true,
+        lead: PartMix {
+            mute: true,
+            ..PartMix::default()
+        },
+        backing: PartMix {
+            solo: true,
+            gain_db: -3.0,
+            ..PartMix::default()
+        },
+        ..Parts::default()
+    };
+    vocals.parts = Some(own.clone());
+    let mut w = web_with_query(MemStore::new(), "nummer=rosanna&stil=drums");
+    w.send(WebEvent::Show(show()));
+    w.send(WebEvent::Song(loaded("rosanna", Some(project))));
+    assert_eq!(w.app.app.ctrl.web_link_notice().as_deref(), Some("drums gedempt"));
+    let parts = track_of(&w, TrackRole::Vocals).parts.unwrap();
+    assert!(!parts.lead.mute && !parts.backing.solo, "{parts:?}");
+    assert_eq!(parts.backing.gain_db, -3.0, "volumes stay");
+    assert!(!track_of(&w, TrackRole::Vocals).soloed());
+    w.app.app.ctrl.web_link_restore();
+    assert_eq!(track_of(&w, TrackRole::Vocals).parts, Some(own));
+    assert!(!track_of(&w, TrackRole::Drums).mute);
+    // "Link kopiëren…": a soloed part solos its strip, so the link says "zang solo".
+    crate::ui::link_dialog::open(&mut w.app.app, crate::ui::link_dialog::At::Bar(SourceTime(30.0)));
+    let d = w.app.app.link_dialog.clone().expect("the window");
+    assert_eq!(d.mix.map(|m| m.1), Some(Some("zang".to_owned())));
+}
+
 /// Review fix 1: a link whose song fails to load (offline, not kept) leaves the start screen free, and its speed and
 /// mix never come back when the song is opened later.
 #[test]
@@ -2031,6 +3287,25 @@ fn kopieer_link_makes_a_link_to_the_loop_or_the_bar_with_what_is_ticked() {
     assert_eq!((d.bars.is_none(), d.has_grid), (true, true));
     h.run_steps(2);
     h.get_by_label("Hier staat geen maatnummer: de link opent het nummer.");
+}
+
+/// Review fix (after 0.7.0 part 2): a fader at its bottom is muted everywhere, so "Link kopiëren" puts that strip
+/// in `stil=` (on a phone the fader is the mute).
+#[test]
+fn kopieer_link_names_a_strip_whose_fader_is_down() {
+    let mut w = web();
+    w.open();
+    let drums = track_of(&w, mw_core::mixer::TrackRole::Drums).id;
+    let db = mw_core::mixer::GAIN_FLOOR_DB;
+    w.app.app.ctrl.mixer(MixerCmd::SetGain { track: drums, db });
+    crate::ui::link_dialog::open(&mut w.app.app, crate::ui::link_dialog::At::Bar(SourceTime(30.0)));
+    let mut d = w.app.app.link_dialog.clone().expect("the window");
+    assert_eq!(
+        d.mix.as_ref().map(|m| m.0.clone()),
+        Some(vec!["drums".to_owned()])
+    );
+    d.with_mix = true;
+    assert!(d.url().contains("stil=drums"), "{}", d.url());
 }
 
 #[test]
@@ -2343,4 +3618,76 @@ fn the_web_menu_tooltip_names_only_what_the_web_menu_has() {
     ] {
         assert!(h.query_by_label_contains(row).is_some(), "{row}");
     }
+}
+
+#[test]
+fn the_start_screens_bar_opens_meldingen_beheer_and_the_account() {
+    use crate::ui::web_bar::{
+        ALL_MELDINGEN, BEHEER_PAGES, LOGOUT, MELDINGEN_MENU, MIJN_GEGEVENS, OWN_MELDINGEN,
+    };
+    // No show yet (a song loading shows its overlay over the bar).
+    let mut w = web();
+    // Without the server's API: the logo alone.
+    w.send(WebEvent::Ik(None));
+    let (tx, pages) = (w.tx.clone(), w.pages.clone());
+    let mut h = harness(w.app);
+    assert!(h.query_by_label(MELDINGEN_MENU).is_none());
+    assert!(h.query_by_label(LOGOUT).is_none());
+    // A member: Meldingen ▾ and the account, no Beheer pages.
+    tx.send(WebEvent::Ik(Some(ik("Lotte", false)))).unwrap();
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(BEHEER_PAGES[0].0).is_none(),
+        "only for beheerders"
+    );
+    h.get_by_label("Lotte");
+    h.get_by_label(MELDINGEN_MENU).click();
+    h.run_steps(2);
+    assert!(h.query_by_label(ALL_MELDINGEN).is_none());
+    h.get_by_label(OWN_MELDINGEN).click();
+    h.run_steps(2);
+    h.get_by_label(MELDINGEN_MENU).click();
+    h.run_steps(2);
+    h.get_by_label(crate::ui::melding::PROBLEM_ROW).click();
+    h.run_steps(2);
+    assert!(h.state().app.melding.is_some(), "the report dialog opens");
+    h.state_mut().app.melding = None;
+    h.run_steps(2);
+    h.get_by_label(MIJN_GEGEVENS).click();
+    h.run_steps(2);
+    // A beheerder with new meldingen: the Beheer pages one by one (1600 px) and all meldingen.
+    let mut b = ik("Lotte", true);
+    b.meldingen = Some(crate::web::WebMeldingen {
+        nieuw: 2,
+        laatste: vec!["Geluid hapert".into()],
+    });
+    tx.send(WebEvent::Ik(Some(b))).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Statistieken").click();
+    h.run_steps(2);
+    h.get_by_label(MELDINGEN_MENU).click();
+    h.run_steps(2);
+    h.get_by_label(ALL_MELDINGEN).click();
+    h.run_steps(2);
+    h.get_by_label(LOGOUT).click();
+    h.run_steps(2);
+    assert_eq!(
+        pages.borrow().clone(),
+        [
+            "mijn-gegevens/#meldingen",
+            "mijn-gegevens/",
+            "beheer/statistieken/",
+            "beheer/meldingen/",
+            "logout (bewaard: false)"
+        ],
+        "no song open: nothing to save first"
+    );
+}
+
+#[test]
+fn the_song_view_shows_neither_length_nor_tempo() {
+    let mut w = web();
+    w.open();
+    let h = harness(w.app);
+    assert!(h.query_by_label_contains("BPM").is_none());
 }

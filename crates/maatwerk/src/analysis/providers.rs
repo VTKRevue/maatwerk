@@ -7,7 +7,11 @@
 //! [beats]
 //! command = ["{python}", "/pad/naar/mijn_tellers.py"]
 //! [separate]
-//! command = ["{python}", "-I", "-m", "maatwerk_workers.separate_demucs"]
+//! command = ["{python}", "-I", "-m", "maatwerk_workers.separate"]
+//! [split_vocals]
+//! command = ["{python}", "-I", "-m", "maatwerk_workers.split_vocals"]
+//! [dereverb]
+//! command = ["{python}", "-I", "-m", "maatwerk_workers.dereverb"]
 //! ```
 //!
 //! Params come from the settings only (the separation model). Problems in the file are reported and the default
@@ -24,7 +28,8 @@ pub const PROVIDERS_FILE: &str = "providers.toml";
 /// One job's worker.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Provider {
-    /// Its name (`beat_this`, `demucs`): goes into the manifest's job entries.
+    /// Its name (`beat_this`, `separate`, `split_vocals`, `dereverb`): in the failure texts and the manifest's job entries
+    /// (the separation names its model's worker instead: `JobConfig::worker_name`).
     pub name: &'static str,
     /// argv with placeholders.
     pub command: Vec<String>,
@@ -55,13 +60,19 @@ impl Provider {
 pub struct Providers {
     pub beats: Provider,
     pub separator: Provider,
+    /// Lead and backing vocals (0.7.0).
+    pub split_vocals: Provider,
+    /// The vocals without reverb (0.7.0 amendment).
+    pub dereverb: Provider,
 }
 
 impl Default for Providers {
     fn default() -> Self {
         Providers {
             beats: Provider::module("beat_this", "maatwerk_workers.beats_beatthis"),
-            separator: Provider::module("demucs", "maatwerk_workers.separate_demucs"),
+            separator: Provider::module("separate", "maatwerk_workers.separate"),
+            split_vocals: Provider::module("split_vocals", "maatwerk_workers.split_vocals"),
+            dereverb: Provider::module("dereverb", "maatwerk_workers.dereverb"),
         }
     }
 }
@@ -102,9 +113,12 @@ impl Providers {
             let target = match key {
                 "beats" => &mut p.beats,
                 "separate" => &mut p.separator,
+                "split_vocals" => &mut p.split_vocals,
+                "dereverb" => &mut p.dereverb,
                 _ => {
                     issues.push(format!(
-                        "{PROVIDERS_FILE}: [{key}] onbekend (enkel [beats] en [separate], met command = [\u{2026}])"
+                        "{PROVIDERS_FILE}: [{key}] onbekend (enkel [beats], [separate], [split_vocals] en \
+                         [dereverb], met command = [\u{2026}])"
                     ));
                     continue;
                 }
@@ -142,7 +156,22 @@ mod tests {
     #[test]
     fn defaults() {
         let p = Providers::default();
-        assert_eq!((p.beats.name, p.separator.name), ("beat_this", "demucs"));
+        assert_eq!(
+            (
+                p.beats.name,
+                p.separator.name,
+                p.split_vocals.name,
+                p.dereverb.name
+            ),
+            ("beat_this", "separate", "split_vocals", "dereverb")
+        );
+        for (pr, module) in [
+            (&p.separator, "maatwerk_workers.separate"),
+            (&p.split_vocals, "maatwerk_workers.split_vocals"),
+            (&p.dereverb, "maatwerk_workers.dereverb"),
+        ] {
+            assert_eq!(pr.argv(Path::new("/py"), Path::new("/d"))[3], module);
+        }
         assert_eq!(
             p.beats.argv(Path::new("/d/venv/bin/python"), Path::new("/d")),
             [
@@ -163,11 +192,17 @@ mod tests {
             # nepwerkers
             [beats]
             command = ["{data}/mijn-tellers", "--snel"]
+            [split_vocals]
+            command = ["nep-splitser"]
+            [dereverb]
+            command = ["nep-galm"]
         "#;
         let (p, issues) = Providers::parse(text);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(p.separator, Providers::default().separator);
         assert_eq!(p.beats.name, "beat_this");
+        assert_eq!(p.split_vocals.command, ["nep-splitser"]);
+        assert_eq!(p.dereverb.command, ["nep-galm"]);
         assert_eq!(
             p.beats.argv(Path::new("/py"), Path::new("/data")),
             ["/data/mijn-tellers", "--snel"]
@@ -189,7 +224,8 @@ mod tests {
         assert_eq!(
             issues,
             [
-                "providers.toml: [separator] onbekend (enkel [beats] en [separate], met command = […])",
+                "providers.toml: [separator] onbekend (enkel [beats], [separate], [split_vocals] en [dereverb], \
+                 met command = […])",
                 "providers.toml: [beats] params onbekend (enkel command)",
                 "providers.toml: [beats] command moet een lijst teksten zijn",
                 "providers.toml: [separate] heeft geen command",

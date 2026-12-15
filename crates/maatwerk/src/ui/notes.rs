@@ -172,7 +172,7 @@ pub fn window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     theme::window(TITLE)
         .id(Id::unique("notities-venster"))
         .resizable(true)
-        .default_size(vec2(400.0, 440.0))
+        .default_size(vec2(theme::fit_w(ctx, 400.0), 440.0))
         .default_pos(egui::pos2(24.0, 90.0))
         .show(ctx, |ui| {
             theme::window_body(ui, TITLE, Some(&mut open), |ui| content(app, ui, "venster"))
@@ -271,7 +271,12 @@ enum RowAct {
 }
 
 fn markers(app: &mut MaatwerkApp, ui: &mut Ui, salt: &str) {
-    let add = with_key(&app.keymap, ADD_MARKER, Action::MarkerHere);
+    // No key hints on a phone (review, touch #9).
+    let add = if app.phone {
+        ADD_MARKER.to_owned()
+    } else {
+        with_key(&app.keymap, ADD_MARKER, Action::MarkerHere)
+    };
     ui.horizontal(|ui| {
         header(ui, "MARKERS");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -292,7 +297,8 @@ fn markers(app: &mut MaatwerkApp, ui: &mut Ui, salt: &str) {
         .collect();
     rows.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
     if rows.is_empty() {
-        let hint = match super::keys::key_hint(&app.keymap, Action::MarkerHere) {
+        let key = super::keys::key_hint(&app.keymap, Action::MarkerHere).filter(|_| !app.phone);
+        let hint = match key {
             Some(k) => format!(
                 "Nog geen markers. Zet er een met \u{201c}{ADD_MARKER}\u{201d} of {k}, ook tijdens het spelen."
             ),

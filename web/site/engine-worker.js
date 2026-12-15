@@ -10,7 +10,7 @@
 const B = 128;
 const C = { W: 0, R: 1, UNDER: 2, PLAYING: 3, UNDER_ANY: 4, READS: 5, RUNNING: 6, TARGET: 7, MIN_FILL: 8 };
 const CHUNK = 4096; // frames per conversion step of a decoded track (one pass over them ≈ 0.1 ms: a 5:35 track ≈ 0.6 s)
-const ABI = 4;
+const ABI = 5;
 
 let x = null, mem = null, ring = null, ctrl = null, cap = 0, target = 2048, rate = 48000;
 let budgetMs = 4, loadBudgetMs = 10, playLoadBudgetMs = 8, pumpMs = 2, idlePumpMs = 10;
@@ -35,6 +35,18 @@ let outEpoch = -1;     // the epoch RT outputs (last render report)
 
 const now = () => performance.now();
 const queued = () => (Atomics.load(ctrl, C.W) - Atomics.load(ctrl, C.R)) | 0;
+
+// Lets go of a decoded track's samples at once (review fix A3): `ArrayBuffer.transfer(0)` detaches them, so their
+// memory goes now instead of at the next garbage collection (a song switch decodes ≈ 130 MB of f32 per stem). Where
+// the browser lacks it, only the references go. Never throws.
+function free(t) {
+	for (const a of [t.l, t.r]) {
+		try {
+			if (a && a.buffer.transfer && !a.buffer.detached) a.buffer.transfer(0);
+		} catch (_) { /* the references still go */ }
+	}
+	t.l = t.r = null;
+}
 
 // ---- WASI (only what Rust's std and wasi-libc need here) ----
 
@@ -183,6 +195,20 @@ function handle(m) {
 			if (deferred.length) deferred.push(m);
 			else engineMsg(m);
 			break;
+		// A song request lets go of the open song first (after 0.7.0, R1): the PCM waiting or being converted and a
+		// waiting `tracks`/`addTracks` go; commands that waited behind them act now; then the engine stops and drops
+		// every store.
+		case 'release': {
+			for (const j of jobs.splice(0)) free(j);
+			if (job) free(job);
+			job = null;
+			const cmds = deferred.splice(0).filter((d) => d.t === 'cmd');
+			for (const c of cmds) engineMsg(c);
+			x.mwe_release();
+			render();
+			postStatus(true);
+			break;
+		}
 		case 'outputLatency': x.mwe_set_output_latency(m.s); break;
 		case 'ringFrames': {
 			const t = Math.max(B, Math.min(cap / 2, Math.round(m.frames / B) * B));
@@ -198,7 +224,7 @@ function engineMsg(m) {
 	if (m.t === 'tracks') {
 		const t0 = now();
 		try {
-			const r = JSON.parse(call(x.mwe_tracks, JSON.stringify({ song: m.song, tracks: m.tracks })));
+			const r = JSON.parse(call(x.mwe_tracks, JSON.stringify({ song: m.song, tracks: m.tracks, moves: m.moves || [] })));
 			postMessage({ t: 'loaded', song: m.song, ms: now() - t0, engineMs: r.ms, tracks: r.tracks });
 		} catch (e) {
 			if (!(e instanceof EngineError)) throw e;
@@ -289,6 +315,7 @@ function pump() {
 		// The engine refused the track being converted: that load fails, the ring keeps running.
 		console.error(e);
 		postMessage({ t: 'error', kind: 'load', song: job.song, id: job.id, message: e.message });
+		free(job);
 		job = null;
 	}
 	const dt = now() - t0;
@@ -349,6 +376,7 @@ function convert(t0) {
 			postMessage({ t: 'env', song: job.song, id: job.id, frames: job.frames, env, ms: now() - job.t0 }, [env.buffer]);
 			// The mono sum for the analysis worker of the spectrum above the piano (W3b; the page passes it on).
 			if (job.mono.length > 0) postMessage({ t: 'mono', song: job.song, id: job.id, rate, data: job.mono }, [job.mono.buffer]);
+			free(job);
 			job = null;
 			if (!jobs.length) { for (const m of deferred.splice(0)) engineMsg(m); break; }
 		}

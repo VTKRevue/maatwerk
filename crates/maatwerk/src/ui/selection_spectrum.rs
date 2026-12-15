@@ -392,27 +392,64 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
     }
 }
 
-/// The track the spectrum shows: `picked` if it is in the mixer and loaded, else the soloed track, else the EQ
-/// panel's track, else the first stem (the original only when there are no stems).
+/// The parts of the shown splits as extra choices of the track (0.7.0), while they play: `(strip, variant track,
+/// "Zang: lead")`. Their PCM is the part's (`~lead`, `~backing`; not the dry one).
+pub fn part_choices(ctrl: &super::controller::Controller) -> Vec<(TrackId, TrackId, String)> {
+    use mw_core::mixer::{Part, StripSource, Variant, variant_track_id};
+    (ctrl.mixer_tracks().into_iter())
+        .filter(|t| matches!(ctrl.strip_source(t), StripSource::Parts { .. }))
+        .flat_map(|t| {
+            Part::ALL.map(|p| {
+                let id = variant_track_id(&t.id, Variant::of_part(p, false));
+                (t.id.clone(), id, format!("{}: {}", t.display_name(), p.label()))
+            })
+        })
+        .collect()
+}
+
+/// The track the spectrum shows: `picked` if it is in the mixer and loaded (or a part, [`part_choices`]), else
+/// ("auto") the soloed track (its part when one part of it is soloed), else the EQ panel's track if it is heard,
+/// else the first stem that is heard (laptop test 0.7: not a muted one), else the first stem (the original only
+/// when there are no stems).
 pub fn track_for(app: &MaatwerkApp, picked: Option<&TrackId>) -> Option<TrackId> {
+    use mw_core::mixer::{Part, Variant, variant_track_id};
     let ctrl = &app.ctrl;
+    let heard: Vec<TrackId> = (ctrl.state.project.tracks.iter())
+        .zip(ctrl.tracks_heard())
+        .filter(|(_, h)| *h)
+        .map(|(t, _)| t.id.clone())
+        .collect();
     let candidates: Vec<&mw_core::Track> = (ctrl.mixer_tracks().into_iter())
         .filter(|t| ctrl.loaded_tracks.contains(&t.id))
         .collect();
     let has = |id: &TrackId| candidates.iter().any(|t| &t.id == id);
-    if let Some(p) = picked.filter(|p| has(p)) {
+    let parts = part_choices(ctrl);
+    let is_part = |id: &TrackId| parts.iter().any(|(_, p, _)| p == id);
+    if let Some(p) = picked.filter(|p| has(p) || is_part(p)) {
         return Some(p.clone());
     }
-    if let Some(t) = candidates.iter().find(|t| t.solo) {
+    if let Some(t) = candidates.iter().find(|t| t.soloed()) {
+        let soloed: Vec<Part> = (t.parts.as_ref())
+            .map(|p| Part::ALL.into_iter().filter(|&x| p.get(x).solo).collect())
+            .unwrap_or_default();
+        if let [part] = soloed[..] {
+            let id = variant_track_id(&t.id, Variant::of_part(part, false));
+            if is_part(&id) {
+                return Some(id);
+            }
+        }
         return Some(t.id.clone());
     }
     if let mw_core::mixer::EqTarget::Track(id) = ctrl.eq_target()
         && ctrl.state.view.eq_target.is_some()
         && has(&id)
+        && heard.contains(&id)
     {
         return Some(id);
     }
-    (candidates.iter().find(|t| !t.is_original()))
+    let stems = || candidates.iter().filter(|t| !t.is_original());
+    (stems().find(|t| heard.contains(&t.id)))
+        .or_else(|| stems().next())
         .or(candidates.first())
         .map(|t| t.id.clone())
 }

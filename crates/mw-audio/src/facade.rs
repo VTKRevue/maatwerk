@@ -50,7 +50,8 @@ pub struct TrackPcm {
 
 /// Per-track mixer parameters, already resolved by the app from `mw_core::mixer` (mute, solo, visibility,
 /// listen source). `gain_db = None` means silent (muted, not soloed, hidden or not in the current listen
-/// source). The engine ramps all gain changes over 10 ms.
+/// source). The engine ramps gain changes over 10 ms, and to or from silence over 25 ms (a strip switching
+/// between its variants crossfades).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrackMix {
@@ -62,6 +63,10 @@ pub struct TrackMix {
     /// not being rendered costs an epoch restart; a muted track that newly qualifies for rendering (e.g. because
     /// another track was hidden) joins at the next epoch (seek, speed, loop), so hiding never causes a dropout.
     pub visible: bool,
+    /// Rendered (when `visible`) only so that one click switches to it with a gain change (0.7.0: the alternative
+    /// of what a strip plays, e.g. its base stem while "reverb uit" plays `~dry`). Not in the strip's spectrum tap.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub standby: bool,
     /// The track's EQ chain (S5), post-stretch, after the channel matrix (DESIGN §4.3). `bypass` is honoured
     /// by the engine. Coefficient changes are smoothed so a drag never clicks.
     pub eq: Eq,
@@ -510,6 +515,7 @@ mod serde_tests {
                     gain_db: Some(-3.0),
                     channel: ChannelMode::default(),
                     visible: true,
+                    standby: false,
                     eq: eq.clone(),
                 }],
                 master_gain_db: 0.0,

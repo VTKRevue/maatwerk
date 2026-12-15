@@ -254,6 +254,7 @@ source = { editable = "." }
 dependencies = [
     { name = "beat-this" },
     { name = "demucs" },
+    { name = "einops" },
     { name = "numpy" },
     { name = "soundfile" },
     { name = "torch" },
@@ -264,6 +265,7 @@ dependencies = [
 requires-dist = [
     { name = "beat-this", path = "vendor/beat_this-b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c.zip" },
     { name = "demucs", specifier = "==4.1.0" },
+    { name = "einops", specifier = "==0.8.2" },
     { name = "numpy", specifier = "==2.4.6" },
     { name = "soundfile", specifier = "==0.14.0" },
     { name = "torch", specifier = "==2.5.1", index = "https://download.pytorch.org/whl/cpu" },

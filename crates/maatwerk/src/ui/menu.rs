@@ -14,14 +14,18 @@
 use egui::{Button, Color32, Frame, Id, Margin, RichText, Stroke, TextEdit, Ui, vec2};
 use mw_core::Action;
 use mw_core::command::{LoopCmd, MixerCmd};
+use mw_core::project::AudioSource;
 use mw_core::time::format_time;
 
 use super::app::{DialogKind, MaatwerkApp};
 use super::controller::{
-    GRID_TIME, INSTALL_BUTTON, Redo, SETUP_CONFIRM, SETUP_DISK, SETUP_QUESTION, WINDOWS_EXPERIMENTAL,
+    DEREVERB_DOWNLOAD, DEREVERB_TIME, DRY_OFFERED, GRID_TIME, INSTALL_BUTTON, PARTS_SHOWN, REDO_STEMS_EXTRAS,
+    Redo, SETUP_CONFIRM, SETUP_MODEL_QUESTION, SETUP_QUESTION, SPLIT_DOWNLOAD, SPLIT_TIME,
+    WINDOWS_EXPERIMENTAL,
 };
 use super::keys::with_key;
 use super::theme;
+use crate::settings::SeparationModel;
 
 /// Accessible label (and tests' handle) of the menu button.
 pub const MENU: &str = "Menu";
@@ -53,6 +57,12 @@ pub struct Tools {
     pub path_field: bool,
     /// The typed-path field takes the focus on the next frame.
     pub path_focus: bool,
+    /// "Stuk verplaatsen" (0.7): the strips chosen as source and target.
+    pub move_from: Option<mw_core::TrackId>,
+    /// See `move_from`.
+    pub move_to: Option<mw_core::TrackId>,
+    /// The heading "Voor de band" is drawn in this frame's Sporen window.
+    band_heading: bool,
 }
 
 /// The menu row that renames the song (title and artist).
@@ -93,11 +103,12 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
     // The menu opens below the button: its rows never start above this (see the height below). In the top bar's
     // row the button is centred: there the next position is the row's middle, not the button's top. Plus the
     // popup's gap and frame (~9 px): with less, a menu that just fits is placed elsewhere every other frame.
-    const BUTTON_H: f32 = 36.0;
+    // On a phone a tap-sized button (after 0.7.0, part 2).
+    let (button_w, button_h) = if app.phone { (44.0, 40.0) } else { (38.0, 36.0) };
     let centred = ui.layout().is_horizontal() && ui.layout().cross_align == egui::Align::Center;
-    let below_button = ui.next_widget_position().y + if centred { BUTTON_H / 2.0 } else { BUTTON_H } + 9.0;
+    let below_button = ui.next_widget_position().y + if centred { button_h / 2.0 } else { button_h } + 9.0;
     let (resp, _) =
-        egui::containers::menu::MenuButton::from_button(Button::new("").min_size(vec2(38.0, BUTTON_H)))
+        egui::containers::menu::MenuButton::from_button(Button::new("").min_size(vec2(button_w, button_h)))
             .config(config)
             .ui(ui, |ui| {
                 // A short window (600 px): the menu scrolls instead of running off the screen. The popup offers
@@ -121,7 +132,8 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
                 let status_h = ui.cursor().top() - top;
                 ui.data_mut(|d| d.insert_temp(id, (out.content_size.y, status_h)));
             });
-    let r = resp.rect.shrink2(vec2(12.0, 13.0));
+    // Three lines 14 × 10 in the middle, whatever the button's size.
+    let r = egui::Rect::from_center_size(resp.rect.center(), vec2(14.0, 10.0));
     let p = ui.painter();
     for k in 0..3 {
         let y = r.top() + k as f32 * r.height() / 2.0;
@@ -146,8 +158,9 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
 
 /// Width of the menu.
 const MENU_W: f32 = 300.0;
-/// Height of one menu row (26: the worst case fits 720 px).
+/// Height of one menu row (26: the worst case fits 720 px); on a phone a tap target.
 const ROW_H: f32 = 26.0;
+const PHONE_ROW_H: f32 = 36.0;
 /// Left edge of the row labels (the check mark of a toggle sits before it) and right margin of the key hints.
 const LABEL_X: f32 = 24.0;
 const KEY_PAD: f32 = 12.0;
@@ -218,7 +231,7 @@ fn row_response(
     let name = action.map_or_else(|| label.to_owned(), |a| with_key(keymap, label, a));
     let r = ui
         .add_enabled_ui(enabled, |ui| {
-            let size = vec2(ui.available_width() - right, ROW_H);
+            let size = vec2(ui.available_width() - right, ui.spacing().interact_size.y);
             let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
             let p = ui.painter();
             if r.hovered() && enabled {
@@ -266,7 +279,10 @@ fn link(ui: &mut Ui, text: &str, tip: &str) -> egui::Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), theme::prop(12.0), theme::TEXT_DIM);
-    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, ROW_H), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(
+        vec2(galley.size().x + 8.0, ui.spacing().interact_size.y),
+        egui::Sense::click(),
+    );
     let color = if r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
     ui.painter().text(
         rect.left_center() + vec2(4.0, 0.0),
@@ -311,6 +327,8 @@ pub const ATTACH_ANALYSIS: &str = "Analysemap koppelen…";
 fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     ui.set_width(MENU_W);
     ui.spacing_mut().item_spacing.y = 0.0;
+    // The rows' height (each row reads it): on a phone a tap target (review, touch #10).
+    ui.spacing_mut().interact_size.y = if app.phone { PHONE_ROW_H } else { ROW_H };
     let has = app.ctrl.has_session();
     let km = app.keymap.clone();
     let v = app.ctrl.state.view.clone();
@@ -441,7 +459,7 @@ fn items(app: &mut MaatwerkApp, ui: &mut Ui) {
     let link_w = width(super::tour::MENU_LINK) + 8.0;
     let at = egui::Rect::from_min_size(
         egui::pos2(r.rect.right() - KEY_PAD - key_w - 18.0 - link_w, r.rect.top()),
-        vec2(link_w, ROW_H),
+        vec2(link_w, ui.spacing().interact_size.y),
     );
     let tour = ui.put(at, |ui: &mut Ui| {
         ui.add_enabled_ui(has, |ui| {
@@ -479,7 +497,7 @@ fn notes_row(app: &mut MaatwerkApp, ui: &mut Ui, has: bool, km: &mw_core::action
             .x;
         let at = egui::pos2(
             ui.min_rect().left() + LABEL_X + label_w + 8.0,
-            ui.cursor().top() - ROW_H / 2.0,
+            ui.cursor().top() - ui.spacing().interact_size.y / 2.0,
         );
         ui.painter().circle_filled(at, 3.5, theme::ACCENT);
     }
@@ -495,6 +513,11 @@ fn web_items(
     v: &mw_core::state::ViewState,
 ) {
     let has = app.ctrl.has_session();
+    // Back to the start screen (after saving; the song list has the same row on top).
+    if row(ui, has, super::controller::HOME_ROW, None, false, km) {
+        app.ctrl.web_page(super::controller::PageRequest::Start);
+    }
+    rule(ui);
     group(ui, "NUMMER");
     // No "Naam en artiest…": the song's name comes with the show (the package maker's).
     if row(ui, has, "Loops…", None, false, km) {
@@ -515,16 +538,19 @@ fn web_items(
     }
     rule(ui);
     group(ui, "WEERGAVE");
-    if row(ui, has, "EQ-paneel", Some(Action::PanelEq), v.eq_open, km) {
+    // A phone has no EQ panel, no piano, no keys window and no rondleiding (after 0.7.0, part 2).
+    let phone = app.phone;
+    if !phone && row(ui, has, "EQ-paneel", Some(Action::PanelEq), v.eq_open, km) {
         app.ctrl.run_action(Action::PanelEq);
     }
-    if row(ui, has, "Klavier", Some(Action::PanelPiano), v.piano_open, km) {
+    if !phone && row(ui, has, "Klavier", Some(Action::PanelPiano), v.piano_open, km) {
         app.ctrl.run_action(Action::PanelPiano);
     }
-    if row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, km) {
+    // Nor the keys (after 0.7.0, part 2: their window is useless on a phone).
+    if !phone && row(ui, true, "Sneltoetsen", Some(Action::HelpShortcuts), false, km) {
         app.ctrl.state.view.shortcuts_open = true;
     }
-    if row(ui, has, super::tour::MENU_ROW, None, false, km) {
+    if !phone && row(ui, has, super::tour::MENU_ROW, None, false, km) {
         super::tour::start(app);
     }
     // The help page (web extras phase E, `web/site/help/`): in the web bundle, so also without the server's API.
@@ -579,7 +605,7 @@ pub fn logout_question(app: &mut MaatwerkApp, ctx: &egui::Context) {
     egui::Modal::new(Id::unique("uitloggen-vraag"))
         .frame(theme::window_frame())
         .show(ctx, |ui| {
-            ui.set_width(400.0);
+            ui.set_width(theme::fit_w(ui.ctx(), 400.0));
             ui.label(RichText::new(LOGOUT_UNSAVED).size(15.0).color(theme::TEXT));
             ui.add_space(4.0);
             ui.label(
@@ -658,7 +684,8 @@ const NO_GRID: &str = "Nog geen rooster";
 /// everything below (the menu fits 720 px: `the_menu_reaches_everything_the_side_column_had`). Installed: "Analyse
 /// stoppen" while a job runs, "Analyse starten" when the open song lacks something, then "Rooster opnieuw
 /// bepalen…" and "Sporen opnieuw scheiden…" (0.4.1 R2; each asks first, [`redo_window`]), disabled with the
-/// reason on hover. In the demo only those two, disabled.
+/// reason on hover. In the demo only those two, disabled. (The vocal extras, 0.7.0, are in the Sporen window:
+/// [`tracks`].)
 fn analysis_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
     let c = &app.ctrl;
     let demo = c.session.as_ref().is_some_and(|s| !s.autosave);
@@ -694,6 +721,7 @@ fn analysis_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keyma
 }
 
 /// "Rooster opnieuw bepalen…" and "Sporen opnieuw scheiden…": open the confirmation, or say on hover why not.
+/// (The vocal extras are in the Sporen window: [`tracks`]; the menu fits 720 px only as it is.)
 fn redo_rows(app: &mut MaatwerkApp, ui: &mut Ui, km: &mw_core::action::Keymap) {
     for what in [Redo::Grid, Redo::Stems] {
         let why = app.ctrl.redo_disabled(what);
@@ -718,6 +746,8 @@ pub const INSTALL_HOVER: &str = "Nodig om de sporen en het rooster te bepalen (o
 /// The confirmation's start buttons.
 pub const REDO_GRID_START: &str = "Opnieuw bepalen";
 pub const REDO_STEMS_START: &str = "Opnieuw scheiden";
+pub const SPLIT_START: &str = "Splitsen";
+pub const DEREVERB_START: &str = "Berekenen";
 
 /// The confirmation of "Rooster opnieuw bepalen…" / "Sporen opnieuw scheiden…": what is replaced and how long it
 /// takes. Enter = start, Esc = cancel (`MaatwerkApp::handle_keys` leaves the keys to it while it is open).
@@ -730,6 +760,8 @@ pub fn redo_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
     let (title, start) = match what {
         Redo::Grid => ("Rooster opnieuw bepalen", REDO_GRID_START),
         Redo::Stems => ("Sporen opnieuw scheiden", REDO_STEMS_START),
+        Redo::Split => ("Zang splitsen", SPLIT_START),
+        Redo::Dereverb => ("Reverb uit toevoegen", DEREVERB_START),
     };
     let (mut go, mut cancel) = (false, false);
     let closed = super::show::dialog(ctx, title, |ui| {
@@ -756,9 +788,32 @@ pub fn redo_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
                     model.label(),
                     model.duration()
                 ),
-                "De nieuwe sporen vervangen de huidige zodra ze klaar zijn, en het rooster wordt opnieuw verfijnd \
-                 met het nieuwe drumspoor (een bewerkt rooster blijft staan)."
-                    .to_owned(),
+                format!(
+                    "De nieuwe sporen vervangen de huidige zodra ze klaar zijn, en het rooster wordt opnieuw \
+                     verfijnd met het nieuwe drumspoor (een bewerkt rooster blijft staan). {REDO_STEMS_EXTRAS}"
+                ),
+            ),
+            Redo::Split => (
+                format!(
+                    "De zang van dit nummer wordt gesplitst in lead en backing. Dat duurt {SPLIT_TIME}, op de \
+                     achtergrond; afspelen blijft werken. De eerste keer wordt het model gedownload \
+                     ({SPLIT_DOWNLOAD})."
+                ),
+                format!(
+                    "Daarna krijgt de zangstrook rechts een smal pijltje ▸ dat lead en backing openklapt. Of het \
+                     nummer ze toont, kies je met {PARTS_SHOWN} in Sporen…; dat gaat mee in het pakket."
+                ),
+            ),
+            Redo::Dereverb => (
+                format!(
+                    "De zang van dit nummer wordt ook zonder galm berekend. Dat duurt {DEREVERB_TIME}, op de \
+                     achtergrond; afspelen blijft werken. De eerste keer wordt het model gedownload \
+                     ({DEREVERB_DOWNLOAD})."
+                ),
+                format!(
+                    "Daarna krijgt de zangstrook de knop \"reverb uit\" (uit). Of het nummer hem aanbiedt, kies je met \
+                     {DRY_OFFERED} in Sporen…; dat gaat mee in het pakket."
+                ),
             ),
         };
         ui.label(RichText::new(text).size(14.0));
@@ -794,26 +849,59 @@ pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
         .as_ref()
         .map(|d| d.root.display().to_string())
         .unwrap_or_default();
+    // "goed" and "snel" (and "snelst" only when it is the setting already: Instellingen has all three).
+    let mut model = app.ctrl.settings.separation_model;
+    let choices: Vec<SeparationModel> = (SeparationModel::ALL.into_iter())
+        .filter(|m| *m != SeparationModel::Fast || *m == model)
+        .collect();
     theme::window("Analyse installeren")
         .id(Id::unique("analyse-installeren"))
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0])
         .show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new(SETUP_QUESTION).strong().size(15.0));
+            ui.label(RichText::new(SETUP_MODEL_QUESTION).strong().size(15.0));
+            ui.add_space(4.0);
+            for m in &choices {
+                ui.radio_value(&mut model, *m, m.label());
+                ui.label(
+                    RichText::new(format!(
+                        "{} per nummer · {} downloaden · {} op de schijf",
+                        m.duration(),
+                        m.setup_download(),
+                        m.setup_disk()
+                    ))
+                    .size(12.0)
+                    .color(theme::TEXT3),
+                );
+            }
+            ui.label(
+                RichText::new("Later te wijzigen in Instellingen.")
+                    .size(12.0)
+                    .color(theme::TEXT3),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!("{SETUP_QUESTION} {}", model.setup_download()))
+                    .strong()
+                    .size(15.0),
+            );
             ui.add_space(6.0);
             ui.label(format!(
-                "Eenmalig: een eigen Python-omgeving met PyTorch (enkel CPU), Demucs en beat_this, en de modellen. \
-                 Nodig: {SETUP_DISK} vrije schijfruimte in {place}, plus ±150 MB per geanalyseerd nummer. Het \
-                 downloaden en installeren duurt enkele minuten."
+                "Eenmalig: een eigen Python-omgeving met PyTorch (enkel CPU), beat_this en de modellen om de \
+                 sporen te scheiden. Nodig: {} vrije schijfruimte in {place}, plus {} per geanalyseerd nummer. Het \
+                 downloaden en installeren duurt enkele minuten.",
+                model.setup_disk(),
+                model.song_cache()
             ));
             ui.add_space(6.0);
             ui.label(
-                RichText::new(
-                    "Daarna telt Maatwerk bij elk nieuw nummer de maten (±1–2 min) en scheidt het de sporen \
-                     (±15 min, afhankelijk van de computer), op de achtergrond en met lage prioriteit: afspelen \
-                     blijft gewoon werken.",
-                )
+                RichText::new(format!(
+                    "Daarna telt Maatwerk bij elk nieuw nummer de maten ({GRID_TIME}) en scheidt het de sporen \
+                     ({}, afhankelijk van de computer), op de achtergrond en met lage prioriteit: afspelen blijft \
+                     gewoon werken.",
+                    model.duration()
+                ))
                 .color(theme::TEXT3),
             );
             if cfg!(windows) {
@@ -827,6 +915,11 @@ pub fn install_window(app: &mut MaatwerkApp, ctx: &egui::Context) {
             });
             theme::window_title(ui, "Analyse installeren", Some(&mut open));
         });
+    // The choice is the setting (the installation downloads its model).
+    if model != app.ctrl.settings.separation_model {
+        app.ctrl.settings.separation_model = model;
+        app.settings_dirty = true;
+    }
     if install {
         app.ctrl.start_setup();
     } else if cancel || !open {
@@ -894,7 +987,7 @@ fn tool_window(ctx: &egui::Context, title: &str, open: &mut bool, k: usize, add:
         .default_pos(egui::pos2(24.0 + 372.0 * k as f32, 90.0))
         .show(ctx, |ui| {
             theme::window_body(ui, title, Some(open), |ui| {
-                ui.set_width(320.0);
+                ui.set_width(theme::fit_w(ui.ctx(), 320.0));
                 add(ui);
             })
         });
@@ -993,6 +1086,8 @@ fn loops(app: &mut MaatwerkApp, ui: &mut Ui) {
                 .color(theme::TEXT3),
         );
     }
+    // The small buttons are tap targets on a phone (review, touch #10).
+    let small_h = if app.phone { PHONE_ROW_H } else { 0.0 };
     for (i, l) in saved.iter().enumerate() {
         let label = super::topbar::loop_label(&app.ctrl.state, l.start, l.end);
         let name = l.name.clone().unwrap_or_else(|| format!("Loop {}", i + 1));
@@ -1023,7 +1118,8 @@ fn loops(app: &mut MaatwerkApp, ui: &mut Ui) {
                     app.ctrl.execute_or_toast(LoopCmd::Recall { index: i });
                 }
                 let small = |ui: &mut Ui, text: &str, what: &str| {
-                    let r = ui.small_button(text).on_hover_text(what);
+                    let button = Button::new(text).small().min_size(vec2(0.0, small_h));
+                    let r = ui.add(button).on_hover_text(what);
                     let label = format!("{name} {}", what.to_lowercase());
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                     r.clicked()
@@ -1052,6 +1148,73 @@ fn loops(app: &mut MaatwerkApp, ui: &mut Ui) {
     }
 }
 
+/// Heading of the maker's part of the Sporen window (0.7.0 fix round).
+pub const FOR_THE_BAND: &str = "Voor de band (gaat mee in het pakket)";
+
+/// The vocal extras of a song the maker separated (0.7.0; in the Sporen window, not in the ☰ menu: that fits 720 px
+/// only as it is), last in the window under [`FOR_THE_BAND`]: per extra the maker's check box once the song has it
+/// ("Reverb uit aanbieden", "Lead en backing tonen"; both travel in a package; also without a data folder), else,
+/// for stems from a separation (`stems_model`) with the analysis on this computer, the button that computes it (asks
+/// first, [`redo_window`]; disabled with the reason on hover while it cannot run). None of it on the web, for a band
+/// member's copy of a package song ([`Controller::notes_locked`]) or for a stem folder (S3).
+///
+/// [`Controller::notes_locked`]: super::controller::Controller::notes_locked
+fn vocal_extras(app: &mut MaatwerkApp, ui: &mut Ui) {
+    let c = &app.ctrl;
+    let folder = matches!(c.state.project.audio, AudioSource::StemsFolder { .. });
+    if c.is_web() || c.notes_locked() || folder {
+        return;
+    }
+    let Some(vocals) = c.vocals_track() else { return };
+    let separated = (c.state.project.analysis.as_ref()).is_some_and(|a| a.stems_model.is_some());
+    let can_add = separated && c.analysis.data.is_some();
+    let dry = c.dry_track().is_some();
+    let parts = c.parts_track().is_some();
+    if !(dry || parts || can_add) {
+        return;
+    }
+    let track = (c.state.project.tracks.iter()).find(|t| t.id == vocals).cloned();
+    let Some(track) = track else { return };
+    band_heading(app, ui);
+    if dry {
+        let mut on = track.dry_offered;
+        if ui
+            .checkbox(&mut on, DRY_OFFERED)
+            .on_hover_text("De knop reverb uit op de zangstrook")
+            .changed()
+        {
+            app.ctrl.mixer(MixerCmd::SetDryOffered {
+                track: vocals.clone(),
+                on,
+            });
+        }
+    } else if can_add {
+        extra_button(app, ui, Redo::Dereverb);
+    }
+    if parts {
+        let mut on = track.parts.as_ref().is_some_and(|p| p.shown);
+        if ui
+            .checkbox(&mut on, PARTS_SHOWN)
+            .on_hover_text("Substroken lead en backing onder de zangstrook")
+            .changed()
+        {
+            app.ctrl.mixer(MixerCmd::SetPartsShown { track: vocals, on });
+        }
+    } else if can_add {
+        extra_button(app, ui, Redo::Split);
+    }
+}
+
+fn extra_button(app: &mut MaatwerkApp, ui: &mut Ui, what: Redo) {
+    let why = app.ctrl.redo_disabled(what);
+    let r = ui
+        .add_enabled(why.is_none(), Button::new(what.row()))
+        .on_disabled_hover_text(why.unwrap_or_default());
+    if r.clicked() {
+        app.ctrl.ask_redo(what);
+    }
+}
+
 fn tracks(app: &mut MaatwerkApp, ui: &mut Ui) {
     let orig = (app.ctrl.state.project.tracks.iter())
         .find(|t| t.is_original())
@@ -1077,10 +1240,15 @@ fn tracks(app: &mut MaatwerkApp, ui: &mut Ui) {
             mw_core::mixer::ListenSource::Stems => "je hoort: de sporen",
             mw_core::mixer::ListenSource::Original => "je hoort: het origineel",
         };
-        let ab = with_key(&app.keymap, "Origineel ↔ sporen", Action::OriginalAb);
+        // No key hints on a phone (review, touch #9).
+        let ab = if app.phone {
+            "Origineel ↔ sporen".to_owned()
+        } else {
+            with_key(&app.keymap, "Origineel ↔ sporen", Action::OriginalAb)
+        };
         let r = ui
             .add_enabled(
-                o.visible && fetching.is_none(),
+                o.visible && !app.ctrl.web_original_missing(),
                 Button::new(format!("{ab} · {src}")),
             )
             .on_disabled_hover_text(if o.visible {
@@ -1098,10 +1266,156 @@ fn tracks(app: &mut MaatwerkApp, ui: &mut Ui) {
                 .color(theme::TEXT3),
         );
     }
-    if ui
-        .button(with_key(&app.keymap, "Alles terug aan", Action::MixClear))
-        .clicked()
-    {
+    let clear = if app.phone {
+        "Alles terug aan".to_owned()
+    } else {
+        with_key(&app.keymap, "Alles terug aan", Action::MixClear)
+    };
+    if ui.button(clear).clicked() {
         app.ctrl.run_action(Action::MixClear);
     }
+    app.tools.band_heading = false;
+    vocal_extras(app, ui);
+    stem_moves(app, ui);
+}
+
+/// The heading of the maker's part of the Sporen window ([`FOR_THE_BAND`]), once per frame.
+fn band_heading(app: &mut MaatwerkApp, ui: &mut Ui) {
+    if std::mem::replace(&mut app.tools.band_heading, true) {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(RichText::new(FOR_THE_BAND).size(11.0).color(theme::TEXT_DIM));
+}
+
+/// Label of the "Stuk verplaatsen" row (0.7).
+pub const MOVE_TITLE: &str = "Stuk verplaatsen";
+/// Accessible labels of its two choices.
+pub const MOVE_FROM: &str = "Verplaatsen van";
+/// See [`MOVE_FROM`].
+pub const MOVE_TO: &str = "Verplaatsen naar";
+
+/// "Stuk verplaatsen" (0.7 laptop test), under [`FOR_THE_BAND`], for the maker only
+/// ([`Controller::stem_moves_editable`]): two strips and "Verplaats loop 63–66" (the active loop's range of the
+/// first strip's stem goes to the second strip), then the moves made, each with ✕.
+///
+/// [`Controller::stem_moves_editable`]: super::controller::Controller::stem_moves_editable
+fn stem_moves(app: &mut MaatwerkApp, ui: &mut Ui) {
+    if !app.ctrl.stem_moves_editable() {
+        return;
+    }
+    let strips: Vec<(mw_core::TrackId, String)> = (app.ctrl.state.project.tracks.iter())
+        .filter(|t| !t.is_original())
+        .map(|t| (t.id.clone(), t.display_name().to_owned()))
+        .collect();
+    let has = |id: &Option<mw_core::TrackId>| id.as_ref().is_some_and(|i| strips.iter().any(|(s, _)| s == i));
+    if !has(&app.tools.move_from) {
+        app.tools.move_from = strips.first().map(|(id, _)| id.clone());
+    }
+    if !has(&app.tools.move_to) {
+        app.tools.move_to = (strips.iter())
+            .map(|(id, _)| id)
+            .find(|id| Some(*id) != app.tools.move_from.as_ref())
+            .cloned();
+    }
+    band_heading(app, ui);
+    ui.add_space(4.0);
+    ui.label(MOVE_TITLE).on_hover_text(
+        "Wat de scheiding in het verkeerde spoor zette (bv. vervormde zang in de gitaar): het stuk van de loop \
+         gaat van het ene spoor naar het andere, in elke versie (ook reverb uit, lead en backing)",
+    );
+    let name = |id: &Option<mw_core::TrackId>| {
+        (strips.iter())
+            .find(|(s, _)| Some(s) == id.as_ref())
+            .map_or(String::new(), |(_, n)| n.clone())
+    };
+    ui.horizontal(|ui| {
+        for (k, label) in [(0, MOVE_FROM), (1, MOVE_TO)] {
+            if k == 1 {
+                ui.label("→");
+            }
+            let pick = if k == 0 {
+                &mut app.tools.move_from
+            } else {
+                &mut app.tools.move_to
+            };
+            let r = egui::ComboBox::from_id_salt(("stuk-verplaatsen", k))
+                .width(110.0)
+                .selected_text(name(pick))
+                .show_ui(ui, |ui| {
+                    for (id, n) in &strips {
+                        ui.selectable_value(pick, Some(id.clone()), n);
+                    }
+                })
+                .response;
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label));
+        }
+    });
+    let (from, to) = (app.tools.move_from.clone(), app.tools.move_to.clone());
+    let (Some(from), Some(to)) = (from, to) else {
+        return;
+    };
+    let why = app.ctrl.stem_move_disabled(&from, &to);
+    let text = match app.ctrl.state.active_loop.as_ref() {
+        Some(l) => format!(
+            "Verplaats loop {}",
+            super::topbar::loop_label(&app.ctrl.state, l.start, l.end)
+        ),
+        None => "Verplaats loop".to_owned(),
+    };
+    let r = ui
+        .add_enabled(why.is_none(), Button::new(text))
+        .on_hover_text(format!(
+            "{} → {}: dit stuk van het ene spoor naar het andere",
+            name(&Some(from.clone())),
+            name(&Some(to.clone()))
+        ))
+        .on_disabled_hover_text(why.unwrap_or_default());
+    if r.clicked() {
+        app.ctrl.add_stem_move(from, to);
+    }
+    let moves = app.ctrl.state.project.stem_moves.clone();
+    for (i, m) in moves.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let label = move_label(&app.ctrl.state, m);
+            ui.label(RichText::new(&label).size(12.0).color(theme::TEXT3));
+            let r = ui
+                .small_button("✕")
+                .on_hover_text("Verwijderen (ongedaan maken kan)");
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} verwijderen"))
+            });
+            if r.clicked() {
+                app.ctrl.remove_stem_move(i);
+            }
+        });
+    }
+}
+
+/// "Gitaar → Zang · 1:23,4–1:31,0 (maat 40–43)": a move as the Sporen window lists it.
+pub fn move_label(st: &mw_core::ProjectState, m: &mw_core::StemMove) -> String {
+    let name = |id: &mw_core::TrackId| {
+        (st.project.tracks.iter())
+            .find(|t| &t.id == id)
+            .map_or_else(|| id.as_str().to_owned(), |t| t.display_name().to_owned())
+    };
+    let time = |t: f64| format_time(t).replace('.', ",");
+    let bars = st.grid().and_then(|g| {
+        let a = st.bar_label(g.bar_at(mw_core::SourceTime(m.start))?)?;
+        let b = st.bar_label(g.bar_at(mw_core::SourceTime(m.end - 1e-6))?)?;
+        Some(if a == b {
+            format!(" (maat {a})")
+        } else {
+            format!(" (maat {a}–{b})")
+        })
+    });
+    format!(
+        "{} → {} · {}–{}{}",
+        name(&m.from),
+        name(&m.to),
+        time(m.start),
+        time(m.end),
+        bars.unwrap_or_default()
+    )
 }
