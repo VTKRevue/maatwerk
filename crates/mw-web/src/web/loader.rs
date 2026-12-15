@@ -33,7 +33,7 @@ use super::engine::SongTracks;
 use super::{Runtime, Store, emit, js_err, log, now_ms, rt};
 use crate::data::{
     self, Index, IndexShow, Manifest, PlannedTrack, apply_manifest, fit_envelope, manifest_path, plan_tracks,
-    recorded_frames, shift_at_rate, split_plan,
+    recorded_frames, shift_at_rate, song_envelopes, split_plan,
 };
 use crate::gate::{Gate, Permit};
 
@@ -540,7 +540,7 @@ async fn load_song(show_id: &str, key: &str, seq: u64, limit: bool) -> Result<()
         }
     });
     // All at once; the first error stops the load.
-    let loaded = try_join_all(posts).await?;
+    let mut loaded = try_join_all(posts).await?;
     if !current(seq) {
         return Ok(());
     }
@@ -552,14 +552,20 @@ async fn load_song(show_id: &str, key: &str, seq: u64, limit: bool) -> Result<()
         frames,
     });
 
-    let tracks = plan
-        .iter()
-        .zip(&loaded)
-        .map(|(t, l)| WebTrack {
-            id: t.id.clone(),
+    // The worker measured the tracks unmoved; their lanes get the song's moves here (after 0.7.0).
+    let ids: Vec<mw_core::TrackId> = plan.iter().map(|t| t.id.clone()).collect();
+    let measured: Vec<Vec<f32>> = (loaded.iter_mut())
+        .map(|l| std::mem::take(&mut l.envelope))
+        .collect();
+    let envelopes = song_envelopes(&project.stem_moves, &ids, &measured, rate, frames);
+    let tracks = ids
+        .into_iter()
+        .zip(envelopes)
+        .map(|(id, envelope)| WebTrack {
+            id,
             sample_rate: rate,
             frames,
-            envelope: fit_envelope(&l.envelope, rate, frames),
+            envelope,
         })
         .collect();
     rt.engine.borrow_mut().song = Some(SongTracks {
@@ -803,6 +809,7 @@ async fn load_deferred(song: &str, ids: &[mw_core::TrackId]) -> Result<Vec<WebTr
     if rt.params.debug {
         overlay(&rt, None);
     }
+    // Unmoved, like their audio: no stem move touches a track fetched later (`split_plan`).
     Ok((tracks.iter().zip(loaded))
         .map(|(t, l)| WebTrack {
             id: t.id.clone(),

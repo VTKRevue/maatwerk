@@ -1,7 +1,8 @@
 //! "Stuk verplaatsen" (0.7 laptop test, DESIGN §5 `stem_moves`): a range of one strip's stem moved to another
 //! strip, for a separation that put audio in the wrong stem (distorted vocals in the guitar, sax bleed in the
 //! vocals). One pure function, [`apply`], used by the desktop (on the decoded, shifted PCM of the whole tracks) and
-//! by the browser's engine worker (on windows of its stores around each move).
+//! by the browser's engine worker (on windows of its stores around each move); and its counterpart on loudness
+//! envelopes, [`apply_to_envelopes`], for the browser's lanes (measured in the worker before the moves).
 
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +122,94 @@ pub fn apply(moves: &[StemMove], rate: u32, tracks: &mut [MovePcm<'_>]) {
                     s[0] += moved[2 * k];
                     s[1] += moved[2 * k + 1];
                 }
+            }
+        }
+    }
+}
+
+/// One engine track's loudness envelope for [`apply_to_envelopes`]: dBFS per hop, its first hop starting at frame 0
+/// of the (aligned) track.
+#[derive(Debug)]
+pub struct MoveEnvelope<'a> {
+    /// Engine track id (`vocals`, `vocals~dry`, …).
+    pub id: &'a TrackId,
+    /// RMS level per hop, dBFS.
+    pub db: &'a mut [f32],
+}
+
+/// [`apply`] on loudness envelopes instead of PCM (after 0.7.0: the browser measures its lanes in the worker before
+/// the moves, the desktop after them). `envelopes` hold RMS dBFS per `hop_s` (hops of `round(hop_s · rate)` frames
+/// from frame 0) with `floor_db` for silence. Per move, in list order, with the same tracks skipped as by [`apply`]
+/// and per hop the mean of w² and (1 − w)² over its frames (frames outside the move: w = 0): every version of
+/// strip `from` gets power × mean (1 − w)², every version of strip `to` that [`apply`] adds to gets power + mean w² ·
+/// the power of `from`'s base before this move. A power sum: the stems are different sources (roughly
+/// uncorrelated), so it matches the moved audio's envelope to within a dB or so where there is sound.
+pub fn apply_to_envelopes(
+    moves: &[StemMove],
+    rate: u32,
+    hop_s: f64,
+    floor_db: f32,
+    envelopes: &mut [MoveEnvelope<'_>],
+) {
+    let hop = ((hop_s * f64::from(rate)).round() as usize).max(1);
+    let ramp = ((RAMP_S * f64::from(rate)).round() as usize).max(1);
+    let power = |db: f32| {
+        if db <= floor_db {
+            0.0
+        } else {
+            10f64.powf(f64::from(db) / 10.0)
+        }
+    };
+    let level = |p: f64| {
+        if p > 0.0 {
+            ((10.0 * p.log10()) as f32).max(floor_db)
+        } else {
+            floor_db
+        }
+    };
+    for m in moves.iter().filter(|m| m.is_valid()) {
+        let Some(base) = envelopes.iter().find(|e| *e.id == m.from) else {
+            continue;
+        };
+        if !envelopes.iter().any(|e| *e.id == m.to) {
+            continue;
+        }
+        let (a, b) = m.frames(rate);
+        let n = b - a;
+        if n == 0 {
+            continue;
+        }
+        // Per hop the move touches: (mean (1 − w)², mean w², power of the source's base before this move).
+        let first = a / hop;
+        let hops: Vec<(f64, f64, f64)> = (first..b.div_ceil(hop))
+            .map(|j| {
+                let (lo, hi) = ((j * hop).max(a), ((j + 1) * hop).min(b));
+                let (mut keep, mut moved) = ((hop - (hi - lo)) as f64, 0.0);
+                for f in lo..hi {
+                    let w = f64::from(weight(f - a, n, ramp));
+                    keep += (1.0 - w) * (1.0 - w);
+                    moved += w * w;
+                }
+                let src = base.db.get(j).map_or(0.0, |&d| power(d));
+                (keep / hop as f64, moved / hop as f64, src)
+            })
+            .collect();
+        for e in envelopes.iter_mut() {
+            let strip = strip_of(e.id);
+            let from = strip == m.from.as_str();
+            let backing =
+                e.id.as_str().split_once('~').is_some_and(|(_, v)| {
+                    v == Variant::Backing.suffix() || v == Variant::BackingDry.suffix()
+                });
+            let to = strip == m.to.as_str() && !backing;
+            if !(from || to) {
+                continue;
+            }
+            for (v, &(keep, moved, src)) in e.db.iter_mut().skip(first).zip(&hops) {
+                *v = match from {
+                    true => level(power(*v) * keep),
+                    false => level(power(*v) + moved * src),
+                };
             }
         }
     }
@@ -354,6 +443,158 @@ mod tests {
         // Past the end of the tracks: nothing to move, nothing breaks.
         run(&[mv("guitar", "vocals", 5.0, 6.0)], &mut t);
         assert_eq!(t, make());
+    }
+
+    const FLOOR: f32 = -120.0;
+
+    /// RMS dBFS per hop of `hop` frames (as `mw_audio::envelope::loudness_envelope`, which mw-core cannot see).
+    fn envelope(pcm: &[f32], hop: usize) -> Vec<f32> {
+        pcm.chunks(2 * hop)
+            .map(|c| {
+                let ms = c.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>() / c.len() as f64;
+                ((10.0 * ms.log10()) as f32).max(FLOOR)
+            })
+            .collect()
+    }
+
+    /// Deterministic noise in −1..1 (an LCG), different per `seed`, times `gain(frame)`.
+    fn noise(frames: usize, seed: u64, gain: impl Fn(usize) -> f32) -> Vec<f32> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        (0..frames)
+            .flat_map(|i| {
+                let g = gain(i);
+                [g * next(), g * next()]
+            })
+            .collect()
+    }
+
+    /// The envelopes first and then [`apply_to_envelopes`] give the envelopes of the moved audio ([`apply`] then
+    /// the RMS per hop): within 1.5 dB where there is sound, and the source at the floor inside a long move.
+    #[test]
+    fn moved_envelopes_follow_the_moved_audio() {
+        const R: u32 = 16_000;
+        const HOP_S: f64 = 0.05;
+        let hop = 800;
+        let frames = 10 * R as usize;
+        let s = |t: f64| (t * f64::from(R)) as usize;
+        let make = || {
+            vec![
+                // The guitar: loud, quieter from 4 s, silent from 8.5 s.
+                (
+                    TrackId::new("guitar"),
+                    noise(frames, 1, |i| match i {
+                        i if i < s(4.0) => 0.5,
+                        i if i < s(8.5) => 0.1,
+                        _ => 0.0,
+                    }),
+                ),
+                // The vocals: silent until 1.5 s, then medium.
+                (
+                    TrackId::new("vocals"),
+                    noise(frames, 2, |i| if i < s(1.5) { 0.0 } else { 0.2 }),
+                ),
+                (TrackId::new("vocals~dry"), noise(frames, 3, |_| 0.15)),
+                (TrackId::new("vocals~backing"), noise(frames, 4, |_| 0.05)),
+                (TrackId::new("drums"), noise(frames, 5, |_| 0.3)),
+            ]
+        };
+        // Edges off the hop grid; a long move, one back over part of it, one into the silent end, and two skipped
+        // (no such source, no such target).
+        let moves = [
+            mv("guitar", "vocals", 1.013, 5.537),
+            mv("vocals", "guitar", 3.2, 3.71),
+            mv("guitar", "vocals", 8.0, 9.5),
+            mv("piano", "vocals", 0.0, 9.0),
+            mv("drums", "piano", 0.0, 9.0),
+        ];
+        let mut exact = make();
+        let mut v: Vec<MovePcm<'_>> = exact
+            .iter_mut()
+            .map(|(id, p)| MovePcm { id, first: 0, pcm: p })
+            .collect();
+        apply(&moves, R, &mut v);
+        let exact: Vec<(TrackId, Vec<f32>)> = exact
+            .iter()
+            .map(|(id, p)| (id.clone(), envelope(p, hop)))
+            .collect();
+
+        let before: Vec<(TrackId, Vec<f32>)> = make()
+            .iter()
+            .map(|(id, p)| (id.clone(), envelope(p, hop)))
+            .collect();
+        let mut ours = before.clone();
+        let mut e: Vec<MoveEnvelope<'_>> = ours.iter_mut().map(|(id, db)| MoveEnvelope { id, db }).collect();
+        apply_to_envelopes(&moves, R, HOP_S, FLOOR, &mut e);
+
+        for ((id, x), (_, o)) in exact.iter().zip(&ours) {
+            assert_eq!(x.len(), o.len());
+            for (j, (&x, &o)) in x.iter().zip(o).enumerate() {
+                if x > -100.0 || o > -100.0 {
+                    assert!(
+                        (x - o).abs() < 1.5,
+                        "{id} hop {j}: moved audio {x:.1} dB, moved envelope {o:.1} dB"
+                    );
+                }
+            }
+        }
+        let at = |t: &[(TrackId, Vec<f32>)], id: &str, sec: f64| {
+            t.iter().find(|(i, _)| i.as_str() == id).unwrap().1[(sec / HOP_S) as usize]
+        };
+        // Inside the long move the guitar is silence; the vocals (and their dry version) have it, the backing not.
+        assert_eq!(at(&ours, "guitar", 2.0), FLOOR);
+        assert!(at(&ours, "vocals", 1.2) > at(&before, "guitar", 1.2) - 0.5);
+        assert!(at(&ours, "vocals~dry", 2.0) > at(&before, "vocals~dry", 2.0) + 3.0);
+        assert_eq!(
+            at(&ours, "vocals~backing", 2.0),
+            at(&before, "vocals~backing", 2.0)
+        );
+        // The second move brings the vocals (with the guitar in them) back to the guitar.
+        assert!(at(&ours, "guitar", 3.4) > -20.0);
+        // Untouched: the drums, and everything outside the moves.
+        assert_eq!(at(&ours, "drums", 2.0), at(&before, "drums", 2.0));
+        assert_eq!(at(&ours, "guitar", 0.5), at(&before, "guitar", 0.5));
+        assert_eq!(at(&ours, "vocals", 7.0), at(&before, "vocals", 7.0));
+    }
+
+    #[test]
+    fn moved_envelopes_skip_what_apply_skips() {
+        let make = || {
+            vec![
+                (TrackId::new("guitar"), vec![-20.0f32; 40]),
+                (TrackId::new("vocals~dry"), vec![-30.0f32; 40]),
+            ]
+        };
+        let mut t = make();
+        let mut e: Vec<MoveEnvelope<'_>> = t.iter_mut().map(|(id, db)| MoveEnvelope { id, db }).collect();
+        apply_to_envelopes(
+            &[
+                // No base `vocals` (only a variant of it): nothing receives, so nothing moves (as `apply`).
+                mv("guitar", "vocals", 0.2, 0.8),
+                mv("piano", "guitar", 0.2, 0.8),
+                mv("guitar", "guitar", 0.2, 0.8),
+                mv("guitar", "vocals~dry", 0.8, 0.2),
+            ],
+            RATE,
+            0.05,
+            FLOOR,
+            &mut e,
+        );
+        assert_eq!(t, make());
+        // Past the end of the envelopes: nothing breaks.
+        let mut t = vec![
+            (TrackId::new("guitar"), vec![-20.0f32; 40]),
+            (TrackId::new("vocals"), vec![-30.0f32; 40]),
+        ];
+        let copy = t.clone();
+        let mut e: Vec<MoveEnvelope<'_>> = t.iter_mut().map(|(id, db)| MoveEnvelope { id, db }).collect();
+        apply_to_envelopes(&[mv("guitar", "vocals", 5.0, 6.0)], RATE, 0.05, FLOOR, &mut e);
+        assert_eq!(t, copy);
     }
 
     #[test]

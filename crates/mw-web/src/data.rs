@@ -444,6 +444,33 @@ pub fn fit_envelope(env: &[f32], rate: u32, frames: u64) -> Vec<f32> {
         .collect()
 }
 
+/// The lanes of the tracks a song loads with (`ids`, their envelopes from the worker in the same order): each
+/// fitted with [`fit_envelope`], then the song's stem moves ("Stuk verplaatsen") applied to them
+/// (`stem_move::apply_to_envelopes`). The worker measures a track before the moves, which it applies to the PCM only
+/// at the song's `SetTracks`; the desktop measures after them (`session.rs`), so without this the lanes showed the
+/// moved audio on its old strip (after 0.7.0). The tracks fetched later need nothing: no move touches them
+/// ([`split_plan`]) and the worker adds them unmoved.
+pub fn song_envelopes(
+    moves: &[mw_core::StemMove],
+    ids: &[TrackId],
+    envelopes: &[Vec<f32>],
+    rate: u32,
+    frames: u64,
+) -> Vec<Vec<f32>> {
+    let mut out: Vec<Vec<f32>> = envelopes.iter().map(|e| fit_envelope(e, rate, frames)).collect();
+    let mut lanes: Vec<mw_core::stem_move::MoveEnvelope<'_>> = (ids.iter().zip(out.iter_mut()))
+        .map(|(id, db)| mw_core::stem_move::MoveEnvelope { id, db })
+        .collect();
+    mw_core::stem_move::apply_to_envelopes(
+        moves,
+        rate,
+        ENVELOPE_HOP_S,
+        mw_audio::envelope::FLOOR_DB,
+        &mut lanes,
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -962,5 +989,47 @@ mod tests {
         assert_eq!(fit_envelope(&env, rate, 120), [0.0, 1.0, 2.0]);
         // Same length: unchanged.
         assert_eq!(fit_envelope(&env, rate, 500), env);
+    }
+
+    /// After 0.7.0 (the user): a song with a move ("Stuk verplaatsen") showed the moved audio on its old strip in the
+    /// browser's lanes (the worker's envelopes are of the unmoved tracks). The lanes follow the moves now.
+    #[test]
+    fn the_lanes_follow_the_stem_moves() {
+        let rate = 48_000; // hop = 2400 frames, 20 hops a second
+        let frames = 20 * 48_000;
+        let ids: Vec<TrackId> = ["vocals", "vocals~dry", "vocals~backing", "guitar", "drums"]
+            .into_iter()
+            .map(TrackId::new)
+            .collect();
+        // From the worker: 18 s of steady levels (the fitted lanes run to 20 s, the floor after 18 s).
+        let worker: Vec<Vec<f32>> = [-20.0f32, -22.0, -30.0, -10.0, -15.0]
+            .iter()
+            .map(|&d| vec![d; 360])
+            .collect();
+        let moves = vec![mw_core::StemMove {
+            from: TrackId::new("guitar"),
+            to: TrackId::new("vocals"),
+            start: 10.0,
+            end: 12.0,
+        }];
+        let lanes = song_envelopes(&moves, &ids, &worker, rate, frames);
+        assert_eq!(lanes.len(), 5);
+        assert!(lanes.iter().all(|l| l.len() == 400));
+        let at = |i: usize, s: f64| lanes[i][(s * 20.0) as usize];
+        // Inside the move: the guitar silent, the vocals (and their dry version) with the guitar, the backing not.
+        let sum = |a: f32, b: f32| {
+            (10.0 * (10f64.powf(f64::from(a) / 10.0) + 10f64.powf(f64::from(b) / 10.0)).log10()) as f32
+        };
+        assert_eq!(at(3, 11.0), -120.0);
+        assert!((at(0, 11.0) - sum(-20.0, -10.0)).abs() < 0.01);
+        assert!((at(1, 11.0) - sum(-22.0, -10.0)).abs() < 0.01);
+        assert_eq!(at(2, 11.0), -30.0);
+        // Outside it, and the drums: as the worker measured.
+        assert_eq!((at(0, 9.0), at(3, 9.0), at(3, 13.0)), (-20.0, -10.0, -10.0));
+        assert!(lanes[4][..360].iter().all(|&d| d == -15.0));
+        assert_eq!(at(4, 19.0), -120.0);
+        // Without moves: just fitted.
+        let plain = song_envelopes(&[], &ids, &worker, rate, frames);
+        assert_eq!(plain[3], fit_envelope(&worker[3], rate, frames));
     }
 }
