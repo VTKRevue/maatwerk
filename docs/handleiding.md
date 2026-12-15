@@ -41,6 +41,14 @@ sporen scheiden (de analyse, zie "Zelf een nummer analyseren") is op Windows nog
 3. Start **Maatwerk** uit het menu van je bureaublad, of typ `maatwerk` in een terminal.
 
 Een nieuwe versie installeer je op dezelfde manier: de nieuwe uitpakken en `./install.sh` opnieuw starten.
+Of in één keer, met `scripts/update-linux.sh` uit deze repository: het kijkt welke versie de laatste is, downloadt
+ze enkel als ze nieuwer is dan de jouwe, controleert de download en installeert ze op dezelfde plaats:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/VTKRevue/maatwerk/main/scripts/update-linux.sh | bash
+```
+
+Daarna Maatwerk sluiten en opnieuw starten.
 
 ## Een pakket openen
 

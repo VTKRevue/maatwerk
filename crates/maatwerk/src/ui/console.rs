@@ -676,8 +676,8 @@ fn track_strip(
     meter: Meter,
     layout: Layout,
 ) -> Tops {
-    // A soloed part solos its strip: the strip shows it too.
-    let selected = t.soloed();
+    // A soloed part solos its strip: the strip shows it too (on a phone the parts do not act: `mix_track`).
+    let selected = app.ctrl.mix_track(t).soloed();
     if app.phone {
         // A phone (after 0.7.0, part 2): a tap solos, the fader at the bottom is silent; moving the fader of a
         // strip muted elsewhere unmutes it.
@@ -708,16 +708,6 @@ fn track_strip(
                 track: t.id.clone(),
                 on: true,
             });
-        } else if tapped && !t.solo && selected {
-            // Soloed only through its parts (set on a computer; review of 0.7.0, phone #1): the tap clears them.
-            for part in Part::ALL {
-                let track = t.id.clone();
-                app.ctrl.mixer(MixerCmd::SetPartSolo {
-                    track,
-                    part,
-                    on: false,
-                });
-            }
         } else if tapped {
             app.ctrl.mixer(MixerCmd::ToggleSolo { track: t.id.clone() });
         }

@@ -65,6 +65,11 @@ pub(crate) struct State {
     pub dead: Option<String>,
     /// What the open song was loaded without, for [`api::WebHost::request_tracks`].
     deferred: Option<Deferred>,
+    /// The show on screen and its package's folder (`dir`), as [`load_index`] showed it.
+    shown: Option<(String, String)>,
+    /// `data/index.json` was last read ([`now_ms`]), and the app was told of a new package ([`package_check`]).
+    index_read_ms: f64,
+    told_new_package: bool,
 }
 
 /// The tracks left out of a song's load (`data::split_plan`).
@@ -266,7 +271,11 @@ pub(crate) async fn load_index() {
             return;
         }
     };
-    rt.loader.borrow_mut().index = Some(Rc::clone(&index));
+    {
+        let mut l = rt.loader.borrow_mut();
+        l.index = Some(Rc::clone(&index));
+        l.index_read_ms = now_ms();
+    }
     let show = rt
         .params
         .show
@@ -277,6 +286,7 @@ pub(crate) async fn load_index() {
         emit(WebEvent::Error("Er staat nog geen show op de server.".to_owned()));
         return;
     };
+    rt.loader.borrow_mut().shown = Some((show.id.clone(), show.dir.clone()));
     emit(WebEvent::Show(WebShow {
         id: show.id.clone(),
         title: show.title.clone(),
@@ -358,6 +368,7 @@ async fn fresh_index(seq: u64) -> Option<Rc<Index>> {
             if current(seq) {
                 rt().loader.borrow_mut().index = Some(Rc::clone(&i));
             }
+            new_package(&i);
             Some(i)
         }
         Err(e) => {
@@ -366,6 +377,47 @@ async fn fresh_index(seq: u64) -> Option<Rc<Index>> {
             ));
             rt().loader.borrow().index.clone()
         }
+    }
+}
+
+/// At most this often the minute's poll reads `data/index.json` for [`package_check`] (ms; a little under the
+/// poll's minute, so a late poll still reads it).
+const PACKAGE_CHECK_MS: f64 = 55_000.0;
+
+/// With the minute's poll (after 0.7.0, part 3): `data/index.json` read again, at most once a minute (a song request
+/// reads it too: [`fresh_index`]), to see whether the show on screen has a new package ([`new_package`]).
+pub(crate) async fn package_check() {
+    let rt = rt();
+    {
+        let l = rt.loader.borrow();
+        if l.shown.is_none() || l.told_new_package || now_ms() - l.index_read_ms < PACKAGE_CHECK_MS {
+            return;
+        }
+    }
+    rt.loader.borrow_mut().index_read_ms = now_ms();
+    match fetch_text(data::INDEX_URL).await.and_then(|t| Index::parse(&t)) {
+        Ok(index) => new_package(&index),
+        Err(e) => log(&format!(
+            "mw-web: data/index.json not read for the package check ({e})"
+        )),
+    }
+}
+
+/// `index` (read just now) gives the show on screen another package than the one it was shown with: the app
+/// shows the bar "Nieuwe versie van de nummers" (once).
+fn new_package(index: &Index) {
+    let rt = rt();
+    let changed = {
+        let mut l = rt.loader.borrow_mut();
+        l.index_read_ms = now_ms();
+        let changed = (l.shown.as_ref()).is_some_and(|(id, dir)| data::package_changed(index, id, dir))
+            && !l.told_new_package;
+        l.told_new_package |= changed;
+        changed
+    };
+    if changed {
+        log("mw-web: the show has a new package: the bar");
+        emit(WebEvent::NewPackage);
     }
 }
 
@@ -420,7 +472,13 @@ async fn load_song(show_id: &str, key: &str, seq: u64, limit: bool) -> Result<()
     let rate = rt.audio.rate;
     // The song's length as the package records it; a hidden original then waits until it is shown.
     let recorded = recorded_frames(&project, manifest.as_ref(), rate);
-    let (plan, deferred) = split_plan(&project, plan, recorded.is_some(), limit);
+    // On a phone the parts and "reverb uit" do not act (after 0.7.0, part 3: `Track::on_a_phone`, as the app's
+    // mix): with "RAM-gebruik beperken" their variants are not loaded.
+    let (plan, deferred) = if super::device::phone() {
+        split_plan(&data::on_a_phone(&project), plan, recorded.is_some(), limit)
+    } else {
+        split_plan(&project, plan, recorded.is_some(), limit)
+    };
     let project_ms = now_ms() - t0;
     {
         let mut p = progress.borrow_mut();

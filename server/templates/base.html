@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Maatwerk{% endblock %}</title>
-<link rel="icon" href="{% static 'img/maatwerk.svg' %}" type="image/svg+xml">
+{# The app's icon (web/site/favicon.*, public: core.middleware), as on the app's page and the help page. #}
+<link rel="icon" href="{% url 'web_file' 'favicon.png' %}" type="image/png" sizes="180x180">
+<link rel="icon" href="{% url 'web_file' 'favicon.svg' %}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{% url 'web_file' 'favicon.png' %}">
 <link rel="stylesheet" href="{% static 'css/maatwerk.css' %}">
 {% block head %}{% endblock %}
 </head>

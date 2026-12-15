@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import subprocess
@@ -80,19 +81,23 @@ def package_bytes(show_id="revue-2027", title="Revue 2027", songs=(("rosanna", "
         for i, (song_key, song_title, artist) in enumerate(songs, 1):
             folder = f"nummers/{i:02} {song_title}"
             key = KEY if i == 1 else KEY[:-2] + f"{i:02}"  # each song its own audio (cache key)
+            audio = flac(1.0, 330 + i)
             project = {"format": "maatwerk-project", "id": song_key, "title": song_title, "artist": artist,
-                       "audio": {"kind": "single", "path": f"{song_key}.flac", "sha256": key},
+                       "audio": {"kind": "single", "path": f"{song_key}.flac",
+                                 "sha256": hashlib.sha256(audio).hexdigest()},
                        "analysis": {"folder": "analyse", "cache_key": key}}
             z.writestr(f"{folder}/{song_key}.maatwerk.json", json.dumps(project))
-            z.writestr(f"{folder}/{song_key}.flac", flac(1.0, 330 + i))
+            z.writestr(f"{folder}/{song_key}.flac", audio)
             entry = f"{folder}/analyse/{key}"
-            manifest = {"stems": [{"role": r, "path": f"stems/{r}.flac"} for r in stems],
+            stem_files = {r: flac(1.0, {"bass": 110, "vocals": 660}.get(r, 200 + 50 * k)) for k, r in enumerate(stems)}
+            manifest = {"stems": [{"role": r, "path": f"stems/{r}.flac",
+                                   "sha256": hashlib.sha256(stem_files[r]).hexdigest()} for r in stems],
                         "alignment": {"shift_frames": 0, "sample_rate": 44100}}
             if stems_gain is not None:
                 manifest["stems_gain"] = stems_gain
             z.writestr(f"{entry}/manifest.json", json.dumps(manifest))
-            for k, r in enumerate(stems):
-                z.writestr(f"{entry}/stems/{r}.flac", flac(1.0, {"bass": 110, "vocals": 660}.get(r, 200 + 50 * k)))
+            for r, data in stem_files.items():
+                z.writestr(f"{entry}/stems/{r}.flac", data)
             z.writestr(f"{entry}/beats.json", "[]")
             show_songs.append({"id": song_key, "number": i, "path": f"{folder}/{song_key}.maatwerk.json"})
         manifest = {"format": "maatwerk-package", "version": 1, "show": {

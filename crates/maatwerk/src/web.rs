@@ -82,6 +82,9 @@ pub enum WebEvent {
     Offline(bool),
     /// Logging out: not everything reached the server (review fix 23); the app asks whether to log out anyway.
     LogoutUnsaved,
+    /// The open show has a new package on the server (after 0.7.0, part 3: `data/index.json` read again with the
+    /// minute's poll, or at a song request, names another `dir`): the quiet bar "Nieuwe versie van de nummers".
+    NewPackage,
 }
 
 /// What the app uses of `api/ik` (web extras phase D).
@@ -406,6 +409,7 @@ impl WebApp {
         let mut link = WebLink::new(store.clone());
         link.page_url = host.page_url();
         link.ram_default = host.ram_default();
+        link.phone = host.phone();
         ctrl.web = Some(link);
         if let Some(k2) = host.k2() {
             ctrl.selection_spectrum.set_remote(k2);
@@ -468,6 +472,7 @@ impl WebApp {
                     w.logout_ask = true;
                 }
             }
+            WebEvent::NewPackage => ctrl.web_new_package(),
         }
         self.send_requests();
     }

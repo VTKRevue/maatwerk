@@ -332,7 +332,7 @@ impl MaatwerkApp {
                 + usize::from(self.ctrl.analysis_banner())
                 + usize::from(self.score.ask.is_some())
                 + usize::from(self.ctrl.stems_waiting())
-                + usize::from(self.ctrl.web_newer_version().is_some())
+                + usize::from(self.ctrl.web_reload_bar().is_some())
                 + usize::from(self.ctrl.web_link_notice().is_some());
             let banner = banners as f32 * BANNER_H;
             let central_fixed =
@@ -1848,12 +1848,12 @@ pub const LINK_RESTORE: &str = "Terugzetten";
 /// The version bar's button (web extras phase D).
 pub const RELOAD: &str = "Herladen";
 
-/// The browser version's quiet bar when the server has a newer version of the app (web extras phase D): "Herladen"
-/// saves and reloads the page.
+/// The browser version's quiet bar when the server has a newer version of the app (web extras phase D) or a new
+/// package of the show (after 0.7.0, part 3): "Herladen" saves and reloads the page.
 pub fn version_bar(app: &mut MaatwerkApp, ui: &mut Ui) {
-    if app.ctrl.web_newer_version().is_none() {
+    let Some(text) = app.ctrl.web_reload_bar() else {
         return;
-    }
+    };
     Frame::new()
         .fill(theme::SURFACE2)
         .stroke(Stroke::new(1.0, theme::BORDER2))
@@ -1861,7 +1861,7 @@ pub fn version_bar(app: &mut MaatwerkApp, ui: &mut Ui) {
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Er is een nieuwe versie van Maatwerk —").color(theme::TEXT));
+                ui.label(RichText::new(text).color(theme::TEXT));
                 if ui
                     .button(RELOAD)
                     .on_hover_text("Je wijzigingen worden eerst bewaard")

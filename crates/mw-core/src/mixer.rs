@@ -624,6 +624,20 @@ impl Track {
     pub fn offers(&self, v: Variant) -> bool {
         self.dry_offered || !matches!(v, Variant::Dry | Variant::LeadDry | Variant::BackingDry)
     }
+
+    /// What of this strip acts on a phone (after 0.7.0, part 3: what the phone does not show has no effect there):
+    /// its fader, mute, solo and visibility; not its Lead/Backing parts (the plain stem plays, their solo, mute and
+    /// levels do nothing), "reverb uit", its EQ or its channel mode (stereo). A copy for the mix: the saved track is
+    /// unchanged.
+    pub fn on_a_phone(&self) -> Track {
+        Track {
+            parts: None,
+            dry: false,
+            eq: Eq::default(),
+            channel: ChannelMode::Stereo,
+            ..self.clone()
+        }
+    }
 }
 
 /// What a strip plays (DESIGN "Changes in 0.7.0", mixing), given which of its variants are loaded.

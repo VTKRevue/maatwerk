@@ -17,7 +17,12 @@ Het rekenwerk (vertragen, mixen, EQ) gebeurt in de browser van het bandlid; de s
   voortgangsbalk; een stuk dat mislukt wordt opnieuw geprobeerd, en een afgebroken upload gaat verder als je
   hetzelfde bestand opnieuw kiest. De server controleert het,
   pakt het uit en zet de sporen om naar Opus (met de zes sporen van 0.7 ±40–65 MB per nummer, naargelang de
-  extra's van de zang; een nummer met de vier sporen van Demucs ±25 MB). Een nieuwer pakket
+  extra's van de zang; een nummer met de vier sporen van Demucs ±25 MB). Elk spoor maar één keer: een spoor dat
+  niet veranderde, neemt een nieuw pakket over van het vorige (`data/a/`, op de sha256 van het bestand; een mp3
+  zoals ze is), zodat bandleden enkel opnieuw downloaden wat veranderde; wat geen bewaard pakket meer gebruikt,
+  verdwijnt. Een pakket "zonder audio" bevat geen enkel geluidsbestand (ook de extra's van de zang niet): de server
+  neemt elk bestand enkel over als een volledig pakket precies dat bestand al naar `data/a/` bracht, anders weigert
+  hij het ("'<titel>': spoor bas staat nog niet online: upload een volledig pakket (met audio)."). Een nieuwer pakket
   van dezelfde show vervangt het vorige; het originele pakket blijft downloadbaar voor de desktop-app. Per pakket
   staat wat er veranderde tegenover het vorige (nieuw, weg, titel, secties, maatrooster, notities, audio per nummer;
   de app toont het op het startscherm), en per show een premièredatum voor het aftellen.
@@ -82,7 +87,7 @@ privacyverklaring staat op `/privacy/`.
    deploy/update.sh               # de nieuwste release: bouwen en starten
    ```
 5. **Proxy**: kopieer `deploy/maatwerk.site` naar `server-proxy/config/` en herstart de proxy. Het laat uploads tot
-   3 GB toe. Staat er vóór die proxy nog een andere (van VTK) met een lagere grens, dan kan je een pakket ook op de
+   5 GB toe. Staat er vóór die proxy nog een andere (van VTK) met een lagere grens, dan kan je een pakket ook op de
    server zelf toevoegen:
    ```bash
    cp "Revue 2027.maatwerkpakket" data/     # data/ is /data in de container
@@ -102,7 +107,9 @@ image neemt altijd de webapp van dezelfde release (nagekeken met de `SHA256SUMS.
 webapp passen bij elkaar. Het script neemt de nieuwste
 tag waarvan de release al klaar is, bewaart eerst de database in `data/backup/` (30 dagen, de twee nieuwste altijd) en zet de
 vorige versie met die kopie terug als de nieuwe niet gezond opstart. Werk de server bij vóór je een pakket van een
-nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7.
+nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7. **Na de update naar 0.7.0** moet het eerste
+pakket van een show een volledig pakket zijn (met audio): de pakketten van vóór de update blijven hun eigen
+bestanden serveren tot ze verdwijnen, maar een pakket "zonder audio" kan er niets van overnemen.
 
 ### Back-ups
 

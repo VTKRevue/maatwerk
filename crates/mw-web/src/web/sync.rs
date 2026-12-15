@@ -1016,6 +1016,8 @@ pub(crate) async fn poll_ik() {
                 if changed == Some(true) {
                     emit_ik();
                 }
+                // A new package of the show (after 0.7.0, part 3): `data/index.json`, at most once a minute.
+                super::loader::package_check().await;
             }
         }
         401 => logged_out(),

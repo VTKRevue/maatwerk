@@ -420,21 +420,21 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
     {
         let dir = root.join(&key);
         if let Ok(files) = entry_files(&dir) {
-            // The stems that are audio ("Zonder audio" leaves them out); the vocal extras the song offers are not:
-            // they are small, and the server has none of them when the maker just turned one on.
+            // The stems that are audio, the vocal extras the song offers included: "Zonder audio" leaves them all
+            // out (the server borrows an extra online only when it is the same file; part 3 after 0.7.0).
             let (mut stems, mut left_out) = (HashSet::new(), HashSet::new());
             if let Ok(Some(e)) = cache::CacheEntry::load(&root, &key) {
                 p.stems |= !e.manifest.stems.is_empty();
                 for s in e.manifest.stems {
-                    let variant = mw_core::mixer::stem_variant(&s.role).map(|(_, v)| v);
                     if !stem_in_package(&project, &s.role) {
                         left_out.insert(s.path);
-                    } else if let Some(v) = variant {
+                        continue;
+                    }
+                    if let Some((_, v)) = mw_core::mixer::stem_variant(&s.role) {
                         p.dry |= v == mw_core::mixer::Variant::Dry;
                         p.parts |= v != mw_core::mixer::Variant::Dry;
-                    } else {
-                        stems.insert(s.path);
                     }
+                    stems.insert(s.path);
                 }
             }
             for (src, rel) in files.into_iter().filter(|(_, rel)| !left_out.contains(rel)) {
@@ -490,8 +490,8 @@ pub fn estimate(songs: &[SongPlan], selected: &HashSet<String>, extras: Extras) 
 }
 
 /// The largest package the Maatwerk server takes: `MAX_PACKAGE_BYTES` in `server/config/settings.py` (env
-/// `MAX_PACKAGE_MB`, default 3000). "Pakket maken" warns above it (a package for the band members may be larger).
-pub const SERVER_MAX_BYTES: u64 = 3000 * 1024 * 1024;
+/// `MAX_PACKAGE_MB`, default 5000). "Pakket maken" warns above it (a package for the band members may be larger).
+pub const SERVER_MAX_BYTES: u64 = 5000 * 1024 * 1024;
 
 /// `pakket.json`'s mark of a package without audio (`show.package.zonder_audio`): for the server only, which takes
 /// the audio from the version it has; the desktop app does not unpack it.

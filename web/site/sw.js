@@ -12,6 +12,12 @@
 //   server sends them as immutable). At most DATA_CAP bytes (or half of what the browser allows this site): the
 //   songs used longest ago go first, a song's files together; files of packages no longer in index.json go when a
 //   fresh index.json comes in. Not in the cache and no network: 503 with X-Maatwerk-Offline (main.js says so).
+// - The shared audio (after 0.7.0, part 3): the server keeps each transcoded file once, data/a/<key>.opus (the
+//   sha256 of its lossless source and the bitrate), for every package with that source; the package's song files
+//   and stems manifests name it (/a/<key>.opus: relative to data/). Kept like a package's files (each file on its
+//   own in the order of use), and as long as a song of a fresh index.json still names it (its song file and
+//   manifest read, from the cache or the network): an upload that changes one song makes this browser download
+//   that song's new files only.
 // - Everything else (api/, report, log, login/, logout/, beheer/, mijn-gegevens/, privacy/, …) is never touched:
 //   the browser asks the server as if there were no service worker.
 'use strict';
@@ -22,6 +28,7 @@ const SHELL = 'mw-shell-';
 const DATA = 'mw-data';
 const META = 'mw-meta';
 const INDEX = 'data/index.json';
+const SHARED = 'data/a/';
 const VERSION_WAIT_MS = 1500;
 const SHELL_WAIT_MS = 15000;
 const INDEX_WAIT_MS = 3000;
@@ -218,9 +225,11 @@ function save() {
 }
 
 // A song's files go together: data/<dir>/nummers/<song folder>/… (package.rs's layout); other files on their own
-// folder's (data/<dir>/pakket.json: data/<dir>).
+// folder's (data/<dir>/pakket.json: data/<dir>); a shared file (data/a/…, of any number of songs) on its own.
 function group(u) {
-	const parts = new URL(u).pathname.slice(BASE.length).split('/');
+	const rel = new URL(u).pathname.slice(BASE.length);
+	if (rel.startsWith(SHARED)) return rel;
+	const parts = rel.split('/');
 	return parts.slice(0, Math.min(parts.length - 1, 4)).join('/');
 }
 
@@ -291,15 +300,84 @@ async function dataFile(req, later) {
 	return r;
 }
 
-// Files of packages that are no longer listed go (a fresh index.json).
+// A path segment as data.rs `encode_segment` writes it (RFC 3986's unreserved characters stay): the same URL, so
+// the same cache entry, as the page asks for.
+const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+
+// The URL of `rel`, named in a file of folder `folder` of the package in data/<dir>/ (as data.rs `locate` and
+// `IndexShow::url`): relative to `folder`, `..` resolved; one that starts with / is relative to data/ (the shared
+// audio, /a/<key>.opus); one that leaves the package is under data/, never above it.
+function fileUrl(dir, folder, rel) {
+	const root = rel.startsWith('/');
+	const out = [];
+	let above = root;
+	for (const s of [...(root ? [] : folder.split('/')), ...rel.split('/')]) {
+		if (s === '' || s === '.') continue;
+		if (s === '..') { if (!out.length) above = true; else out.pop(); continue; }
+		out.push(s);
+	}
+	return url(['data', ...(above ? [] : [dir]), ...out].map(enc).join('/'));
+}
+
+const folderOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+
+// A package file's JSON: from the cache, else the network (then kept: a package's files never change); {} when the
+// server does not have it (404: names nothing), null when it cannot be read.
+async function packageJson(u) {
+	try {
+		let r = await (await caches.open(DATA)).match(u);
+		if (!r) {
+			r = await fetch(new Request(u, { credentials: 'same-origin' }));
+			if (r.status === 404 && !r.redirected) return {};
+			if (r.status !== 200 || r.type !== 'basic' || r.redirected) return null;
+			await keep(u, r.clone());
+		}
+		return await r.json();
+	} catch (e) {
+		return null;
+	}
+}
+
+// Every file the songs of `index` name (their song files, manifests, audio and stems), or null when one song's
+// files could not be read (then nothing shared goes).
+async function references(index) {
+	const refs = new Set();
+	for (const show of index.shows || []) {
+		for (const song of show.songs || []) {
+			const songUrl = fileUrl(show.dir, '', song.path);
+			refs.add(songUrl);
+			const p = await packageJson(songUrl);
+			if (!p) return null;
+			const folder = folderOf(song.path);
+			if (p.audio && typeof p.audio.path === 'string') refs.add(fileUrl(show.dir, folder, p.audio.path));
+			const a = p.analysis;
+			if (!a || typeof a.folder !== 'string' || typeof a.cache_key !== 'string') continue;
+			const mPath = `${folder ? folder + '/' : ''}${a.folder}/${a.cache_key}/manifest.json`;
+			const mUrl = fileUrl(show.dir, '', mPath);
+			refs.add(mUrl);
+			const m = await packageJson(mUrl);
+			if (!m) return null;
+			for (const s of m.stems || []) {
+				if (s && typeof s.path === 'string') refs.add(fileUrl(show.dir, folderOf(mPath), s.path));
+			}
+		}
+	}
+	return refs;
+}
+
+const shared = (u) => new URL(u).pathname.slice(BASE.length).startsWith(SHARED);
+
+// Files of packages that are no longer listed go, and the shared files no song of it names any more (a fresh
+// index.json).
 async function prune(index) {
 	const dirs = new Set((index.shows || []).map((s) => s.dir));
 	const m = await dataMeta();
+	const refs = Object.keys(m.files).some(shared) ? await references(index) : null;
 	const cache = await caches.open(DATA);
 	let gone = 0;
 	for (const u of Object.keys(m.files)) {
 		const dir = new URL(u).pathname.slice(BASE.length).split('/')[1];
-		if (!dirs.has(dir)) {
+		if (shared(u) ? refs && !refs.has(u) : !dirs.has(dir)) {
 			delete m.files[u];
 			await cache.delete(u);
 			gone++;

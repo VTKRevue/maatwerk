@@ -9,6 +9,7 @@ urlpatterns = [
     path("", views.app, name="app"),
     path("healthz", healthz, name="healthz"),
     path("data/index.json", views.index_json, name="index_json"),
+    re_path(r"^data/a/(?P<name>[^/]+)$", views.content_file, name="content_file"),  # before data/<dir>/…
     path("data/<str:dir>/<path:path>", views.data_file, name="data_file"),
     path("pakket/<int:pk>/", views.download_package, name="download_package"),
     path("report", views.report, name="report"),  # the browser version's crash and debug reports

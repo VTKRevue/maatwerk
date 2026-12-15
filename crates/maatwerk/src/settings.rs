@@ -948,7 +948,7 @@ mod tests {
         assert_eq!(s.output_latency_ms, 0.0);
         assert_eq!(s.separation_model, SeparationModel::Best);
         assert_eq!(s.piano_gain_db, 0.0, "clamped");
-        assert_eq!(s.cache_max_gb, 25.0);
+        assert_eq!(s.cache_max_gb, 10.0, "the default is 10");
         assert_eq!(
             issues,
             [

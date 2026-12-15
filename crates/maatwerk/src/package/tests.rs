@@ -779,8 +779,9 @@ fn a_package_carries_only_the_vocal_extras_the_song_offers() {
     pa.tracks[vi].dry_offered = true;
     let (names, _) = packed(&pa, "4.maatwerkpakket");
     assert_eq!(names.len(), 5, "{names:?}");
-    // "Zonder audio" (review of 0.7, F1 item 4): the extras the song offers go along (small; the server may not
-    // have them yet), the stems and the song's audio do not. The plan names them for the package window.
+    // "Zonder audio" (part 3 after 0.7.0, the user: "laat ze eruit"): no audio at all, the extras the song offers
+    // included; the manifest still lists them (the server borrows them online by their sha256). The plan names
+    // them for the package window.
     let mut req = request(&f, &f.dir.join("6.maatwerkpakket"), false);
     assert_eq!(
         req.songs.iter().map(|s| (s.dry, s.parts)).collect::<Vec<_>>(),
@@ -789,27 +790,42 @@ fn a_package_carries_only_the_vocal_extras_the_song_offers() {
     let all: HashSet<String> = req.songs.iter().map(|s| s.id.clone()).collect();
     let full = estimate(&req.songs, &all, req.extras);
     req.extras.no_audio = true;
+    let audio: u64 = req.songs.iter().map(|s| s.audio_bytes).sum();
     let extras: u64 = (req.songs[0].files.iter())
         .filter(|f| f.name.contains("/stems/vocals_"))
         .map(|f| f.size)
         .sum();
-    assert!(extras > 0 && estimate(&req.songs, &all, req.extras) > extras);
-    assert!(estimate(&req.songs, &all, req.extras) < full - extras);
+    assert!(extras > 0 && audio > extras);
+    assert_eq!(estimate(&req.songs, &all, req.extras), full - audio);
     make(&req, &quiet(), &no()).unwrap();
-    let mut stems: Vec<String> = (zip_names(&req.dest).into_iter())
+    let names = zip_names(&req.dest);
+    let audio_files: Vec<&String> = (names.iter())
         .map(|(n, _)| n)
         .filter(|n| n.ends_with(".flac") || n.ends_with(".wav"))
-        .map(|n| n.rsplit('/').next().unwrap().to_owned())
         .collect();
-    stems.sort();
+    assert!(audio_files.is_empty(), "{audio_files:?}");
+    let manifest = (names.iter())
+        .map(|(n, _)| n)
+        .find(|n| n.ends_with("manifest.json"))
+        .unwrap();
+    let mut z = zip::ZipArchive::new(fs::File::open(&req.dest).unwrap()).unwrap();
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(manifest).unwrap(), &mut json).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let mut listed: Vec<&str> = (v["stems"].as_array().unwrap().iter())
+        .filter(|s| s["sha256"].is_string())
+        .filter_map(|s| s["role"].as_str())
+        .filter(|r| r.starts_with("vocals_"))
+        .collect();
+    listed.sort();
     assert_eq!(
-        stems,
+        listed,
         [
-            "vocals_backing.flac",
-            "vocals_backing_dry.flac",
-            "vocals_dry.flac",
-            "vocals_lead.flac",
-            "vocals_lead_dry.flac"
+            "vocals_backing",
+            "vocals_backing_dry",
+            "vocals_dry",
+            "vocals_lead",
+            "vocals_lead_dry"
         ]
     );
     // The cache entry itself is untouched.

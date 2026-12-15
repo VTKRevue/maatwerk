@@ -1,5 +1,6 @@
 # Every push and pull request to main: fmt, clippy, tests, a release build and the archives on Linux and Windows
-# (build.yml; the archives as artifacts for 7 days, so packaging is tested before a tag).
+# (build.yml; the archives as artifacts for 7 days, so packaging is tested before a tag), and the Python tests
+# (job `python`: the analysis workers in their locked CPU-only venv; the server's when the deploy key is there).
 name: CI
 
 on:
@@ -21,3 +22,65 @@ jobs:
     with:
       package: true
       retention-days: 7
+
+  python:
+    name: Python (workers, server)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      # The server needs the private package revue-login (server/pyproject.toml): read with a read-only deploy key,
+      # the repository secret REVUE_LOGIN_DEPLOY_KEY, which only the server step sees. Without it (not set, or a
+      # pull request from a fork) the server tests are skipped.
+      HAS_KEY: ${{ secrets.REVUE_LOGIN_DEPLOY_KEY != '' }}
+      UV_CACHE_DIR: ${{ github.workspace }}/.uv-cache
+      UV_PYTHON_INSTALL_DIR: ${{ github.workspace }}/.uv-python
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Environment
+        run: |
+          echo "MW_DEPS=$PWD/.deps" >>"$GITHUB_ENV"
+          echo "UV=$PWD/.deps/uv-$(sed -n 's/^UV_VERSION=//p' third_party/uv/pin.env)/uv" >>"$GITHUB_ENV"
+      - name: Cache the pinned sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps
+          key: deps-python-${{ hashFiles('third_party/uv/pin.env', 'third_party/beat_this/pin.env') }}
+      - name: Pinned uv and beat_this (checked against their pin.env)
+        run: |
+          third_party/uv/fetch.sh
+          third_party/beat_this/fetch.sh
+      # The Python builds only, once per uv pin and lock file; the wheels (torch CPU ±0.2 GB) come anew each run, so
+      # no cache ever holds a package the server step fetched.
+      - name: Cache the Python builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .uv-python
+          key: uv-python-${{ hashFiles('workers/uv.lock', 'third_party/uv/pin.env') }}
+      - name: Workers' venv (as `maatwerk setup-analysis`, from uv.lock; CPU-only torch, Python 3.11)
+        run: UV_PROJECT_ENVIRONMENT="$PWD/.venv-workers" "$UV" sync --frozen --no-dev --project workers
+      - name: Workers' tests (as scripts/gate.sh with MW_WORKERS_PYTHON)
+        run: OMP_NUM_THREADS=2 .venv-workers/bin/python -m unittest discover -s workers/tests
+      - name: Server's tests
+        if: env.HAS_KEY == 'true'
+        env:
+          REVUE_LOGIN_DEPLOY_KEY: ${{ secrets.REVUE_LOGIN_DEPLOY_KEY }}
+          # Its own uv cache, outside the workspace and never cached: it holds the private package.
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-server
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+          mkdir -p -m 700 ~/.ssh
+          printf '%s\n' "$REVUE_LOGIN_DEPLOY_KEY" >~/.ssh/revue-login && chmod 600 ~/.ssh/revue-login
+          # GitHub's ed25519 host key, pinned (as server/Dockerfile).
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \
+            >~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/revue-login -o IdentitiesOnly=yes"
+          cd server
+          "$UV" sync --frozen
+          "$UV" run --frozen pytest
+      - name: Server's tests skipped
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::notice::Server tests skipped: no REVUE_LOGIN_DEPLOY_KEY secret (the private revue-login package)."

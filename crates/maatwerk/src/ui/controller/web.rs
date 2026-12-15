@@ -72,6 +72,9 @@ pub struct WebLink {
     pub request_tracks: Option<(String, String, Vec<TrackId>)>,
     /// The device's default of "RAM-gebruik beperken" (the host's [`crate::web::WebHost::ram_default`]).
     pub ram_default: bool,
+    /// A phone (the host's [`crate::web::WebHost::phone`]): what it does not show has no effect
+    /// ([`Controller::phone`], after 0.7.0 part 3).
+    pub phone: bool,
     /// `api/ik` (web extras phase D; `None`: no server); `ik_known`: it was answered (or there is none).
     pub ik: Option<crate::web::WebIk>,
     pub ik_known: bool,
@@ -94,6 +97,8 @@ pub struct WebLink {
     pub practice: crate::oefenen::Practice,
     /// A newer version of the app on the server (its version).
     pub newer: Option<String>,
+    /// The show has a new package on the server ([`crate::web::WebEvent::NewPackage`], after 0.7.0 part 3).
+    pub new_package: bool,
     /// A page the app must ask the host for; taken by the app.
     pub page: Option<super::PageRequest>,
     /// The page's address (links are made on it; the host's `page_url`).
@@ -143,6 +148,7 @@ impl WebLink {
             failed: Vec::new(),
             request_tracks: None,
             ram_default: false,
+            phone: false,
             ik: None,
             ik_known: false,
             pakketten: Vec::new(),
@@ -155,6 +161,7 @@ impl WebLink {
             link_override: None,
             practice: Default::default(),
             newer: None,
+            new_package: false,
             page: None,
             page_url: String::new(),
             logout_ask: false,
@@ -539,7 +546,8 @@ impl Controller {
 
     /// Loads the open song again from the store when it changed elsewhere ([`Controller::web_synced`]), also while
     /// it plays: the project is replaced in place, like an undo (the tracks, the playhead, playing, the active loop,
-    /// speed and pitch stay as they are here; the engine only gets the parameters that differ, so the audio goes
+    /// speed and pitch stay as they are here, except the pitch on a phone: it hides the pitch, so it takes the
+    /// stored one and never writes its own back; the engine only gets the parameters that differ, so the audio goes
     /// on without a jump). The changes of this browser not saved yet are dropped: the version that reached the
     /// server first wins. Waits while [`Controller::web_reload_blocked`]; forgotten when another song is open by
     /// now (it opens from the store anyway). While a song loads it waits: the reload may be the loading song's.
@@ -574,8 +582,12 @@ impl Controller {
         self.web_link_rebase(&mut project);
         let here = &self.state.project.playback;
         project.playback.speed = here.speed;
-        project.playback.pitch = here.pitch;
-        project.playback.pitch_extra = here.pitch_extra.clone();
+        // A phone hides the pitch (after 0.7.0, part 3): the stored one stays, else its next save would write its
+        // stale pitch over the computer's.
+        if !self.phone() {
+            project.playback.pitch = here.pitch;
+            project.playback.pitch_extra = here.pitch_extra.clone();
+        }
         project.playback.active_loop = here.active_loop.clone();
         project.playback.loop_on = here.loop_on;
         project.playback.position = here.position;
@@ -612,7 +624,8 @@ impl Controller {
         let Some(w) = &self.web else { return Vec::new() };
         let loaded = |id: &TrackId| self.loaded_tracks.contains(id);
         let mut out = Vec::new();
-        for t in &self.state.project.tracks {
+        // As the strips act (on a phone the parts and "reverb uit" do not: their variants are not fetched).
+        for t in self.mix_tracks().iter() {
             if t.is_original() {
                 let shown = t.visible || self.state.listen == mw_core::mixer::ListenSource::Original;
                 if shown && w.deferred.contains(&t.id) && !loaded(&t.id) {
@@ -789,6 +802,18 @@ impl Controller {
         );
         (ab && self.state.listen == mw_core::mixer::ListenSource::Stems && self.web_original_missing())
             .then(|| "Het origineel wordt nog geladen; even geduld.".to_owned())
+    }
+
+    /// "Alles terug aan" on a phone (after 0.7.0, part 3): it clears only what the phone shows, the strips' mute,
+    /// solo and silent faders, not the parts or Master it hides ([`mw_core::ProjectState::clear_solo_mute`]).
+    /// `true` when done here (a mixer command: no undo step).
+    pub(super) fn web_phone_clears(&mut self, cmd: &mw_core::command::Command) -> bool {
+        use mw_core::command::{Command, MixerCmd};
+        let clears = self.phone() && matches!(cmd, Command::Mixer(MixerCmd::ClearSoloMute));
+        if clears {
+            self.state.clear_solo_mute(true);
+        }
+        clears
     }
 
     /// After a flush: the playhead of the open song goes into `sessie.json` (0: the start), copy or not: "verder

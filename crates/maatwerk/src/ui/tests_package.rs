@@ -184,6 +184,10 @@ fn the_make_dialog_names_the_extras_each_song_offers() {
         t.h.query_by_label_contains("Te groot voor de Maatwerk-server")
             .is_none()
     );
+    // Part 3 after 0.7.0: "Zonder audio" says in one line that the extras stay out too.
+    assert!(t.h.query_by_label(super::package::NO_AUDIO_EXTRAS).is_none());
+    t.press(super::package::NO_AUDIO);
+    assert!(t.h.query_by_label(super::package::NO_AUDIO_EXTRAS).is_some());
 }
 
 #[test]

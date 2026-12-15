@@ -523,8 +523,9 @@ impl CacheEntry {
 
 // ------------------------------------------------------------------------------------------- size cap (LRU)
 
-/// Default of the cache cap (`settings.toml` `cache_max_gb`): ±150 songs of ±150 MB (`fv4_sw`, 0.7.0 review).
-pub const DEFAULT_MAX_GB: f64 = 25.0;
+/// Default of the cache cap (`settings.toml` `cache_max_gb`): 10 GB, ±65 songs of ±150 MB (`fv4_sw`); a value the
+/// user set stays (the file only holds what differs from the default).
+pub const DEFAULT_MAX_GB: f64 = 10.0;
 /// Empty file in an entry whose mtime says when its song was last opened.
 const OPENED: &str = "opened";
 
@@ -634,7 +635,7 @@ mod tests {
         // mark_opened never makes an entry.
         mark_opened(root, &key(7));
         assert!(!root.join(key(7)).exists());
-        assert_eq!(gb_to_bytes(DEFAULT_MAX_GB), 25_000_000_000);
+        assert_eq!(gb_to_bytes(DEFAULT_MAX_GB), 10_000_000_000);
     }
 
     #[test]

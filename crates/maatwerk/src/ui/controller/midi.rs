@@ -543,7 +543,7 @@ impl Controller {
 
     /// Any track is soloed.
     fn any_track_solo(&self) -> bool {
-        self.state.project.tracks.iter().any(mw_core::Track::soloed)
+        self.mix_tracks().iter().any(mw_core::Track::soloed)
     }
 
     /// The MIDI strip is soloed (and playing).
@@ -555,7 +555,8 @@ impl Controller {
     /// while its parts play at least one of them on, 0.7.0). The one rule for the engine's mix, the console's
     /// dimming, the timeline lanes, the diagnose report and the remote/mini window.
     pub fn tracks_heard(&self) -> Vec<bool> {
-        let tracks = &self.state.project.tracks;
+        // As the strips act (on a phone without their parts: `mix_tracks`).
+        let tracks = &*self.mix_tracks();
         let midi_solo = self.midi_solo();
         let some_part = |t: &mw_core::Track| match (self.strip_source(t), t.shown_parts()) {
             (mw_core::mixer::StripSource::Parts { .. }, Some(p)) => {

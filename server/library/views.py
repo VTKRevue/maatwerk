@@ -1,5 +1,5 @@
 """The browser version and what it loads: the app's own files (WEB_DIR, a release's maatwerk-web bundle), the
-show list (data/index.json) and the shows' files (data/p<pk>/…), all behind the login."""
+show list (data/index.json), the shows' files (data/p<pk>/…) and their audio (data/a/…), all behind the login."""
 
 import json
 import logging
@@ -104,6 +104,16 @@ def data_file(request, dir, path):
     if root not in target.parents or not target.is_file():
         raise Http404
     return file_response(request, target, untrusted=True)
+
+
+def content_file(request, name):
+    """A content file (data/a/<sha256>-<bitrate>.opus: a transcoded source; data/a/<sha256>.mp3 and the like: audio
+    a package carried compressed; shared by the packages that have it); the name holds its content, so it is cached
+    for good."""
+    path = processing.content_dir() / name
+    if not processing.CONTENT_NAME.fullmatch(name) or not path.is_file():
+        raise Http404
+    return file_response(request, path, untrusted=True)
 
 
 def download_package(request, pk):

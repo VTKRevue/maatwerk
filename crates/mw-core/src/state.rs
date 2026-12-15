@@ -529,6 +529,34 @@ impl ProjectState {
             .ok_or_else(|| CommandError::UnknownTrack(id.0.clone()))
     }
 
+    /// "Alles terug aan" (`MixerCmd::ClearSoloMute`): no strip muted or soloed, and a fader at its bottom (a mute
+    /// too, after 0.7.0 part 2) back at 0 dB; the same for the Lead/Backing parts, and Master's fader (review of
+    /// 0.7.0, desktop #2). `strips_only` (a phone, after 0.7.0 part 3): only what the phone shows, the strips'
+    /// mute, solo and fader; the parts and Master, hidden there, stay as they are.
+    pub fn clear_solo_mute(&mut self, strips_only: bool) {
+        for t in &mut self.project.tracks {
+            t.mute = false;
+            t.solo = false;
+            if mixer::gain_or_silent(t.gain_db).is_none() {
+                t.gain_db = 0.0;
+            }
+            if strips_only {
+                continue;
+            }
+            for p in t.parts.iter_mut().flat_map(|p| [&mut p.lead, &mut p.backing]) {
+                p.mute = false;
+                p.solo = false;
+                if mixer::gain_or_silent(p.gain_db).is_none() {
+                    p.gain_db = 0.0;
+                }
+            }
+        }
+        let master = &mut self.project.master;
+        if !strips_only && mixer::gain_or_silent(master.gain_db).is_none() {
+            master.gain_db = 0.0;
+        }
+    }
+
     /// The lead/backing split of track `id` (0.7.0).
     fn parts_mut(&mut self, id: &TrackId) -> Result<&mut Parts, CommandError> {
         let t = self.track_mut(id)?;
@@ -946,29 +974,7 @@ impl ProjectState {
                 let t = self.track_mut(track)?;
                 t.solo = !t.solo;
             }
-            MixerCmd::ClearSoloMute => {
-                for t in &mut self.project.tracks {
-                    t.mute = false;
-                    t.solo = false;
-                    // A fader at its bottom is a mute too (after 0.7.0 part 2, review): back to 0 dB.
-                    if mixer::gain_or_silent(t.gain_db).is_none() {
-                        t.gain_db = 0.0;
-                    }
-                    for p in t.parts.iter_mut().flat_map(|p| [&mut p.lead, &mut p.backing]) {
-                        p.mute = false;
-                        p.solo = false;
-                        // The part faders too (review of 0.7.0, desktop #2).
-                        if mixer::gain_or_silent(p.gain_db).is_none() {
-                            p.gain_db = 0.0;
-                        }
-                    }
-                }
-                // And Master (review of 0.7.0, desktop #2): "Alles terug aan" means every fader is heard again.
-                let master = &mut self.project.master;
-                if mixer::gain_or_silent(master.gain_db).is_none() {
-                    master.gain_db = 0.0;
-                }
-            }
+            MixerCmd::ClearSoloMute => self.clear_solo_mute(false),
             MixerCmd::SetDry { track, on } => {
                 let t = self.track_mut(track)?;
                 t.dry = *on && t.dry_offered;

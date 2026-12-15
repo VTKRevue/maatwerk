@@ -35,6 +35,15 @@ def run_worker():
     call_command("run_worker", "--once")
 
 
+def content(ref) -> Path:
+    """The content file a served song file or manifest refers to ("/a/<sha256>-160k.opus", or "/a/<sha256>.mp3" for
+    audio the package carried compressed); it must exist."""
+    assert re.fullmatch(r"/a/[0-9a-f]{64}(-160k\.opus|\.mp3)", ref), ref
+    path = processing.content_file(ref)
+    assert path is not None and path.is_file(), ref
+    return path
+
+
 def write(tmp_path, data):
     p = tmp_path / "p.maatwerkpakket"
     p.write_bytes(data)
@@ -97,16 +106,16 @@ def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, behe
     assert (show.key, show.title, show.current) == ("revue-2027", "Revue 2027", package)
     song_dir = package.root / "nummers/01 Rosanna"
     project = json.loads((song_dir / "rosanna.maatwerk.json").read_text())
-    assert project["audio"]["path"] == "rosanna.opus"
+    audio = content(project["audio"]["path"])
     manifest = json.loads((song_dir / "analyse" / KEY / "manifest.json").read_text())
-    assert [s["path"] for s in manifest["stems"]] == ["stems/bass.opus", "stems/vocals.opus"]
+    bass, vocals = (content(s["path"]) for s in manifest["stems"])
     assert not list(package.root.rglob("*.flac")), "the lossless files are not served"
+    assert not list(package.root.rglob("*.opus")), "the audio is in data/a/"
     assert (song_dir / "analyse" / KEY / "beats.json").is_file()
     # Opus, decoded exactly as long as the source (1 s at 48 kHz, stereo 16-bit): the encoder delay is gone.
-    probe = subprocess.run([settings.FFMPEG, "-hide_banner", "-i", str(song_dir / "rosanna.opus")],
-                           capture_output=True, text=True).stderr
+    probe = subprocess.run([settings.FFMPEG, "-hide_banner", "-i", str(audio)], capture_output=True, text=True).stderr
     assert "Audio: opus, 48000 Hz, stereo" in probe
-    pcm = subprocess.run([settings.FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(song_dir / "rosanna.opus"),
+    pcm = subprocess.run([settings.FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(audio),
                           "-f", "s16le", "-ac", "2", "-ar", "48000", "-"], capture_output=True, check=True).stdout
     assert len(pcm) == 48000 * 2 * 2
 
@@ -116,10 +125,16 @@ def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, behe
     assert (s["id"], s["dir"], s["last_song"]) == ("revue-2027", f"p{package.pk}", "rosanna")
     assert [(x["key"], x["number"], x["title"], x["artist"]) for x in s["songs"]] == [
         ("rosanna", 1, "Rosanna", "Toto"), ("trage-wals", 2, "Trage Wals", "Testartiest")]
-    r = beheer_client.get(f"/data/p{package.pk}/nummers/01%20Rosanna/analyse/{KEY}/stems/bass.opus")
+    r = beheer_client.get(f"/data/a/{bass.name}")
     assert r.status_code == 200 and r["Content-Type"] == "audio/ogg"
     assert b"".join(r)[:4] == b"OggS"
     assert "immutable" in r["Cache-Control"] and r["Cross-Origin-Embedder-Policy"] == "require-corp"
+    assert r["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert len({audio, bass, vocals}) == 3
+    # The second song has the same stems (the same FLAC): one content file each, for both songs.
+    other = json.loads((package.root / "nummers/02 Trage Wals/analyse" / (KEY[:-2] + "02") / "manifest.json")
+                       .read_text())
+    assert [content(s["path"]) for s in other["stems"]] == [bass, vocals]
 
 
 def test_six_stems_and_their_variants_are_all_converted(beheer_client):
@@ -130,9 +145,10 @@ def test_six_stems_and_their_variants_are_all_converted(beheer_client):
     assert package.status == Package.Status.READY, package.error
     entry = package.root / "nummers/01 Rosanna/analyse" / KEY
     manifest = json.loads((entry / "manifest.json").read_text())
-    assert [(s["role"], s["path"]) for s in manifest["stems"]] == [(r, f"stems/{r}.opus") for r in SIX_STEMS]
+    assert [s["role"] for s in manifest["stems"]] == list(SIX_STEMS)
+    assert len({content(s["path"]) for s in manifest["stems"]}) == len(SIX_STEMS)
     assert manifest["stems_gain"] == 0.724
-    assert sorted(f.name for f in (entry / "stems").iterdir()) == sorted(f"{r}.opus" for r in SIX_STEMS)
+    assert not list(entry.rglob("*.opus")) and not list(entry.rglob("*.flac"))
 
 
 def test_a_newer_package_replaces_the_show_and_keeps_one_before(beheer_client):
@@ -347,15 +363,15 @@ def test_a_package_without_audio_takes_it_from_the_version_online(beheer_client)
     second = Package.objects.latest("pk")
     assert second.status == Package.Status.READY, second.error
     assert Show.objects.get().current == second
-    song_dir = second.root / "nummers/01 Rosanna"
-    project = json.loads((song_dir / "rosanna.maatwerk.json").read_text())
-    assert project["audio"]["path"] == "rosanna.opus" and (song_dir / "rosanna.opus").is_file()
-    manifest = json.loads((song_dir / "analyse" / KEY / "manifest.json").read_text())
-    assert [s["path"] for s in manifest["stems"]] == ["stems/bass.opus", "stems/vocals.opus"]
-    # Linked, not copied: the same file as the first version's (and it outlives that version's folder).
-    a, b = song_dir / "rosanna.opus", first.root / "nummers/01 Rosanna/rosanna.opus"
-    assert a.stat().st_ino == b.stat().st_ino
-    r = beheer_client.get(f"/data/p{second.pk}/nummers/01%20Rosanna/analyse/{KEY}/stems/vocals.opus")
+    # The same content files as the first version's (no copy).
+    for p in (first, second):
+        song_dir = p.root / "nummers/01 Rosanna"
+        project = json.loads((song_dir / "rosanna.maatwerk.json").read_text())
+        manifest = json.loads((song_dir / "analyse" / KEY / "manifest.json").read_text())
+        p.refs = [project["audio"]["path"]] + [s["path"] for s in manifest["stems"]]
+    assert second.refs == first.refs and all(content(r) for r in second.refs)
+    assert not list(second.root.rglob("*.opus"))
+    r = beheer_client.get(f"/data{second.refs[-1]}")
     assert r.status_code == 200 and b"".join(r)[:4] == b"OggS"
 
 
@@ -367,45 +383,40 @@ def test_a_package_without_audio_needs_a_version_online_with_that_audio(beheer_c
 
 
 def test_a_package_without_audio_names_the_missing_stem_in_dutch(beheer_client):
-    # Review 0.7.0: online a Demucs song (four stems), the package without audio has the six stems (guitar, piano).
-    upload(beheer_client, package_bytes(stems=("vocals", "drums", "bass", "other")))
+    # Review 0.7.0: online a song without guitar and piano, the package without audio has the six stems.
+    upload(beheer_client, package_bytes(stems=("vocals", "drums", "bass")))
     run_worker()
     upload(beheer_client, without_audio(package_bytes(stems=SIX_STEMS[:6])))
     run_worker()
     p = Package.objects.latest("pk")
-    assert p.status == Package.Status.FAILED and "spoor gitaar zit niet in dit pakket" in p.error, p.error
+    assert p.status == Package.Status.FAILED
+    assert p.error == "'Rosanna': spoor gitaar staat nog niet online: upload een volledig pakket (met audio).", p.error
     assert processing.role_name("vocals_lead_dry") == "lead (reverb uit)"
     assert processing.role_name("Akoestische gitaar") == "Akoestische gitaar"
 
 
-@pytest.mark.parametrize("field, before, after", [
-    ("stems_gain", 0.7, 0.5), ("stems_model", "htdemucs_ft", "fv4_sw"), ("shift_frames", 0, 12), (None, 0.7, 0.7),
-])
-def test_a_package_without_audio_never_borrows_stems_of_another_separation(beheer_client, field, before, after):
-    # Review 0.7.0, server #1: the song separated again (Redo: same audio, same cache key) and sent without audio.
-    # The stems online are the old separation's: borrowed, the new song file and manifest (gain, shift) would play
-    # them wrong. Refused; the same separation (None: nothing changed) still borrows them.
-    def with_value(value):
-        def change(name, j):
-            if name.endswith("manifest.json"):
-                if field == "shift_frames":
-                    j["alignment"]["shift_frames"] = value
-                else:
-                    j[field or "stems_gain"] = value
-        return change
+def test_a_package_without_audio_takes_a_file_only_by_its_content(beheer_client):
+    # Part 3 review fix: one rule for every audio file. Separated again (a Redo: same audio, new stems) and sent
+    # without audio: the new drums (another sha256) are on no server: refused. Another gain or shift on the same
+    # stem files is just the new manifest's (exactly those bytes are online): taken.
+    def gain(name, j):
+        if name.endswith("manifest.json"):
+            j["stems_gain"], j["alignment"]["shift_frames"] = 0.5, 12
 
-    upload(beheer_client, rewrite(package_bytes(), with_value(before)))
+    stems = ("bass", "vocals", "drums")
+    upload(beheer_client, package_bytes(stems=stems))
     run_worker()
-    assert Package.objects.get().status == Package.Status.READY
-    upload(beheer_client, without_audio(rewrite(package_bytes(), with_value(after))))
+    first = Package.objects.get()
+    upload(beheer_client, without_audio(with_stem(package_bytes(stems=stems), "drums", 777)))
     run_worker()
     p = Package.objects.latest("pk")
-    if field is None:
-        assert p.status == Package.Status.READY, p.error
-    else:
-        assert p.status == Package.Status.FAILED, field
-        assert p.error == ("'Rosanna': de sporen zijn opnieuw gescheiden: upload een volledig pakket (met audio)."), \
-            p.error
+    assert p.status == Package.Status.FAILED
+    assert p.error == "'Rosanna': spoor drums staat nog niet online: upload een volledig pakket (met audio).", p.error
+    upload(beheer_client, without_audio(rewrite(package_bytes(stems=stems), gain)))
+    run_worker()
+    p = Package.objects.latest("pk")
+    assert p.status == Package.Status.READY, p.error
+    assert refs_of(p) == refs_of(first)
 
 
 def test_a_package_without_audio_is_marked_and_not_offered_for_the_desktop(beheer_client):
@@ -486,21 +497,26 @@ def test_the_manifest_is_found_by_the_analysis_cache_key(beheer_client):
     run_worker()
     p = Package.objects.get()
     manifest = json.loads((p.root / "nummers/01 Rosanna/analyse" / KEY / "manifest.json").read_text())
-    assert [s["path"] for s in manifest["stems"]] == ["stems/bass.opus", "stems/vocals.opus"]
+    assert [s["role"] for s in manifest["stems"] if content(s["path"])] == ["bass", "vocals"]
 
 
 def test_a_stems_folder_song_is_converted_and_taken_from_online_when_left_out(beheer_client):
+    import hashlib
     import io
 
+    # A FLAC and an mp3 (Karaoke Version's tracks are mp3; so is many a song's original), with their sha256 as the
+    # desktop app writes them.
+    bas, drums = flac(0.5, 110), b"ID3 een mp3 van een stemsmap"
     buf = io.BytesIO()
     project = {"format": "maatwerk-project", "id": "s", "title": "Sporen",
-               "audio": {"kind": "stems_folder", "tracks": [{"role": "bass", "path": "sporen/bas.flac"},
-                                                            {"role": "drums", "path": "sporen/drums.flac"}]},
-               "analysis": {"folder": "analyse"}}  # no analysis: found online by the song's id
+               "audio": {"kind": "stems_folder", "tracks": [
+                   {"role": "bass", "path": "sporen/bas.flac", "sha256": hashlib.sha256(bas).hexdigest()},
+                   {"role": "drums", "path": "sporen/drums.mp3", "sha256": hashlib.sha256(drums).hexdigest()}]},
+               "analysis": {"folder": "analyse"}}  # no analysis
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("nummers/01 Sporen/s.maatwerk.json", json.dumps(project))
-        z.writestr("nummers/01 Sporen/sporen/bas.flac", flac(0.5, 110))
-        z.writestr("nummers/01 Sporen/sporen/drums.flac", flac(0.5, 220))
+        z.writestr("nummers/01 Sporen/sporen/bas.flac", bas)
+        z.writestr("nummers/01 Sporen/sporen/drums.mp3", drums)
         z.writestr("pakket.json", json.dumps({"format": "maatwerk-package", "version": 1, "show": {
             "id": "revue-2027", "title": "Revue", "songs": [{"id": "s", "path": "nummers/01 Sporen/s.maatwerk.json"}],
             "package": {}}}))
@@ -510,13 +526,17 @@ def test_a_stems_folder_song_is_converted_and_taken_from_online_when_left_out(be
     p = Package.objects.get()
     assert p.status == Package.Status.READY, p.error
     song = json.loads((p.root / "nummers/01 Sporen/s.maatwerk.json").read_text())
-    assert [t["path"] for t in song["audio"]["tracks"]] == ["sporen/bas.opus", "sporen/drums.opus"]
+    refs = [t["path"] for t in song["audio"]["tracks"]]
+    # The FLAC transcoded, the mp3 as it is: both content files, so a package without audio can take them.
+    assert refs[0].endswith("-160k.opus") and refs[1] == f"/a/{hashlib.sha256(drums).hexdigest()}.mp3"
+    assert content(refs[1]).read_bytes() == drums and not list(p.root.rglob("*.mp3"))
+    assert b"".join(beheer_client.get(f"/data{refs[1]}")) == drums
     upload(beheer_client, without_audio(full))
     run_worker()
     q = Package.objects.latest("pk")
     assert q.status == Package.Status.READY, q.error
-    assert (q.root / "nummers/01 Sporen/sporen/drums.opus").stat().st_ino == \
-        (p.root / "nummers/01 Sporen/sporen/drums.opus").stat().st_ino
+    song = json.loads((q.root / "nummers/01 Sporen/s.maatwerk.json").read_text())
+    assert [t["path"] for t in song["audio"]["tracks"]] == refs
 
 
 # --- Serving, the worker, uploads (review, 11 dec.) ----------------------------------------------------------------
@@ -667,7 +687,188 @@ def test_the_worker_goes_on_when_its_package_was_deleted(beheer_client, caplog, 
     assert "verwijderd tijdens de verwerking" in caplog.text
 
 
+def test_the_package_size_limit_is_5000_mib_on_the_server_the_proxy_and_the_desktop():
+    # Part 3 after 0.7.0 (the user): 5000 MiB, was 3000.
+    assert settings.MAX_PACKAGE_BYTES == 5000 * 1024 * 1024
+    base = Path(settings.BASE_DIR)
+    assert re.search(r"^\s*client_max_body_size 5g;", (base / "deploy" / "maatwerk.site").read_text(), re.M)
+    rust = (base.parent / "crates" / "maatwerk" / "src" / "package.rs").read_text()
+    assert "pub const SERVER_MAX_BYTES: u64 = 5000 * 1024 * 1024;" in rust
+
+
 def test_upload_js_reads_the_error_key_the_server_sends():
     """One JSON error key, "fout", everywhere (static/js/upload.js shows it)."""
     js = (Path(settings.BASE_DIR) / "static" / "js" / "upload.js").read_text()
     assert js.count("data.fout") == 3 and "data.error" not in js
+
+
+# --- Content files: each transcoded source once, shared by the packages (DESIGN "Changes after 0.7.0, part 3") -----
+
+def refs_of(package) -> dict[str, str]:
+    """Per role ("original" and the stems) the path the served song file and manifest of song 1 give."""
+    song_dir = package.root / "nummers/01 Rosanna"
+    project = json.loads((song_dir / "rosanna.maatwerk.json").read_text())
+    manifest = json.loads((song_dir / "analyse" / KEY / "manifest.json").read_text())
+    return {"original": project["audio"]["path"], **{s["role"]: s["path"] for s in manifest["stems"]}}
+
+
+def with_stem(data: bytes, role: str, hz: int) -> bytes:
+    """`data` with another stem `role` (its manifest's sha256 too)."""
+    import hashlib
+
+    new = flac(1.0, hz)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, "w") as dst:
+        for n in src.namelist():
+            body = src.read(n)
+            if n.endswith(f"stems/{role}.flac"):
+                body = new
+            elif n.endswith("manifest.json"):
+                j = json.loads(body)
+                for s in j["stems"]:
+                    if s["role"] == role:
+                        s["sha256"] = hashlib.sha256(new).hexdigest()
+                body = json.dumps(j).encode()
+            dst.writestr(n, body)
+    return buf.getvalue()
+
+
+def test_two_packages_sharing_three_of_four_sources_transcode_them_once(beheer_client, monkeypatch):
+    calls = []
+    real = processing.transcode
+    monkeypatch.setattr(processing, "transcode", lambda src, dst: (calls.append(src.name), real(src, dst)))
+    stems = ("bass", "vocals", "drums")
+    upload(beheer_client, package_bytes(stems=stems))
+    run_worker()
+    first = Package.objects.get()
+    assert sorted(calls) == ["bass.flac", "drums.flac", "rosanna.flac", "vocals.flac"]
+    calls.clear()
+    upload(beheer_client, with_stem(package_bytes(stems=stems), "drums", 777))  # only the drums changed
+    run_worker()
+    second = Package.objects.latest("pk")
+    assert second.status == Package.Status.READY, second.error
+    assert calls == ["drums.flac"], "the shared sources are not transcoded again"
+    a, b = refs_of(first), refs_of(second)
+    assert [a[r] == b[r] for r in ("original", "bass", "vocals", "drums")] == [True, True, True, False]
+    shared = [content(b[r]) for r in ("original", "bass", "vocals")]
+    old_drums, new_drums = content(a["drums"]), content(b["drums"])
+    assert len(list(processing.content_dir().iterdir())) == 5
+    # Behind the login, like the package files.
+    from django.test import Client
+
+    assert Client().get(f"/data/a/{new_drums.name}").status_code == 401
+    for bad in ("x.opus", f"{new_drums.stem}.flac", "..%2Fmaatwerk.sqlite3", f"{'0' * 64}-160k.opus"):
+        assert beheer_client.get(f"/data/a/{bad}").status_code == 404, bad
+
+    # The older package deleted: the files the newer one shares stay, its own drums go (with the worker).
+    beheer_client.post(f"/beheer/pakketten/{first.pk}/verwijderen/")
+    assert not Package.objects.filter(pk=first.pk).exists()
+    run_worker()
+    assert all(f.is_file() for f in shared) and new_drums.is_file() and not old_drums.exists()
+    assert beheer_client.get(f"/data{b['original']}").status_code == 200
+
+
+def test_a_content_file_goes_only_when_no_kept_package_refers_to_it(beheer_client):
+    stems = ("bass", "vocals", "drums")
+    upload(beheer_client, package_bytes(stems=stems))
+    run_worker()
+    first = refs_of(Package.objects.get())
+    upload(beheer_client, with_stem(package_bytes(stems=stems), "drums", 500))
+    run_worker()
+    second = refs_of(Package.objects.latest("pk"))
+    # The first package is still kept (the one before): its files stay.
+    run_worker()
+    assert all(content(r) for r in first.values())
+    upload(beheer_client, package_bytes(stems=("bass",)))
+    run_worker()  # the first package's folder goes (KEEP): its own drums go, what the second has too stays
+    assert all(content(r) for r in second.values())
+    assert not processing.content_file(first["drums"]).exists()
+    assert processing.collect_content() == 0
+
+
+@pytest.mark.parametrize("online, sent, refusal", [
+    (SIX_STEMS, SIX_STEMS, None),
+    (SIX_STEMS[:6], SIX_STEMS[:7], "reverb uit"),  # the dry vocals not online
+    (SIX_STEMS[:7], SIX_STEMS, "hoofdzang en koor"),
+    ("other-lead", SIX_STEMS, "hoofdzang en koor"),  # online, but another lead part (another file)
+])
+def test_a_package_without_audio_borrows_an_extra_only_when_it_is_the_same_file(beheer_client, online, sent,
+                                                                                   refusal):
+    if online == "other-lead":
+        online_data = with_stem(package_bytes(stems=SIX_STEMS), "vocals_lead", 990)
+    else:
+        online_data = package_bytes(stems=online)
+    upload(beheer_client, online_data)
+    run_worker()
+    assert Package.objects.get().status == Package.Status.READY
+    upload(beheer_client, without_audio(package_bytes(stems=sent)))
+    run_worker()
+    p = Package.objects.latest("pk")
+    if refusal is None:
+        assert p.status == Package.Status.READY, p.error
+        assert refs_of(p) == refs_of(Package.objects.order_by("pk").first())
+    else:
+        assert p.status == Package.Status.FAILED
+        assert p.error == f"'Rosanna': {refusal} staat nog niet online: upload een volledig pakket (met audio).", \
+            p.error
+
+
+def test_a_package_from_before_the_content_files_stays_as_it_was(beheer_client):
+    # Part 3 review fix: no migration. A package processed before the update keeps serving its own Opus files
+    # until it ages out (KEEP); its audio is no content file, so a package without audio cannot take it.
+    full = package_bytes()
+    upload(beheer_client, full)
+    run_worker()
+    p = Package.objects.get()
+    # As 0.7.0 left it: its own Opus files next to where the lossless ones were.
+    for f in list(p.root.rglob("*.maatwerk.json")) + list(p.root.rglob("manifest.json")):
+        j = json.loads(f.read_text())
+        holders = [j["audio"]] if "audio" in j else j["stems"]
+        for h in holders:
+            local = f.parent / ("rosanna.opus" if "audio" in j else f"stems/{h['role']}.opus")
+            local.parent.mkdir(exist_ok=True)
+            local.write_bytes(content(h["path"]).read_bytes())
+            h["path"] = local.relative_to(f.parent).as_posix()
+        f.write_text(json.dumps(j))
+    for f in processing.content_dir().iterdir():
+        f.unlink()
+    before = {f: f.read_bytes() for f in p.root.rglob("*") if f.is_file()}
+    old_url = f"/data/p{p.pk}/nummers/01%20Rosanna/analyse/{KEY}/stems/vocals.opus"
+
+    run_worker()  # the updated worker starts
+    assert {f: f.read_bytes() for f in p.root.rglob("*") if f.is_file()} == before
+    assert not list(processing.content_dir().iterdir())
+    assert beheer_client.get(old_url).status_code == 200
+
+    upload(beheer_client, without_audio(full))
+    run_worker()
+    q = Package.objects.latest("pk")
+    assert q.status == Package.Status.FAILED
+    assert q.error == "'Rosanna': de audio staat nog niet online: upload een volledig pakket (met audio).", q.error
+    assert Show.objects.get().current == Package.objects.get(pk=p.pk)
+    assert beheer_client.get(old_url).status_code == 200
+
+
+def test_collection_reads_every_song_file_the_package_lists(beheer_client):
+    # Part 3 review, server #2: a song file not named *.maatwerk.json (the song list gives its path) keeps its
+    # content files when the worker collects.
+    def rename(data: bytes) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, "w") as dst:
+            for n in src.namelist():
+                body = src.read(n)
+                if n == "pakket.json":
+                    body = body.replace(b"rosanna.maatwerk.json", b"een.json")
+                dst.writestr(n.replace("rosanna.maatwerk.json", "een.json"), body)
+        return buf.getvalue()
+
+    upload(beheer_client, rename(package_bytes()))
+    run_worker()
+    p = Package.objects.get()
+    assert p.status == Package.Status.READY, p.error
+    song = json.loads((p.root / "nummers/01 Rosanna/een.json").read_text())
+    manifest = json.loads((p.root / "nummers/01 Rosanna/analyse" / KEY / "manifest.json").read_text())
+    refs = [song["audio"]["path"]] + [s["path"] for s in manifest["stems"]]
+    assert processing.collect_content() == 0
+    assert all(content(r) for r in refs)
+    assert beheer_client.get(f"/data{song['audio']['path']}").status_code == 200

@@ -208,6 +208,11 @@ pub fn changes_since(pakketten: &[WebPackage], vorige: Option<u64>, seen: Option
     })
 }
 
+/// The bar of a newer version of the app (web extras phase D).
+pub const NEWER_APP: &str = "Er is een nieuwe versie van Maatwerk —";
+/// The bar of a new package of the show (after 0.7.0, part 3).
+pub const NEW_PACKAGE: &str = "Nieuwe versie van de nummers —";
+
 /// The header when packages were missed that are no longer listed (the list below it is not complete).
 pub const MISSED: &str = "VEEL VERANDERD SINDS JE VORIGE BEZOEK";
 
@@ -232,6 +237,26 @@ impl Controller {
     /// A newer version of the app is on the server: the bar says so.
     pub fn web_newer_version(&self) -> Option<&str> {
         self.web.as_ref()?.newer.as_deref()
+    }
+
+    /// The show has a new package on the server (after 0.7.0, part 3): the bar says so.
+    pub fn web_new_package(&mut self) {
+        if let Some(w) = self.web.as_mut() {
+            w.new_package = true;
+        }
+    }
+
+    /// The quiet bar's text, if it shows ("Herladen" saves and reloads the page): a newer version of the app (the
+    /// reload brings the new songs too), else a new package of the songs.
+    pub fn web_reload_bar(&self) -> Option<&'static str> {
+        let w = self.web.as_ref()?;
+        if w.newer.is_some() {
+            Some(NEWER_APP)
+        } else if w.new_package {
+            Some(NEW_PACKAGE)
+        } else {
+            None
+        }
     }
 
     /// Asks the host for a page (the app hands it on after the frame, saving first where needed).

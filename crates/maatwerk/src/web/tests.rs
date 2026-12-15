@@ -1013,6 +1013,44 @@ fn the_open_song_changed_elsewhere_is_loaded_again_with_the_tracks_it_has() {
     assert!(!stored.markers.iter().any(|m| m.text == "hier"));
 }
 
+/// After 0.7.0, part 3 (review, web #2): a phone hides the pitch. A computer sets the open song's pitch to +2; the
+/// phone reloads it and then moves a fader: its save keeps +2, it does not write its own (stale) 0 back.
+#[test]
+fn on_a_phone_a_reload_takes_the_stored_pitch_and_never_writes_its_own_back() {
+    let mut w = phone_with(MemStore::new());
+    w.open();
+    w.tick(1.0);
+    assert_eq!(w.app.app.ctrl.state.project.playback.pitch.semitones, 0);
+    let k = key::song(SHOW, "rosanna");
+    let mut p = crate::ui::demo::session().project;
+    p.playback.pitch.semitones = 2;
+    p.markers
+        .push(mw_core::anchors::Marker::new(SourceTime(33.0), "daar"));
+    w.store.write(&k, &p.to_json_string()).unwrap();
+    w.send(WebEvent::Synced {
+        changed: vec![k.clone()],
+        lost: Vec::new(),
+    });
+    w.tick(1.5);
+    let c = &w.app.app.ctrl;
+    assert!(
+        c.state.project.markers.iter().any(|m| m.text == "daar"),
+        "reloaded"
+    );
+    assert_eq!(c.state.project.playback.pitch.semitones, 2);
+    let drums = c.state.project.tracks[2].id.clone();
+    w.app.app.ctrl.mixer(MixerCmd::SetGain {
+        track: drums,
+        db: -5.0,
+    });
+    w.tick(2.0);
+    w.tick(5.0);
+    w.app.flush_save();
+    let stored = stored_project(&*w.store, SHOW, "rosanna").unwrap();
+    assert_eq!(stored.tracks[2].gain_db, -5.0, "the phone's fader is saved");
+    assert_eq!(stored.playback.pitch.semitones, 2, "the computer's pitch stays");
+}
+
 /// Review fix 34 (the e2e's `poll.notice` false): a reload between the frames of an idle or hidden page raises
 /// its notice with the controller's clock of the last frame; it still shows from the next frame on.
 #[test]
@@ -2315,11 +2353,12 @@ fn on_a_phone_a_tap_anywhere_on_a_strip_solos() {
     assert!(!t.mute && t.solo, "the tap unmutes and solos: {t:?}");
 }
 
-/// Review fixes (0.7.0, phone #1, #4): a strip soloed only through its parts (a part solo set on a computer) reads
-/// as soloed and a tap clears the part solos; a tap on a strip at −∞ lifts it to 0 dB and solos it, as for a strip
-/// muted on a computer.
+/// After 0.7.0, part 3 (hidden on the phone = no effect; it replaced the review fix "a tap clears the part solos"):
+/// a part solo set on a computer does nothing on the phone, so the strip is not shown soloed and a tap solos it,
+/// the part solo kept as saved. Review fix (0.7.0, phone #4): a tap on a strip at −∞ lifts it to 0 dB and solos it,
+/// as for a strip muted on a computer.
 #[test]
-fn on_a_phone_a_tap_clears_part_solos_and_lifts_a_silent_strip() {
+fn on_a_phone_a_part_solo_does_nothing_and_a_tap_lifts_a_silent_strip() {
     use egui::accesskit::Toggled;
     use egui_kittest::kittest::NodeT;
     use mw_core::mixer::Part;
@@ -2346,21 +2385,234 @@ fn on_a_phone_a_tap_clears_part_solos_and_lifts_a_silent_strip() {
     let strip = h.get_by_label(&vocals);
     assert_eq!(
         strip.accesskit_node().toggled(),
-        Some(Toggled::True),
-        "soloed through its part"
+        Some(Toggled::False),
+        "a part solo does nothing on a phone"
     );
     let r = strip.rect();
     tap(&mut h, egui::pos2(r.center().x, r.top() + 8.0));
     let t = track(&h, "vocals");
-    assert!(!t.soloed(), "the tap clears the part solo: {:?}", t.parts);
+    assert!(t.solo, "the tap solos the strip: {t:?}");
+    assert!(
+        t.parts.as_ref().is_some_and(|p| p.lead.solo),
+        "the part solo is kept: {:?}",
+        t.parts
+    );
     let strip = h.get_by_label(&vocals);
-    assert_eq!(strip.accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(strip.accesskit_node().toggled(), Some(Toggled::True));
     // The bass at −∞: the tap lifts it to 0 dB and solos it.
     let bass = format!("{} solo", track(&h, "bass").display_name());
     let r = h.get_by_label(&bass).rect();
     tap(&mut h, egui::pos2(r.center().x, r.top() + 8.0));
     let t = track(&h, "bass");
     assert!(t.solo && !t.muted() && t.gain_db == 0.0, "{t:?}");
+}
+
+/// After 0.7.0, part 3 (review, web #3; decision): "Alles terug aan" on a phone clears only what the phone shows,
+/// the strips' mute and solo and their faders at −∞; the Lead/Backing parts and Master, hidden there, keep the
+/// computer's values. On a computer it clears those too.
+#[test]
+fn on_a_phone_alles_terug_aan_leaves_the_hidden_values_alone() {
+    use mw_core::mixer::{GAIN_FLOOR_DB, Part};
+    let set_up = |w: &mut W| {
+        six_stems(w);
+        let c = &mut w.app.app.ctrl;
+        for cmd in [
+            MixerCmd::SetPartSolo {
+                track: tid("vocals"),
+                part: Part::Lead,
+                on: true,
+            },
+            MixerCmd::SetPartMute {
+                track: tid("vocals"),
+                part: Part::Backing,
+                on: true,
+            },
+            MixerCmd::SetPartGain {
+                track: tid("vocals"),
+                part: Part::Backing,
+                db: GAIN_FLOOR_DB,
+            },
+            MixerCmd::SetMasterGain { db: GAIN_FLOOR_DB },
+            MixerCmd::Mute {
+                track: tid("drums"),
+                on: true,
+            },
+            MixerCmd::Solo {
+                track: tid("guitar"),
+                on: true,
+            },
+            MixerCmd::SetGain {
+                track: tid("bass"),
+                db: GAIN_FLOOR_DB,
+            },
+        ] {
+            assert!(c.execute_or_toast(cmd));
+        }
+    };
+    let strips_clear =
+        |p: &Project| (p.tracks.iter()).all(|t| !t.mute && !t.solo && t.gain_db > GAIN_FLOOR_DB);
+
+    let mut w = phone_with(MemStore::new());
+    set_up(&mut w);
+    let before = w.app.app.ctrl.state.project.clone();
+    let mut h = harness_at(w.app, PHONE);
+    h.state_mut().app.tools.tracks = true;
+    h.run_steps(4);
+    h.get_by_label("Alles terug aan").click();
+    h.run_steps(2);
+    let p = &h.state().app.ctrl.state.project;
+    assert!(strips_clear(p), "{:?}", p.tracks);
+    let parts = |p: &Project| p.tracks[1].parts.clone();
+    assert_eq!(parts(p), parts(&before), "the parts as the computer left them");
+    assert_eq!(p.master, before.master, "Master as the computer left it");
+
+    let mut w = web();
+    set_up(&mut w);
+    w.app.app.ctrl.run_action(Action::MixClear);
+    let p = &w.app.app.ctrl.state.project;
+    assert!(strips_clear(p), "{:?}", p.tracks);
+    let v = p.tracks[1].parts.as_ref().unwrap();
+    assert!(
+        !v.lead.solo && !v.backing.mute && v.backing.gain_db == 0.0,
+        "{v:?}"
+    );
+    assert_eq!(p.master.gain_db, 0.0);
+}
+
+/// After 0.7.0, part 3: what a phone does not show has no effect there. A song set up on a computer with a part
+/// solo, "reverb uit", an EQ, the drums on the left channel only, pitch +2, Master −6 and the Klik's triplets plays
+/// on the phone as the plain stems (the vocals stem, no variant, no EQ, in stereo) at pitch 0, Master 0 dB, the Klik
+/// on the beats only; the saved song is unchanged and nothing is written. On a computer the same song plays as saved.
+#[test]
+fn on_a_phone_hidden_settings_have_no_effect() {
+    use mw_core::mixer::{ChannelMode, ClickSubdivision, EqBand, Track, TrackRole};
+    let project = || {
+        let mut song = loaded("rosanna", None);
+        let mut vocals = Track::new("vocals", TrackRole::Vocals);
+        vocals.dry_offered = true;
+        vocals.dry = true;
+        vocals.eq.bands.push(EqBand::Bell {
+            freq: 1000.0,
+            gain: 6.0,
+            q: 1.0,
+        });
+        let mut parts = mw_core::mixer::Parts {
+            shown: true,
+            ..Default::default()
+        };
+        parts.lead.solo = true;
+        parts.backing.gain_db = -3.0;
+        vocals.parts = Some(parts);
+        let mut drums = Track::new("drums", TrackRole::Drums);
+        drums.gain_db = -4.0;
+        drums.channel = ChannelMode::Left;
+        song.project.tracks = vec![Track::new("orig", TrackRole::Original), vocals, drums];
+        song.project.master.gain_db = -6.0;
+        song.project.master.eq.bands.push(EqBand::Bell {
+            freq: 200.0,
+            gain: -3.0,
+            q: 1.0,
+        });
+        song.project.playback.pitch.semitones = 2;
+        song.project.playback.click.on = true;
+        song.project.playback.click.subdivision = ClickSubdivision::Triplets;
+        song.tracks = ["orig", "vocals", "drums"]
+            .into_iter()
+            .chain([
+                "vocals~dry",
+                "vocals~lead",
+                "vocals~backing",
+                "vocals~lead_dry",
+                "vocals~backing_dry",
+            ])
+            .map(|id| web_track(id, -20.0))
+            .collect();
+        song
+    };
+    let play = |mut w: W| {
+        w.start();
+        let song = project();
+        let saved = song.project.clone();
+        w.send(WebEvent::Song(song));
+        frame(&mut w);
+        w.app.app.ctrl.sync();
+        let log = w.probe.log();
+        let mix = (log.iter().rev())
+            .find_map(|c| match c {
+                EngineCommand::SetMix(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("a mix");
+        let pitch = (log.iter().rev()).find_map(|c| match c {
+            EngineCommand::SetPitch(p) => Some(*p),
+            _ => None,
+        });
+        let click = (log.iter().rev())
+            .find_map(|c| match c {
+                EngineCommand::SetClick(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("a click");
+        let p = &w.app.app.ctrl.state.project;
+        assert_eq!(p.tracks, saved.tracks, "the saved tracks are unchanged");
+        assert_eq!(p.master, saved.master);
+        assert_eq!(p.playback.pitch, saved.playback.pitch);
+        assert_eq!(p.playback.click, saved.playback.click);
+        let written = w.store.read(&key::song(SHOW, "rosanna"));
+        (mix, pitch.unwrap_or(0.0), click, written)
+    };
+    let playing = |mix: &mw_audio::facade::MixSpec| -> Vec<(String, f64)> {
+        (mix.tracks.iter())
+            .filter_map(|t| Some((t.id.as_str().to_owned(), t.gain_db?)))
+            .collect()
+    };
+    let drums_channel = |mix: &mw_audio::facade::MixSpec| {
+        (mix.tracks.iter())
+            .find(|t| t.id.as_str() == "drums")
+            .map(|t| t.channel)
+    };
+    let subs = |c: &mw_audio::facade::ClickSpec| {
+        (c.beats.iter())
+            .filter(|b| b.level == mw_audio::facade::ClickLevel::Sub)
+            .count()
+    };
+
+    let (mix, pitch, click, written) = play(phone_with(MemStore::new()));
+    assert_eq!(
+        playing(&mix),
+        [("vocals".to_owned(), 0.0), ("drums".to_owned(), -4.0)],
+        "the plain stems at their faders"
+    );
+    assert!(mix.tracks.iter().all(|t| t.eq.bands.is_empty()), "no EQ");
+    assert!(
+        mix.tracks.iter().all(|t| t.channel == ChannelMode::Stereo),
+        "no channel mode (the stereo menu is hidden)"
+    );
+    assert_eq!(mix.master_gain_db, 0.0, "Master 0 dB");
+    assert!(mix.master_eq.bands.is_empty(), "no Master EQ");
+    assert_eq!(pitch, 0.0, "no pitch shift");
+    assert!(
+        click.enabled && !click.beats.is_empty() && subs(&click) == 0,
+        "the Klik on the beats only"
+    );
+    assert_eq!(written, None, "nothing written");
+
+    let (mix, pitch, click, _) = play(web());
+    assert_eq!(
+        playing(&mix),
+        [("vocals~lead_dry".to_owned(), 0.0)],
+        "on a computer: the soloed part, dry (its solo silences the drums)"
+    );
+    assert!(
+        mix.tracks
+            .iter()
+            .any(|t| t.id.as_str() == "vocals~lead_dry" && t.eq.bands.len() == 1)
+    );
+    assert_eq!(drums_channel(&mix), Some(ChannelMode::Left));
+    assert_eq!(mix.master_gain_db, -6.0);
+    assert_eq!(mix.master_eq.bands.len(), 1);
+    assert_eq!(pitch, 2.0);
+    assert!(subs(&click) > 0, "the triplets");
 }
 
 /// Review fix (0.7.0, phone #6): beside the small "M" of a strip muted on a computer, its name is shortened at the
@@ -3587,6 +3839,51 @@ fn a_newer_version_on_the_server_shows_a_bar_that_saves_and_reloads() {
     h.get_by_label(crate::ui::app::RELOAD).click();
     h.run_steps(2);
     assert_eq!(pages.borrow().clone(), ["reload (bewaard: true)"], "saved first");
+}
+
+/// After 0.7.0, part 3: the open show has a new package (the loader read `data/index.json` again): a quiet bar
+/// "Nieuwe versie van de nummers — Herladen", on a computer and on a phone (within its width); "Herladen" saves
+/// and reloads. A newer version of the app says that instead (its reload brings the songs too).
+#[test]
+fn a_new_package_shows_a_bar_that_saves_and_reloads() {
+    use crate::ui::controller::{NEW_PACKAGE, NEWER_APP};
+    for phone in [false, true] {
+        let mut w = build(MemStore::new(), "", phone);
+        w.open();
+        w.send(WebEvent::Ik(Some(ik("Lotte", false))));
+        assert_eq!(w.app.app.ctrl.web_reload_bar(), None, "no bar yet");
+        w.send(WebEvent::NewPackage);
+        assert_eq!(w.app.app.ctrl.web_reload_bar(), Some(NEW_PACKAGE));
+        w.app.app.ctrl.tick(1.0);
+        w.app.app.ctrl.execute_or_toast(MarkerCmd::Add {
+            at: SourceTime(5.0),
+            text: "x".into(),
+        });
+        let pages = w.pages.clone();
+        let size = if phone { PHONE } else { Vec2::new(1600.0, 1000.0) };
+        let mut h = harness_at(w.app, size);
+        h.get_by_label_contains("Nieuwe versie van de nummers");
+        let button = h.get_by_label(crate::ui::app::RELOAD);
+        assert!(
+            button.rect().right() <= size.x,
+            "phone {phone}: {:?}",
+            button.rect()
+        );
+        button.click();
+        h.run_steps(2);
+        assert_eq!(
+            pages.borrow().clone(),
+            ["reload (bewaard: true)"],
+            "phone {phone}: saved first"
+        );
+    }
+    let mut w = web();
+    w.open();
+    w.send(WebEvent::NewPackage);
+    let mut newer = ik("Lotte", false);
+    newer.versie = "99.0.0".into();
+    w.send(WebEvent::Ik(Some(newer)));
+    assert_eq!(w.app.app.ctrl.web_reload_bar(), Some(NEWER_APP));
 }
 
 #[test]

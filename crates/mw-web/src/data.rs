@@ -110,6 +110,12 @@ impl Index {
     }
 }
 
+/// Show `id`, shown with the package in folder `dir`, has another package in `index` (after 0.7.0, part 3: the
+/// bar "Nieuwe versie van de nummers"). A show no longer listed is no new package.
+pub fn package_changed(index: &Index, id: &str, dir: &str) -> bool {
+    index.show(id).is_some_and(|s| s.dir != dir)
+}
+
 impl IndexShow {
     pub fn song(&self, key: &str) -> Option<&IndexSong> {
         self.songs.iter().find(|s| s.key == key)
@@ -121,15 +127,45 @@ impl IndexShow {
         self.dir.strip_prefix('p')?.parse().ok()
     }
 
-    /// The URL of a file of the show (relative to the page), each path segment percent-encoded.
+    /// The URL of a file of the show (relative to the page), each path segment percent-encoded. `path` is
+    /// relative to the show's folder as [`locate`] makes it: one that starts with `../` is outside it, under the
+    /// site's `data/` (the server's shared audio, `data/a/<key>.opus`; after 0.7.0, part 3).
     pub fn url(&self, path: &str) -> String {
-        let mut url = format!("{DATA_DIR}/{}", encode_segment(&self.dir));
-        for seg in path.split('/') {
+        let (mut url, rest) = match path.strip_prefix("../") {
+            Some(rest) => (DATA_DIR.to_owned(), rest),
+            None => (format!("{DATA_DIR}/{}", encode_segment(&self.dir)), path),
+        };
+        for seg in rest.split('/') {
             url.push('/');
             url.push_str(&encode_segment(seg));
         }
         url
     }
+}
+
+/// A file named in a song file or manifest (`rel`) of folder `dir` (both relative to the show's folder), relative
+/// to the show's folder: `.` and `..` resolved; a path that leaves the show's folder starts with one `../` (the
+/// site's `data/`; [`IndexShow::url`]). A path that starts with `/` is relative to the site's `data/` (the folder of
+/// `index.json`): the server's shared audio (after 0.7.0, part 3, DESIGN "*Built (K)*": `/a/<key>.opus`, the file
+/// `data/a/<key>.opus` of every package with the same source). Never above `data/`.
+pub fn locate(dir: &str, rel: &str) -> String {
+    let (start, rel, mut above) = match rel.strip_prefix('/') {
+        Some(rel) => ("", rel, true),
+        None => (dir, rel, false),
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for seg in start.split('/').chain(rel.split('/')) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if out.pop().is_none() {
+                    above = true;
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    format!("{}{}", if above { "../" } else { "" }, out.join("/"))
 }
 
 /// Percent-encodes one URL path segment (RFC 3986 unreserved characters stay).
@@ -274,7 +310,7 @@ pub fn plan_tracks(
     let entry = manifest_path(song_path, project).map(|m| song_dir(&m).to_owned());
     let stem = |role: &str| {
         let s = manifest?.stems.iter().find(|s| s.role == role)?;
-        Some(join(entry.as_deref()?, &s.path))
+        Some(locate(entry.as_deref()?, &s.path))
     };
     let mut plan = Vec::new();
     for t in &project.tracks {
@@ -282,7 +318,7 @@ pub fn plan_tracks(
             plan.push(PlannedTrack {
                 id: t.id.clone(),
                 role: t.role.as_str().to_owned(),
-                path: join(dir, audio),
+                path: locate(dir, audio),
                 shift: 0,
                 original: true,
             });
@@ -334,6 +370,15 @@ pub fn recorded_frames(project: &Project, manifest: Option<&Manifest>, rate: u32
         ((8_000..=384_000).contains(&c.sr) && c.frames > 0)
             .then(|| (c.frames as f64 * rate / f64::from(c.sr)).round() as u64)
     })
+}
+
+/// The project as its mix acts on a phone (after 0.7.0, part 3: `Track::on_a_phone`, the app's own rule): what
+/// [`split_plan`] reads there, so with "RAM-gebruik beperken" a phone does not load the variants of parts or
+/// "reverb uit" set on a computer (they do not play on a phone).
+pub fn on_a_phone(project: &Project) -> Project {
+    let mut p = project.clone();
+    p.tracks = p.tracks.iter().map(mw_core::Track::on_a_phone).collect();
+    p
 }
 
 /// Splits a song's plan into the tracks to load now and the ones fetched only once the mix needs them
@@ -467,6 +512,66 @@ mod tests {
                     false
                 ),
             ]
+        );
+    }
+
+    /// After 0.7.0, part 3: the server keeps each transcoded file once, `data/a/<key>.opus`, and a package's song
+    /// file and manifest name it `/a/<key>.opus` (DESIGN "*Built (K)*": relative to the site's `data/`); a relative
+    /// spelling that leaves the package (`../…`) loads from there too.
+    #[test]
+    fn shared_audio_outside_the_package_resolves_under_data() {
+        let show = IndexShow {
+            id: "x".into(),
+            title: "X".into(),
+            dir: "p7".into(),
+            last_song: None,
+            songs: Vec::new(),
+            pakketten: Vec::new(),
+            premiere: None,
+            vorige: None,
+        };
+        let key = "9f2c-160k";
+        let mut p = rosanna();
+        let AudioSource::Single { path, .. } = &mut p.audio else {
+            unreachable!()
+        };
+        *path = format!("/a/{key}.opus");
+        let mut m = manifest(None);
+        m.stems[0].path = format!("/a/{key}-v.opus");
+        m.stems[1].path = format!("../../../../../a/{key}-d.opus");
+        let plan = plan_tracks(SONG, &p, Some(&m)).unwrap();
+        let urls: Vec<_> = plan.iter().map(|t| show.url(&t.path)).collect();
+        assert_eq!(
+            urls,
+            [
+                format!("data/a/{key}.opus"),
+                format!("data/a/{key}-v.opus"),
+                format!("data/a/{key}-d.opus"),
+            ]
+        );
+        // Files inside the package as before.
+        assert_eq!(locate("nummers/01 X", "./stems/../x.opus"), "nummers/01 X/x.opus");
+        assert_eq!(
+            show.url(&locate("nummers/01 X", "x y.opus")),
+            "data/p7/nummers/01%20X/x%20y.opus"
+        );
+        // Never above data/.
+        assert_eq!(show.url(&locate("a", "../../../b.opus")), "data/b.opus");
+        assert_eq!(show.url(&locate("a", "/../a/b.opus")), "data/a/b.opus");
+    }
+
+    /// After 0.7.0, part 3: the bar "Nieuwe versie van de nummers" when the show on screen has another folder.
+    #[test]
+    fn a_new_package_is_another_folder_of_the_shown_show() {
+        let index = |dir: &str| {
+            let text = r#"{"format":"maatwerk-web-index","version":1,"shows":[{"id":"t","title":"T","dir":"D","songs":[]}]}"#;
+            Index::parse(&text.replace("\"D\"", &format!("\"{dir}\""))).unwrap()
+        };
+        assert!(!package_changed(&index("p3"), "t", "p3"));
+        assert!(package_changed(&index("p4"), "t", "p3"));
+        assert!(
+            !package_changed(&index("p4"), "other", "p3"),
+            "a show no longer listed"
         );
     }
 
@@ -652,6 +757,28 @@ mod tests {
                 "vocals~lead_dry",
                 "vocals~backing_dry"
             ]
+        );
+    }
+
+    /// After 0.7.0, part 3: on a phone "reverb uit" and the parts set on a computer do not play, so with
+    /// "RAM-gebruik beperken" their variants wait; the saved project keeps them.
+    #[test]
+    fn on_a_phone_with_ram_limited_no_variant_loads() {
+        let (mut p, m) = six_stems();
+        p.tracks[1].dry_offered = true;
+        p.tracks[1].dry = true;
+        p.tracks[1].parts = Some(mw_core::mixer::Parts {
+            shown: true,
+            ..Default::default()
+        });
+        let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
+        let plan = || plan_tracks(TESTNUMMER, &p, Some(&m)).unwrap();
+        let (now, _) = split_plan(&on_a_phone(&p), plan(), true, true);
+        assert_eq!(ids(&now), ["vocals", "drums", "bass", "guitar", "piano", "other"]);
+        assert!(ids(&split_plan(&p, plan(), true, true).0).contains(&"vocals~lead_dry".to_owned()));
+        assert!(
+            p.tracks[1].dry && p.tracks[1].parts.is_some(),
+            "the project is unchanged"
         );
     }
 

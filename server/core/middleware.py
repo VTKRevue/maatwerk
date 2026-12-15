@@ -18,8 +18,9 @@ ISOLATION = {
 #: often (s): one small write per active user per minute. It also renews the cookie (a year without a visit).
 SEEN_EVERY_S = 60
 
+#: (The app's icon too: the login page shows it in its tab.)
 PUBLIC_PREFIXES = ("/login/", "/logout/", "/accounts/", "/dev-login/", "/static/", "/healthz", "/favicon.ico",
-                   "/privacy/")
+                   "/favicon.svg", "/favicon.png", "/privacy/")
 
 
 class CrossOriginIsolation:

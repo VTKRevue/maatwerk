@@ -21,6 +21,8 @@ pub const LOOPS: &str = "Loops";
 pub const MIXER: &str = "Mixer-instellingen (volume, EQ, mute/solo)";
 pub const SCORES: &str = "Partituren";
 pub const NO_AUDIO: &str = "Zonder audio: enkel om de server bij te werken (rooster, secties, notities)";
+/// Under "Zonder audio" while it is on (part 3 after 0.7.0): the vocal extras stay out too.
+pub const NO_AUDIO_EXTRAS: &str = "Ook zonder de extra's van de zang (reverb uit, lead/backing): de server neemt ze over als hij dezelfde al heeft.";
 /// The make dialog's button that asks where to save.
 pub const SAVE_AS: &str = "Bewaren als…";
 /// The progress window's button.
@@ -255,6 +257,9 @@ fn make_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
             });
             ui.checkbox(&mut d.extras.no_audio, NO_AUDIO)
                 .on_hover_text("De Maatwerk-server neemt de audio over van de versie die hij al heeft. Een bandlid kan zo'n pakket niet openen in de desktop-app.");
+            if d.extras.no_audio {
+                dim(ui, NO_AUDIO_EXTRAS);
+            }
             ui.add_space(6.0);
             let n = d.songs.iter().filter(|s| s.problem.is_none() && d.checked.contains(&s.id)).count();
             let size = crate::package::estimate(&d.songs, &d.checked, d.extras);
@@ -482,9 +487,9 @@ mod tests {
     /// Review of 0.7 (F1 item 5): the warning above the server's limit (`server/config/settings.py`).
     #[test]
     fn a_package_larger_than_the_server_takes_is_flagged() {
-        assert_eq!(SERVER_MAX_BYTES, 3000 * 1024 * 1024);
+        assert_eq!(SERVER_MAX_BYTES, 5000 * 1024 * 1024);
         assert!(too_big_for_server(SERVER_MAX_BYTES).is_none());
         let w = too_big_for_server(SERVER_MAX_BYTES + 1).unwrap();
-        assert!(w.contains("max. 3,1 GB") && w.contains("Zonder audio"), "{w}");
+        assert!(w.contains("max. 5,2 GB") && w.contains("Zonder audio"), "{w}");
     }
 }

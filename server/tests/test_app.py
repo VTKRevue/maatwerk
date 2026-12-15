@@ -80,6 +80,46 @@ def test_the_service_worker_and_the_app_shell_list_are_served(client, make_user,
     assert client.get("/api/ik").json()["versie"] == "0.6.0"
 
 
+def test_every_page_has_the_maatwerk_icon_behind_maatwerk_and_offline(client, make_user, web, settings):
+    """The user (part 3): the tab showed the Revue site's icon (a page without one gets the site's /favicon.ico).
+    The app's page, the help page and the server's pages (the login too, before anyone is in) name the logo next to
+    the app's page, so under /maatwerk/; it is in the offline shell (version.json) and in the bundle."""
+    import re
+    import shutil
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    assert (repo / "web/site/favicon.svg").read_bytes() == (repo / "assets/be.revue.Maatwerk.svg").read_bytes()
+    assert (repo / "web/site/favicon.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    for page, up in (("web/site/index.html", ""), ("web/site/help/index.html", "../")):
+        html = (repo / page).read_text()
+        for link in (f'<link rel="icon" href="{up}favicon.svg" type="image/svg+xml">',
+                     f'<link rel="icon" href="{up}favicon.png" type="image/png" sizes="180x180">',
+                     f'<link rel="apple-touch-icon" href="{up}favicon.png">'):
+            assert link in html, (page, link)
+    build = (repo / "scripts/web-build.sh").read_text()
+    for listed in (r"^shell=\(([^)]*)\)", r"^  files=\(([^)]*)\)"):
+        assert {"favicon.svg", "favicon.png"} <= set(re.search(listed, build, re.M).group(1).split()), listed
+
+    for name in ("favicon.svg", "favicon.png"):
+        shutil.copy(repo / "web/site" / name, web / name)
+    from django.urls import set_script_prefix
+
+    set_script_prefix("/maatwerk/")  # as the WSGI handler does with FORCE_SCRIPT_NAME (the test client does not)
+    try:
+        for path in ("/login/", "/privacy/"):
+            page = client.get(path).content.decode()
+            assert 'rel="icon" href="/maatwerk/favicon.svg"' in page and 'href="/maatwerk/favicon.png"' in page, path
+        svg = client.get("/favicon.svg")
+        assert svg.status_code == 200 and svg["Content-Type"] == "image/svg+xml"
+        assert client.get("/favicon.png")["Content-Type"] == "image/png"
+        client.force_login(make_user())
+        page = client.get("/mijn-gegevens/").content.decode()
+        assert 'rel="icon" href="/maatwerk/favicon.svg"' in page
+    finally:
+        set_script_prefix("/")
+
+
 def test_without_a_web_bundle_the_page_says_so(client, make_user, settings, tmp_path):
     settings.WEB_DIR = tmp_path / "leeg"
     client.force_login(make_user())

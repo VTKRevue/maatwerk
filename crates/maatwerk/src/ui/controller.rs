@@ -77,8 +77,8 @@ pub use package::UnpackAsk;
 pub use package::{PackageState, default_unpack_parent};
 pub use show::{OpenShow, ShowEntry};
 pub use start::{
-    BEHEER, Changes, Go, HELP, HOME_ROW, MELDINGEN, MIJN_GEGEVENS, MISSED, NOT_HOME, PRIVACY, PageRequest,
-    StartInfo, VERSION, newer_version,
+    BEHEER, Changes, Go, HELP, HOME_ROW, MELDINGEN, MIJN_GEGEVENS, MISSED, NEW_PACKAGE, NEWER_APP, NOT_HOME,
+    PRIVACY, PageRequest, StartInfo, VERSION, newer_version,
 };
 pub use web::{DeferredFetch, WebLink, WebSessie};
 
@@ -645,7 +645,7 @@ impl Controller {
 
     /// What strip `t` plays now (0.7.0 mixing rules) given the loaded variants.
     pub fn strip_source(&self, t: &Track) -> StripSource {
-        StripSource::of(t, |v| self.variant_loaded(&t.id, v))
+        StripSource::of(&self.mix_track(t), |v| self.variant_loaded(&t.id, v))
     }
 
     /// Background load in progress.
@@ -779,7 +779,12 @@ impl Controller {
         if self.state.view.grid_edit_open {
             self.state.open_grid_edit();
         }
-        if let Err(e) = self.history.execute(&mut self.state, &cmd) {
+        let done = if self.web_phone_clears(&cmd) {
+            Ok(())
+        } else {
+            self.history.execute(&mut self.state, &cmd)
+        };
+        if let Err(e) = done {
             // Saving a range that is already saved is no mistake (UX 14).
             if let mw_core::CommandError::LoopAlreadySaved(_) = e {
                 self.info(e.to_string());
@@ -1236,7 +1241,7 @@ impl Controller {
     /// `piano_follows_pitch` is on, else 0 (A5, K2).
     pub fn piano_transpose(&self) -> f64 {
         if self.settings.piano_follows_pitch {
-            self.state.project.playback.pitch.total_semitones()
+            self.mix_pitch()
         } else {
             0.0
         }
@@ -1371,7 +1376,8 @@ impl Controller {
         if !click_was_on {
             self.run_action(Action::ClickToggle);
         }
-        if subdivision != ClickSubdivision::None {
+        // (On a phone the ticks between the beats do not act: the saved value is left alone.)
+        if self.click_subdivision() != ClickSubdivision::None {
             self.mixer(MixerCmd::SetClickSubdivision {
                 subdivision: ClickSubdivision::None,
             });
@@ -1463,10 +1469,68 @@ impl Controller {
         self.taps = None;
     }
 
+    // -------------------------------------------------------------- what acts (hidden on a phone = no effect)
+
+    /// The browser version on a phone (after 0.7.0, part 3): what the phone does not show has no effect on what it
+    /// plays, without changing or syncing the saved values. The one place that decides it is here, where the mix
+    /// and the engine's parameters are made: the Lead/Backing parts, "reverb uit" and EQ ([`Track::on_a_phone`]),
+    /// the Master level and EQ, the pitch shift and the Klik's "+ triolen". What the phone shows (strip levels,
+    /// mute, solo, speed, loops, Klik on/off and level) acts as saved.
+    pub fn phone(&self) -> bool {
+        self.web.as_ref().is_some_and(|w| w.phone)
+    }
+
+    /// Strip `t` as it acts in the mix ([`Controller::phone`]).
+    pub fn mix_track<'a>(&self, t: &'a Track) -> std::borrow::Cow<'a, Track> {
+        if self.phone() {
+            std::borrow::Cow::Owned(t.on_a_phone())
+        } else {
+            std::borrow::Cow::Borrowed(t)
+        }
+    }
+
+    /// The project's tracks as they act in the mix ([`Controller::mix_track`]).
+    pub fn mix_tracks(&self) -> std::borrow::Cow<'_, [Track]> {
+        let tracks = &self.state.project.tracks;
+        if self.phone() {
+            std::borrow::Cow::Owned(tracks.iter().map(Track::on_a_phone).collect())
+        } else {
+            std::borrow::Cow::Borrowed(tracks)
+        }
+    }
+
+    /// The Master level (dB) and EQ as they act ([`Controller::phone`]: 0 dB, no EQ).
+    fn mix_master(&self) -> (f64, mw_core::mixer::Eq) {
+        if self.phone() {
+            (0.0, mw_core::mixer::Eq::default())
+        } else {
+            let m = &self.state.project.master;
+            (m.gain_db, m.eq.clone())
+        }
+    }
+
+    /// The pitch shift (semitones) as it acts ([`Controller::phone`]: none).
+    pub fn mix_pitch(&self) -> f64 {
+        if self.phone() {
+            0.0
+        } else {
+            self.state.project.playback.pitch.total_semitones()
+        }
+    }
+
+    /// The Klik's ticks between the beats as they act ([`Controller::phone`]: none).
+    fn click_subdivision(&self) -> ClickSubdivision {
+        if self.phone() {
+            ClickSubdivision::None
+        } else {
+            self.state.project.playback.click.subdivision
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ engine sync
 
     fn desired_mix(&self) -> MixSpec {
-        let tracks = &self.state.project.tracks;
+        let tracks = self.mix_tracks();
         // Mute, solo and a soloed MIDI strip (MS1): one rule (`tracks_heard`).
         let heard = self.tracks_heard();
         // 0.7.0: the stem gain undone on every stem track; "reverb uit" and the parts play variants (`strip_mix`),
@@ -1474,6 +1538,7 @@ impl Controller {
         let offset = mw_core::mixer::stems_gain_offset_db(
             (self.state.project.analysis.as_ref()).and_then(|a| a.stems_gain),
         );
+        let (master_gain_db, master_eq) = self.mix_master();
         MixSpec {
             tracks: tracks
                 .iter()
@@ -1492,15 +1557,15 @@ impl Controller {
                         })
                 })
                 .collect(),
-            master_gain_db: self.state.project.master.gain_db,
-            master_eq: self.state.project.master.eq.clone(),
+            master_gain_db,
+            master_eq,
             piano_gain_db: self.settings.piano_gain_db,
         }
     }
 
     fn click_beats(&mut self) -> Arc<[ClickBeat]> {
+        let sub = self.click_subdivision();
         let grid = self.state.project.grid.as_ref();
-        let sub = self.state.project.playback.click.subdivision;
         if let Some((g, s, beats)) = &self.click_cache
             && g.as_ref() == grid
             && *s == sub
@@ -1544,7 +1609,7 @@ impl Controller {
                 let beats = bar
                     .filter(|b| !b.exclude_from_count && b.beat_count > 0)
                     .map_or_else(|| g.typical_beats_per_bar(), |b| b.beat_count);
-                let sub = self.state.project.playback.click.subdivision;
+                let sub = self.click_subdivision();
                 Some(CountIn {
                     beats: beats.max(1),
                     beat_s: g.beat_len_at(at),
@@ -1588,7 +1653,7 @@ impl Controller {
             self.engine.send(EngineCommand::SetSpeed(speed));
             self.sent.speed = Some(speed);
         }
-        let pitch = self.state.project.playback.pitch.total_semitones();
+        let pitch = self.mix_pitch();
         if self.sent.pitch != Some(pitch) {
             self.engine.send(EngineCommand::SetPitch(pitch));
             self.sent.pitch = Some(pitch);

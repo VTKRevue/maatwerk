@@ -11,7 +11,11 @@ the song files and stems manifests (`audio.path`, `analysis.folder`, the cache k
 same way when they are used (`_rel`, `_within`): a package must not reach files outside its own folder. `process`
 unpacks into DATA_DIR/packages/<pk>/show/, converts the lossless tracks (the song's audio and every stem of the
 manifest, FLAC or WAV: no role list, so 0.7's six stems and the vocal extras a song offers too) to Opus with ffmpeg,
-points the song file and the stems manifest at the .opus files, and makes the show's song list. Sizes per 4-minute
+each source once: DATA_DIR/a/<sha256 of the source>-<bitrate>.opus, shared by every package with that source (a
+source whose file is there already is not transcoded again); audio it carries compressed (mp3, …) goes there as it
+is (<sha256>.mp3). It points the song file and the stems manifest at them ("/a/<name>", from the site's data/ root)
+and makes the show's song list. A package "zonder audio" takes a file it leaves out only from there: the content
+file of the sha256 its song file or manifest declares, made by a full upload of exactly those bytes. Sizes per 4-minute
 song (measured on a test song, 0.7): Demucs's four stems ±25 MB in Opus (±90 MB in FLAC); the six stems and the original
 ±40 MB (±85 MB). The vocal extras only travel when the maker offers them: the dry vocals ("reverb uit") ±5 MB more
 (±13 MB), the lead/backing parts with their dry pair (four more tracks) ±20 MB more (±70 MB). On the sample in time,
@@ -23,6 +27,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import shutil
 import stat
 import subprocess
@@ -54,12 +59,23 @@ MAX_UNPACKED = 12 * 1024**3
 LOSSLESS = {".flac", ".wav", ".wave", ".aif", ".aiff"}
 #: Packages of a show kept unpacked: the current one and the one before (an open page may still load from it).
 KEEP = 2
-#: Audio file types (a package "zonder audio" leaves these out; the server takes them from the version online).
+#: Audio file types (each a content file; a package "zonder audio" leaves these out).
 AUDIO = LOSSLESS | {".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac"}
 #: pakket.json and a song file or stems manifest are read into memory: this much at most.
 MAX_JSON = 8 * 1024**2
 #: `pakket.json`'s mark of a package without audio (package.rs `NO_AUDIO_KEY`, in `show.package`).
 NO_AUDIO_KEY = "zonder_audio"
+
+
+#: Content files (DESIGN "Changes after 0.7.0, part 3"): every lossless source transcoded once, named by its sha256
+#: and the bitrate (`<sha256>-<OPUS_BITRATE>.opus`), every other audio file as it is (`<sha256>.mp3`, …), in
+#: DATA_DIR/a/. A song file or stems manifest refers to one as "/a/<name>": a path from the site's data/ root
+#: (data/a/<name>), never one of a package's own paths (those never start with "/", `_rel`). Shared by every package
+#: with the same source; collected when no kept package refers to it (`collect_content`).
+CONTENT = "a"
+CONTENT_NAME = re.compile(r"[0-9a-f]{64}(?:-[0-9A-Za-z]+\.opus|\.(?:"
+                          + "|".join(sorted(e[1:] for e in AUDIO - LOSSLESS)) + r"))")
+CONTENT_REF = re.compile(r"/" + CONTENT + r"/(" + CONTENT_NAME.pattern + r")")
 
 
 class PackageError(Exception):
@@ -99,19 +115,42 @@ def _hex64(value) -> str | None:
     return None
 
 
+def content_dir() -> Path:
+    return settings.DATA_DIR / CONTENT
+
+
+def content_name(sha256: str, rel: str) -> str | None:
+    """The content file of the audio file `rel` (a path in a package) with this sha256: a lossless one transcoded at
+    the server's bitrate, any other audio as it is; None for a file that is no audio."""
+    ext = posixpath.splitext(rel)[1].lower()
+    if ext in LOSSLESS:
+        return f"{sha256}-{settings.OPUS_BITRATE}.opus"
+    return f"{sha256}{ext}" if ext in AUDIO else None
+
+
+def content_ref(name: str) -> str:
+    """How a song file or manifest refers to the content file `name`."""
+    return f"/{CONTENT}/{name}"
+
+
+def content_file(ref) -> Path | None:
+    """The content file a path from a song file or manifest refers to, if it is a content reference."""
+    m = CONTENT_REF.fullmatch(ref) if isinstance(ref, str) else None
+    return content_dir() / m.group(1) if m else None
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def cache_key(project: dict) -> str | None:
     """A song's analysis cache key: `analysis.cache_key` (as package.rs and the web's data.rs), else the audio's
     sha256 (older song files)."""
     return _hex64((project.get("analysis") or {}).get("cache_key")) or _hex64((project.get("audio") or {}).get("sha256"))
-
-
-def donor_key(project: dict) -> str | None:
-    """How a package "zonder audio" finds a song's audio online: its cache key, else (a stems folder without an
-    analysis) the song's id."""
-    key = cache_key(project)
-    if key is None and isinstance(project.get("id"), str) and project["id"].strip():
-        key = "id:" + project["id"].strip()
-    return key
 
 
 def no_audio(show: dict) -> bool:
@@ -425,72 +464,6 @@ def _audio_files(project: dict) -> list[tuple[str, dict, str]]:
     return []
 
 
-class Donor:
-    """The show's version online, per song by its analysis cache key: where a package "zonder audio" gets the
-    audio it leaves out (the song's own audio by role, the analysis stems by role). Its files are linked (same
-    disk), not copied."""
-
-    def __init__(self, show_key: str):
-        self.songs: dict[str, tuple[Path, dict, dict | None, Path | None]] = {}
-        show = Show.objects.filter(key=show_key).select_related("current").first()
-        p = show.current if show else None
-        if p is None or p.status != Package.Status.READY or not p.root.is_dir():
-            return
-        for song in p.songs.all():
-            try:
-                f = _within(p.root, p.root / song.path)
-                project = _read_json(f)
-                key = donor_key(project)
-                if key is None:
-                    continue
-                own = {role: _within(p.root, f.parent / rel)
-                       for role, _d, rel in _audio_files(project) if _rel(rel) is not None}
-                mf = _manifest_file(p.root, f.parent, project)
-                manifest = _read_json(mf) if mf and mf.is_file() else None
-            except (OSError, ValueError, PackageError):
-                continue
-            self.songs[key] = (f.parent, own, manifest, mf)
-
-    def audio(self, key: str, role: str) -> Path | None:
-        """The served audio file `role` ("original" for a single file) of the song with this cache key."""
-        d = self.songs.get(key)
-        f = d[1].get(role) if d else None
-        return f if f is not None and f.is_file() else None
-
-    def separated_again(self, key: str, manifest: dict) -> bool:
-        """Whether the song with this cache key online has stems of another separation than `manifest`'s (another
-        model, gain or alignment shift: a Redo on the same audio). Its stems must not be borrowed then."""
-        d = self.songs.get(key)
-        return bool(d and d[2]) and _separation(d[2]) != _separation(manifest)
-
-    def stem(self, key: str, role: str) -> Path | None:
-        """The served analysis stem `role` of the song with this cache key."""
-        d = self.songs.get(key)
-        if not d or not d[2]:
-            return None
-        for st in d[2].get("stems") or []:
-            rel = _rel(st.get("path")) if isinstance(st, dict) else None
-            if st.get("role") == role and rel is not None:
-                f = d[3].parent / rel
-                return f if f.is_file() else None
-        return None
-
-
-def _separation(manifest: dict) -> tuple:
-    """What makes a song's stems these stems: the model, the gain applied to them, the alignment shift."""
-    alignment = manifest.get("alignment") if isinstance(manifest.get("alignment"), dict) else {}
-    return manifest.get("stems_model"), manifest.get("stems_gain"), alignment.get("shift_frames")
-
-
-def _link(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.unlink(missing_ok=True)
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copyfile(src, dst)
-
-
 #: The stem roles in Dutch, as the app names them (mw-core `TrackRole::label`; the vocal extras as the Sporen window).
 ROLE_NAMES = {"vocals": "zang", "drums": "drums", "bass": "bas", "guitar": "gitaar", "piano": "piano", "other": "rest",
               "vocals_dry": "zang (reverb uit)", "vocals_lead": "lead", "vocals_backing": "backing",
@@ -502,39 +475,51 @@ def role_name(role: str) -> str:
     return ROLE_NAMES.get(role, role)
 
 
-def _missing(title: str, what: str) -> PackageError:
-    return PackageError(f"'{title}': {what} zit niet in dit pakket en staat ook niet online. "
-                        "Upload een volledig pakket (met audio).")
+def extra_name(role: str) -> str | None:
+    """A vocal extra's name as "Pakket maken…" offers it ("reverb uit", "hoofdzang en koor"); None for a stem."""
+    if role == "vocals_dry":
+        return "reverb uit"
+    if role in ("vocals_lead", "vocals_backing", "vocals_lead_dry", "vocals_backing_dry"):
+        return "hoofdzang en koor"
+    return None
 
 
-def _song_plan(root: Path, song_path: str, donor: "Donor") -> tuple[dict, Path, list[tuple[Path, Path]], dict | None, Path | None]:
-    """A song's project, its file, the conversions it needs and its stems manifest (rewritten in memory). Audio the
-    package leaves out comes from `donor` (linked here at once); none there: PackageError. Every path the song file
-    and the manifest give is checked to stay inside the package."""
+def _audio_job(holder: dict, src: Path, rel: str, title: str, what: str) -> tuple[Path, Path] | None:
+    """Points `holder["path"]` at the content file of the audio file `src` (`rel` in the package): the job that
+    makes it, if the package carries the file. One the package leaves out ("zonder audio") is taken only when the
+    content file of the sha256 the song file or manifest declares for it exists (a full upload of exactly those
+    bytes made it); else PackageError. A file of no audio type the package carries stays its own."""
+    if src.is_file():
+        name = content_name(sha256_file(src), rel)
+        if name is None:
+            return None
+        holder["path"] = content_ref(name)
+        return src, content_dir() / name
+    sha256 = _hex64(holder.get("sha256"))
+    name = content_name(sha256, rel) if sha256 else None
+    if name is None or not (content_dir() / name).is_file():
+        raise PackageError(f"'{title}': {what} staat nog niet online: upload een volledig pakket (met audio).")
+    holder["path"] = content_ref(name)
+    return None
+
+
+def _song_plan(root: Path, song_path: str) -> tuple[dict, Path, list[tuple[Path, Path]], dict | None, Path | None]:
+    """A song's project, its file, the content files it needs made (source → content file) and its stems manifest
+    (rewritten in memory). Every path the song file and the manifest give is checked to stay inside the package."""
     song_file = _within(root, root / song_path)
     project = _read_json(song_file)
     if not isinstance(project, dict):
         raise PackageError(f"{song_path} is geen songbestand.")
     song_dir = song_file.parent
     title = song_title(project, song_path)
-    key = cache_key(project)
-    dkey = donor_key(project)
     jobs = []
     for role, holder, value in _audio_files(project):
         rel = _rel(value)
         if rel is None:
             raise PackageError(f"'{title}': onveilig of ontbrekend audiopad {value!r}.")
-        src = _within(root, song_dir / rel)
-        if not src.is_file():
-            have = donor.audio(dkey, role) if dkey else None
-            if have is None:
-                raise _missing(title, "de audio" if role == "original" else f"spoor {role_name(role)}")
-            new_rel = posixpath.join(posixpath.dirname(rel), have.name)
-            _link(have, _within(root, song_dir / new_rel))
-            holder["path"] = new_rel
-        elif posixpath.splitext(rel)[1].lower() in LOSSLESS:
-            jobs.append((src, song_dir / _opus_name(rel)))
-            holder["path"] = _opus_name(rel)
+        what = "de audio" if role == "original" else f"spoor {role_name(role)}"
+        if job := _audio_job(holder, _within(root, song_dir / rel), rel, title, what):
+            jobs.append(job)
     manifest, manifest_file = None, _manifest_file(root, song_dir, project)
     if manifest_file is not None and manifest_file.is_file():
         manifest = _read_json(manifest_file)
@@ -546,20 +531,9 @@ def _song_plan(root: Path, song_path: str, donor: "Donor") -> tuple[dict, Path, 
             rel = _rel(stem.get("path"))
             if rel is None:
                 raise PackageError(f"'{title}': onveilig of ontbrekend pad voor spoor {role_name(role)}.")
-            src = _within(root, manifest_file.parent / rel)
-            if not src.is_file():
-                if donor.separated_again(key, manifest):
-                    raise PackageError(f"'{title}': de sporen zijn opnieuw gescheiden: upload een volledig pakket "
-                                       "(met audio).")
-                have = donor.stem(key, role)
-                if have is None:
-                    raise _missing(title, f"spoor {role_name(role)}")
-                new_rel = posixpath.join(posixpath.dirname(rel), have.name)
-                _link(have, _within(root, manifest_file.parent / new_rel))
-                stem["path"] = new_rel
-            elif posixpath.splitext(rel)[1].lower() in LOSSLESS:
-                jobs.append((src, manifest_file.parent / _opus_name(rel)))
-                stem["path"] = _opus_name(rel)
+            what = extra_name(role) or f"spoor {role_name(role)}"
+            if job := _audio_job(stem, _within(root, manifest_file.parent / rel), rel, title, what):
+                jobs.append(job)
     return project, song_file, jobs, manifest, manifest_file
 
 
@@ -610,23 +584,25 @@ def _process(package: Package) -> None:
     _unpack(package.original, package.root)
 
     plans = []
-    donor = Donor(show_info["id"].strip())
     for i, s in enumerate(show_info["songs"]):
-        project, song_file, jobs, manifest, manifest_file = _song_plan(package.root, s["path"], donor)
+        project, song_file, jobs, manifest, manifest_file = _song_plan(package.root, s["path"])
         plans.append((i, s, project, song_file, jobs, manifest, manifest_file))
     jobs = [j for p in plans for j in p[4]]
+    # Each content file once: a source another package (or another song) has already is not transcoded again.
+    content_dir().mkdir(parents=True, exist_ok=True)
+    todo = list({dst: src for src, dst in jobs if not dst.is_file()}.items())
     done = 0
-    _set_progress(package, f"Sporen omzetten naar Opus: 0 van {len(jobs)}")
+    _set_progress(package, f"Sporen omzetten naar Opus: 0 van {len(todo)}")
     pool = ThreadPoolExecutor(max_workers=max(1, settings.TRANSCODE_JOBS))
     try:
-        futures = [pool.submit(transcode, *j) for j in jobs]
+        futures = [pool.submit(_store, src, dst) for dst, src in todo]
         for f in as_completed(futures):
             f.result()  # the first failure ends the package (the rest is cancelled below)
             done += 1
-            _set_progress(package, f"Sporen omzetten naar Opus: {done} van {len(jobs)}")
+            _set_progress(package, f"Sporen omzetten naar Opus: {done} van {len(todo)}")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    # The lossless files are not served any more (the original package keeps them).
+    # The package's own audio files are not served any more (the original package keeps them).
     for src, _dst in jobs:
         src.unlink(missing_ok=True)
 
@@ -641,7 +617,10 @@ def _process(package: Package) -> None:
             title=song_title(project, s["path"]),
             artist=str(project.get("artist") or ""), path=s["path"],
         ))
-    served = sum(f.stat().st_size for f in package.root.rglob("*") if f.is_file())  # linked files too: what it serves
+    # What it serves: its own files and the content files it refers to.
+    refs = _references(package.root, [s["path"] for s in show_info["songs"]])
+    served = (sum(f.stat().st_size for f in package.root.rglob("*") if f.is_file())
+              + sum(f.stat().st_size for f in {content_dir() / n for n in refs} if f.is_file()))
     package_info = show_info.get("package") or {}
     with transaction.atomic():
         show, _ = Show.objects.get_or_create(key=show_info["id"].strip(),
@@ -679,6 +658,64 @@ def _retire_old(show: Show) -> None:
             p.save(update_fields=["status"])
     for p in ready[KEEP:]:
         shutil.rmtree(p.root, ignore_errors=True)
+    # Their content files go with the worker's next `collect_content`.
+
+
+def _store(src: Path, dst: Path) -> None:
+    """The content file `dst` of the package's audio file `src`: transcoded when lossless, else the same bytes."""
+    if src.suffix.lower() in LOSSLESS:
+        transcode(src, dst)
+        return
+    tmp = dst.with_name(dst.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        os.link(src, tmp)
+    except OSError:
+        shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _references(root: Path, song_paths) -> set[str]:
+    """The content files (names in DATA_DIR/a/) an unpacked package refers to: in its song files (the paths of its
+    song list, `Song.path`) and their stems manifests."""
+    names = set()
+    for path in song_paths:
+        files = []
+        try:
+            song_file = _within(root, root / path)
+            files.append(song_file)
+            project = json.loads(song_file.read_text())
+            mf = _manifest_file(root, song_file.parent, project) if isinstance(project, dict) else None
+            if mf is not None:
+                files.append(mf)
+        except (OSError, ValueError, PackageError):
+            pass  # what it read so far still counts
+        for f in files:
+            try:
+                text = f.read_text()
+            except (OSError, ValueError):
+                continue
+            names.update(m.group(1) for m in re.finditer('"' + CONTENT_REF.pattern + '"', text))
+    return names
+
+
+def collect_content() -> int:
+    """Deletes the content files no kept package (unpacked: the current and the one before of each show, KEEP)
+    refers to; never while a package is being processed (its references are not written yet). Run by the worker
+    only (one at a time with its processing). Returns how many went."""
+    folder = content_dir()
+    if not folder.is_dir() or Package.objects.filter(status=Package.Status.BUSY).exists():
+        return 0
+    kept = set()
+    for p in Package.objects.filter(status__in=[Package.Status.READY, Package.Status.OLD]):
+        if p.root.is_dir():
+            kept |= _references(p.root, p.songs.values_list("path", flat=True))
+    n = 0
+    for f in folder.iterdir():
+        if f.name not in kept and f.is_file():
+            f.unlink(missing_ok=True)
+            n += 1
+    return n
 
 
 #: A package whose processing was interrupted (the worker stopped or crashed) this many times fails: it must not
