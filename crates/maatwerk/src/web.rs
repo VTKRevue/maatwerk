@@ -239,9 +239,27 @@ pub fn stored_project(store: &dyn Store, show_id: &str, key: &str) -> Option<Pro
     }
 }
 
-/// The store key of the fingerprint of the base the user's copy of a song was last brought onto ([`open_song`]).
+/// The store key of the fingerprint of the base the user's copy of a song was last brought onto ([`open_song`]),
+/// and of the package it came from: `<fingerprint>` or `<fingerprint> <package id>` ([`base_record`]).
 pub fn base_store_key(show_id: &str, key: &str) -> String {
     format!("maatwerk/basis/{show_id}/{key}")
+}
+
+/// What [`base_store_key`] holds: the base's fingerprint, and the package it came from when known (the server's
+/// package id, increasing: `data/index.json`'s `dir` `p<id>`; review of 0.7.0, web #2a).
+pub fn base_record(print: &str, package: Option<u64>) -> String {
+    match package {
+        Some(p) => format!("{print} {p}"),
+        None => print.to_owned(),
+    }
+}
+
+/// [`base_record`] read back: the fingerprint and the package (a record from before 0.7.0 has none).
+fn read_base_record(text: &str) -> (&str, Option<u64>) {
+    match text.split_once(' ') {
+        Some((print, p)) => (print, p.parse().ok()),
+        None => (text, None),
+    }
 }
 
 /// A fingerprint of a base song file's text (FNV-1a, 64 bits): the server writes a song file the same way every
@@ -293,24 +311,47 @@ pub fn on_base(copy: &Project, base: &Project, base_changed: bool) -> Project {
     m
 }
 
-/// The project to open for song `key` of show `show_id`, from the server's song file `base_text`: the user's copy
-/// brought onto it ([`on_base`]; written back when that changed it), else the base. `true` with a copy. The base's
-/// fingerprint is kept ([`base_store_key`]); a copy from before there was one counts as made on a different base
-/// when its files differ from the base's. A store that refuses the writes only costs the merge being done again.
+/// The project to open for song `key` of show `show_id`, from the server's song file `base_text` of package
+/// `package` (`None`: not known, e.g. the test data): the user's copy brought onto it ([`on_base`]; written back
+/// when that changed it), else the base. `true` with a copy. The base's fingerprint and package are kept
+/// ([`base_store_key`]); a copy from before there was one counts as made on a different base when its files differ
+/// from the base's. A store that refuses the writes only costs the merge being done again.
+///
+/// A package older than the one the copy was last brought onto (a page that still has an older `data/index.json`,
+/// or the cached one without a network; another device already opened the newer one) never overwrites it (review
+/// of 0.7.0, web #2a): the copy opens as it is, with only the files of the package it plays from, and nothing is
+/// written.
 pub fn open_song(
     store: &dyn Store,
     show_id: &str,
     key: &str,
     base_text: &str,
+    package: Option<u64>,
 ) -> Result<(Project, bool), String> {
     let base = Project::from_json_str(base_text).map_err(|e| e.to_string())?;
     let print = base_fingerprint(base_text);
     let print_key = base_store_key(show_id, key);
     let stored = store.read(&print_key);
+    let (stored_print, stored_package) = match stored.as_deref() {
+        Some(text) => {
+            let (p, pkg) = read_base_record(text);
+            (Some(p), pkg)
+        }
+        None => (None, None),
+    };
+    if let (Some(p), Some(s)) = (package, stored_package)
+        && p < s
+    {
+        tracing::info!("{show_id}/{key}: pakket {p} is ouder dan {s}; de eigen kopie blijft zoals ze is");
+        return Ok(match stored_project(store, show_id, key) {
+            Some(copy) => (on_base(&copy, &base, false), true),
+            None => (base, false),
+        });
+    }
     let opened = match stored_project(store, show_id, key) {
         Some(copy) => {
-            let changed = match &stored {
-                Some(p) => *p != print,
+            let changed = match stored_print {
+                Some(p) => p != print,
                 None => copy.audio != base.audio || copy.analysis != base.analysis,
             };
             let merged = on_base(&copy, &base, changed);
@@ -325,8 +366,9 @@ pub fn open_song(
         }
         None => (base, false),
     };
-    if stored.as_deref() != Some(print.as_str())
-        && let Err(e) = store.write(&print_key, &print)
+    let record = base_record(&print, package);
+    if stored.as_deref() != Some(record.as_str())
+        && let Err(e) = store.write(&print_key, &record)
     {
         tracing::warn!("versie van {show_id}/{key} niet bewaard: {e}");
     }

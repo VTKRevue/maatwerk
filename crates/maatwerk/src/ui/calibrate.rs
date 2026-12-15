@@ -11,6 +11,9 @@
 pub const TAPS: usize = 12;
 /// A tap counts when within this fraction of the beat interval of a beat.
 pub const WINDOW: f64 = 0.35;
+/// A press this soon (seconds) after the previous one is the same tap (a touch screen can report one tap twice;
+/// review of 0.7.0, phone #5).
+pub const SAME_PRESS_S: f64 = 0.05;
 
 /// A calibration under way. While it runs the engine's extra latency is 0 (the setting itself keeps its value):
 /// the total is then what the system reports, never clamped at 0, so the taps measure the extra latency itself.
@@ -26,6 +29,10 @@ pub struct Calibration {
     pub was_playing: bool,
     /// The playhead when it started (source seconds): a song that was paused goes back there.
     pub started_at: f64,
+    /// When the last press came (the UI's clock, seconds).
+    pub last_press: Option<f64>,
+    /// The pointer pressed Tik for a counted tap and was not released since: its next press is the same tap.
+    pub pointer_held: bool,
 }
 
 /// The extra latency (ms) a correction gives, within the setting's range; `true` when it had to be clamped.
@@ -37,6 +44,31 @@ pub fn new_extra(correction: f64) -> (f64, bool) {
 }
 
 impl Calibration {
+    /// A press (T or Tik) at `now` (the UI's clock, seconds): `false` when it came within [`SAME_PRESS_S`] of the
+    /// previous one (then it is not a tap).
+    pub fn press(&mut self, now: f64) -> bool {
+        let new = self.last_press.is_none_or(|t| now - t >= SAME_PRESS_S);
+        self.last_press = Some(now);
+        new
+    }
+
+    /// The pointer pressed Tik at `now`: a tap as [`Calibration::press`], and only once the pointer was released
+    /// since the last counted one (a touch screen can report one tap twice, also frames apart on a slow phone).
+    pub fn pointer_press(&mut self, now: f64) -> bool {
+        if self.pointer_held {
+            self.last_press = Some(now);
+            return false;
+        }
+        let new = self.press(now);
+        self.pointer_held = new;
+        new
+    }
+
+    /// The pointer was released (or left the window).
+    pub fn pointer_release(&mut self) {
+        self.pointer_held = false;
+    }
+
     /// A tap with the playhead at `playhead` (source seconds), the grid's `beats` around it (source seconds, in
     /// order) and the speed. `true` when it counts.
     pub fn tap(&mut self, playhead: f64, beats: &[f64], speed: f64) -> bool {
@@ -119,5 +151,23 @@ mod tests {
         assert!(!c.tap(2.25, &beats, 1.0));
         assert!(!c.tap(1.0, &[], 1.0));
         assert_eq!(c.correction(), None, "too few taps");
+    }
+
+    #[test]
+    fn a_pointer_counts_one_press_per_tap_at_any_frame_rate() {
+        let mut c = Calibration::default();
+        assert!(c.pointer_press(1.0));
+        // The same tap reported again two frames later on a slow phone (10 fps): no release in between.
+        assert!(!c.pointer_press(1.2), "not released since");
+        c.pointer_release();
+        assert!(c.pointer_press(1.5), "the next tap");
+        c.pointer_release();
+        // One frame with the release and a new press: still within 50 ms of the last press, the same tap.
+        assert!(!c.pointer_press(1.52));
+        c.pointer_release();
+        // T counts without a release; a press of T does not hold the pointer.
+        assert!(c.press(2.0));
+        assert!(c.pointer_press(2.5));
+        assert!(c.press(3.0), "T while the pointer is down");
     }
 }

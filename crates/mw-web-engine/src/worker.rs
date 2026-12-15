@@ -640,14 +640,14 @@ mod tests {
         assert!(w.status().1);
         // A track of another song drops this song's tracks from `held`; the engine still plays them (and they
         // still count) until the next `SetTracks`. `tracks` for the old song is refused.
-        send_pcm(&mut w, "piano-man", "orig", &l[..30_000], &r[..30_000]);
+        send_pcm(&mut w, "trage-wals", "orig", &l[..30_000], &r[..30_000]);
         assert_eq!(w.held.len(), 1);
         assert_eq!(w.held_bytes(), 4 * (30_000 + 2 * 48_000));
         let old: TracksMsg =
             serde_json::from_str(r#"{"song":"rosanna","tracks":[{"id":"orig","role":"original"}]}"#).unwrap();
         assert!(w.tracks(old).is_err());
         let new: TracksMsg =
-            serde_json::from_str(r#"{"song":"piano-man","tracks":[{"id":"orig","role":"original"}]}"#)
+            serde_json::from_str(r#"{"song":"trage-wals","tracks":[{"id":"orig","role":"original"}]}"#)
                 .unwrap();
         w.tracks(new).unwrap();
         assert_eq!(w.held_bytes(), 4 * 30_000);
@@ -673,7 +673,7 @@ mod tests {
         let weak: Vec<_> = w.held.values().map(|h| Arc::downgrade(&h.store)).collect();
         // A track of the next song half converted.
         w.pcm_begin(PcmMeta {
-            song: "piano-man".into(),
+            song: "trage-wals".into(),
             id: "orig".into(),
             rate: 48_000,
             frames: l.len(),
@@ -701,8 +701,8 @@ mod tests {
         );
         assert_eq!(w.tracks(msg(r#"{"song":"","tracks":[]}"#)).unwrap().tracks, 0);
         // The next song loads as before.
-        send_pcm(&mut w, "piano-man", "orig", &l, &r);
-        w.tracks(msg(r#"{"song":"piano-man","tracks":[{"id":"orig"}]}"#))
+        send_pcm(&mut w, "trage-wals", "orig", &l, &r);
+        w.tracks(msg(r#"{"song":"trage-wals","tracks":[{"id":"orig"}]}"#))
             .unwrap();
         assert_eq!(w.held_bytes(), 4 * 48_000);
     }
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(w.held_bytes(), 2 * 4 * 48_000);
         // Twice, or for another song: refused.
         assert!(w.add_tracks(msg(add)).is_err());
-        assert!(w.add_tracks(msg(&add.replace("rosanna", "piano-man"))).is_err());
+        assert!(w.add_tracks(msg(&add.replace("rosanna", "trage-wals"))).is_err());
     }
 
     /// After a pause the meters fall and then go dark: the worker sends its status at the playing rate only

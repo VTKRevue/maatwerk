@@ -1,5 +1,5 @@
 //! Tempo ramps ("Vertraging/versnelling tot hier…", SPEC T4; DESIGN §3.2): a ritardando or accelerando the beat
-//! tracker did not follow (the end of Piano Man: the detected beats slow down and then stop, the last chord has
+//! tracker did not follow (the end of Trage Wals: the detected beats slow down and then stop, the last chord has
 //! none). A ramp is a later doorgetrokken region ([`Extrapolated`] with `ramp`): from its boundary (a bar line,
 //! `from`) its beat periods are `period·q, period·q², …, period·q^m` (`m` = `bars` × beats per bar; `period` the
 //! local beat before it), with `q` such that they fill exactly the time up to the end point: the ramp's last bar

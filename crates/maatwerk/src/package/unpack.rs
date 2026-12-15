@@ -113,7 +113,7 @@ fn song_hash(zip: &mut Zip, path: &str, project: &Project) -> anyhow::Result<Str
     for i in 0..zip.len() {
         let e = zip.by_index_raw(i)?;
         let name = e.name()?;
-        // Names inside the folder: the folder's own name ("06 Piano Man") follows the show number.
+        // Names inside the folder: the folder's own name ("06 Trage Wals") follows the show number.
         if let Some(rel) = name.strip_prefix(&folder)
             && name != path
             && !e.is_dir()
@@ -485,7 +485,7 @@ pub struct UpdatePlan {
     /// Titles of the changed songs whose grid / sections the member changed (they are replaced).
     pub grid_replaced: Vec<String>,
     pub sections_replaced: Vec<String>,
-    /// "06. Piano Man: jouw naam blijft": the member's own name or number stays over the package's.
+    /// "06. Trage Wals: jouw naam blijft": the member's own name or number stays over the package's.
     pub kept_local: Vec<String>,
     /// The package is older than the unpacked one.
     pub older: bool,

@@ -1051,6 +1051,9 @@ fn transport_and_mixer() {
         let track = TrackId::new(id);
         s.apply(&MixerCmd::SetGain { track, db }.into()).unwrap();
     }
+    // Master at its bottom too (review of 0.7.0, desktop #2).
+    let master = |db| MixerCmd::SetMasterGain { db }.into();
+    s.apply(&master(mw_core::mixer::GAIN_FLOOR_DB)).unwrap();
     s.apply(&MixerCmd::ClearSoloMute.into()).unwrap();
     assert_eq!(
         mw_core::mixer::audibility(&s.project.tracks, s.listen),
@@ -1058,6 +1061,10 @@ fn transport_and_mixer() {
     );
     let gain = |i: usize| s.project.tracks[i].gain_db;
     assert_eq!((gain(3), gain(4)), (0.0, -6.0), "the bass back to 0 dB");
+    assert_eq!(s.project.master.gain_db, 0.0, "Master back to 0 dB");
+    s.apply(&master(-6.0)).unwrap();
+    s.apply(&MixerCmd::ClearSoloMute.into()).unwrap();
+    assert_eq!(s.project.master.gain_db, -6.0, "a level above the bottom stays");
     s.apply(&MixerCmd::ToggleClick.into()).unwrap();
     assert!(s.project.playback.click.on);
     // Shift+K cycles the subdivision: geen → 8sten → triolen → 16den → geen.
@@ -1168,10 +1175,18 @@ fn reverb_and_part_commands_are_mixer_commands() {
     assert!(s.project.tracks[1].dry_offered && s.project.tracks[1].dry);
     // Not undoable.
     assert_eq!(h.undo_len(), 0);
-    // Alt+0 clears the parts' mutes and solos too (their volume stays).
+    // Alt+0 clears the parts' mutes and solos too (their volume stays, unless at its bottom: back to 0 dB; review of
+    // 0.7.0, desktop #2).
+    let lead_db = |db| MixerCmd::SetPartGain {
+        track: v(),
+        part: Part::Lead,
+        db,
+    };
+    exec(&mut h, &mut s, lead_db(mw_core::mixer::GAIN_FLOOR_DB));
     s.apply(&MixerCmd::ClearSoloMute.into()).unwrap();
     let p = s.project.tracks[1].parts.clone().unwrap();
     assert!(!p.lead.mute && !p.backing.solo && p.backing.gain_db == 24.0);
+    assert_eq!(p.lead.gain_db, 0.0, "the lead's fader back to 0 dB");
     // The commands round-trip as JSON (IPC, the web).
     let c: Command = MixerCmd::SetPartSolo {
         track: v(),

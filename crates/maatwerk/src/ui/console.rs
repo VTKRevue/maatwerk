@@ -318,9 +318,14 @@ impl PhoneStrip<'_> {
                     }
                     ui.vertical_centered(|ui| {
                         // The "M" has its own room at the right of the name row: the name is shortened to what is
-                        // left, never drawn under it.
+                        // left, never drawn under it; beside the "M" at its end (review of 0.7.0, phone #6: "Dr…s M"
+                        // read as a name), else in the middle.
                         let m_w = if self.muted { PHONE_M_W } else { 0.0 };
-                        let name = elide_middle_at(ui, self.name, w - m_w - 2.0, PHONE_NAME_SIZE);
+                        let name = if self.muted {
+                            elide_end_at(ui, self.name, w - m_w - 2.0, PHONE_NAME_SIZE)
+                        } else {
+                            elide_middle_at(ui, self.name, w - m_w - 2.0, PHONE_NAME_SIZE)
+                        };
                         let mut text = RichText::new(&name).strong().size(PHONE_NAME_SIZE);
                         if let Some(c) = self.color {
                             text = text.color(c);
@@ -522,6 +527,25 @@ fn elide_middle_at(ui: &Ui, name: &str, max_w: f32, size: f32) -> String {
     "…".to_owned()
 }
 
+/// `name` shortened at its end to fit `max_w` at font size `size` ("Drums" → "Dru…"). Unchanged when it fits.
+fn elide_end_at(ui: &Ui, name: &str, max_w: f32, size: f32) -> String {
+    let width = |s: &str| {
+        (ui.painter())
+            .layout_no_wrap(s.to_owned(), theme::prop(size), theme::TEXT)
+            .size()
+            .x
+    };
+    if width(name) <= max_w {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    (1..chars.len())
+        .rev()
+        .map(|keep| format!("{}…", chars[..keep].iter().collect::<String>().trim_end()))
+        .find(|s| width(s) <= max_w)
+        .unwrap_or_else(|| "…".to_owned())
+}
+
 /// The strip name in `max_w`, shortened in the middle if needed (then the full name is the tooltip).
 fn strip_name(ui: &mut Ui, name: &str, color: Option<Color32>, max_w: f32) {
     let shown = elide_middle(ui, name, max_w);
@@ -662,7 +686,7 @@ fn track_strip(
             name,
             color: Some(theme::track_color(&app.ctrl.state.project.tracks, t)),
             tap: &format!("{name} solo"),
-            checked: t.solo,
+            checked: selected,
             level: &format!("Volume {name}"),
             db: t.gain_db,
             meter,
@@ -671,14 +695,29 @@ fn track_strip(
             muted: t.mute,
         }
         .show(ui, layout);
-        if tapped && t.mute {
-            // Muted on a computer (review, touch #2): the tap turns its mute off and solos it.
+        if tapped && t.muted() {
+            // Muted on a computer (review, touch #2) or its fader at −∞ (review of 0.7.0, phone #4): the tap turns
+            // its mute off, lifts the fader to 0 dB and solos it.
             let track = t.id.clone();
             app.ctrl.mixer(MixerCmd::Mute { track, on: false });
+            if mw_core::mixer::gain_or_silent(t.gain_db).is_none() {
+                let track = t.id.clone();
+                app.ctrl.mixer(MixerCmd::SetGain { track, db: 0.0 });
+            }
             app.ctrl.mixer(MixerCmd::Solo {
                 track: t.id.clone(),
                 on: true,
             });
+        } else if tapped && !t.solo && selected {
+            // Soloed only through its parts (set on a computer; review of 0.7.0, phone #1): the tap clears them.
+            for part in Part::ALL {
+                let track = t.id.clone();
+                app.ctrl.mixer(MixerCmd::SetPartSolo {
+                    track,
+                    part,
+                    on: false,
+                });
+            }
         } else if tapped {
             app.ctrl.mixer(MixerCmd::ToggleSolo { track: t.id.clone() });
         }
@@ -1230,6 +1269,12 @@ fn drag_level(ui: &Ui, resp: &egui::Response, db: f64, travel: f32) -> Option<f6
 /// Accessible label of the Klik strip's subdivision dropdown.
 pub const CLICK_SUB: &str = "Onderverdeling klik";
 
+/// The click is heard (its strip is not dimmed): on, with a grid, its fader above the bottom (−∞; review of 0.7.0,
+/// phone #6).
+pub fn click_heard(c: &mw_core::mixer::ClickSettings, gridded: bool) -> bool {
+    c.on && gridded && mw_core::mixer::gain_or_silent(c.gain_db).is_some()
+}
+
 fn click_strip(app: &mut MaatwerkApp, ui: &mut Ui, layout: Layout, fader_top: Option<f32>) {
     let gridded = app.ctrl.state.grid().is_some();
     let c = app.ctrl.state.project.playback.click;
@@ -1244,7 +1289,7 @@ fn click_strip(app: &mut MaatwerkApp, ui: &mut Ui, layout: Layout, fader_top: Op
             db: c.gain_db,
             meter: app.ctrl.status().click_meter,
             accent: false,
-            dim: !c.on || !gridded,
+            dim: !click_heard(&c, gridded),
             muted: false,
         }
         .show(ui, layout);
@@ -1258,7 +1303,7 @@ fn click_strip(app: &mut MaatwerkApp, ui: &mut Ui, layout: Layout, fader_top: Op
     }
     strip_frame(false, false).show(ui, |ui| {
         ui.set_width(STRIP_W - 16.0);
-        if !c.on || !gridded {
+        if !click_heard(&c, gridded) {
             ui.multiply_opacity(0.6);
         }
         ui.vertical_centered(|ui| {
@@ -1462,4 +1507,26 @@ fn master_strip(app: &mut MaatwerkApp, ui: &mut Ui, layout: Layout, fader_top: O
         .response
         .rect
         .height()
+}
+
+#[cfg(test)]
+mod tests {
+    use mw_core::mixer::{ClickSettings, GAIN_FLOOR_DB};
+
+    /// Review fix (0.7.0, phone #6): the Klik strip at −∞ is dimmed like a click that is off (phone and computer).
+    #[test]
+    fn the_click_at_its_bottom_is_not_heard() {
+        let on = ClickSettings {
+            on: true,
+            ..ClickSettings::default()
+        };
+        assert!(super::click_heard(&on, true));
+        assert!(!super::click_heard(&on, false), "no grid");
+        let floor = ClickSettings {
+            gain_db: GAIN_FLOOR_DB,
+            ..on
+        };
+        assert!(!super::click_heard(&floor, true), "at −∞");
+        assert!(!super::click_heard(&ClickSettings::default(), true), "off");
+    }
 }

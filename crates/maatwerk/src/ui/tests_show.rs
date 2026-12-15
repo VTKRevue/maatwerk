@@ -164,16 +164,16 @@ fn numbers_order_the_show_and_switching_songs_follows_last_song() {
     assert_eq!(show_file(&c).songs[0].number, Some(12));
     c.set_song_artist("Toto");
     assert_eq!(c.song_label().as_deref(), Some("12. a — Toto"));
-    c.set_show_song_name(&ids[1], "Piano Man", "Billy Joel");
+    c.set_show_song_name(&ids[1], "Trage Wals", "Testartiest");
     let entries = c.show_entries();
     let labels: Vec<String> = entries.iter().map(|e| e.label()).collect();
-    assert_eq!(labels, ["06. Piano Man — Billy Joel", "12. a — Toto", "c"]);
+    assert_eq!(labels, ["06. Trage Wals — Testartiest", "12. a — Toto", "c"]);
     assert!(entries[1].open && !entries[0].open);
     assert!(entries.iter().all(|e| e.status.found));
-    // Switch to Piano Man: the old song is saved first, last_song follows, the label has its number.
+    // Switch to Trage Wals: the old song is saved first, last_song follows, the label has its number.
     c.open_show_song(&ids[1]);
     wait_loaded(&mut c);
-    assert_eq!(c.song_label().as_deref(), Some("06. Piano Man — Billy Joel"));
+    assert_eq!(c.song_label().as_deref(), Some("06. Trage Wals — Testartiest"));
     assert_eq!(show_file(&c).last_song.as_ref(), Some(&ids[1]));
     let a_saved = crate::project_io::load(&dir.path().join("songs/a/a.maatwerk.json")).unwrap();
     assert_eq!(a_saved.artist.as_deref(), Some("Toto"));
@@ -191,14 +191,14 @@ fn numbers_order_the_show_and_switching_songs_follows_last_song() {
     // Reopening the show (as at the start) opens its last song.
     let mut c2 = ctrl(dir.path());
     open(&mut c2, &show_path);
-    assert_eq!(c2.song_label().as_deref(), Some("06. Piano Man — Billy Joel"));
+    assert_eq!(c2.song_label().as_deref(), Some("06. Trage Wals — Testartiest"));
     // Without last_song: the first in show order (by number).
     let mut s = show_file(&c);
     s.last_song = None;
     show::save(&show_path, &s).unwrap();
     let mut c3 = ctrl(dir.path());
     open(&mut c3, &show_path);
-    assert_eq!(c3.song_label().as_deref(), Some("06. Piano Man — Billy Joel"));
+    assert_eq!(c3.song_label().as_deref(), Some("06. Trage Wals — Testartiest"));
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn the_project_window_shows_renames_made_elsewhere_and_keeps_only_the_typed_row(
     // Typing in b's artist field and closing the window with Esc keeps nothing; with × it is kept.
     t.h.get_by_label("Artiest van b").click();
     t.frames(2);
-    t.typed("Billy Joel");
+    t.typed("Testartiest");
     t.key(egui::Key::Escape, Modifiers::NONE);
     t.frames(2);
     assert!(t.app().show_view.window, "Esc in a field only leaves the field");
@@ -701,14 +701,14 @@ fn the_project_window_shows_renames_made_elsewhere_and_keeps_only_the_typed_row(
     assert_eq!(crate::project_io::load(&b).unwrap().artist, None);
     t.h.get_by_label("Artiest van b").click();
     t.frames(2);
-    t.typed("Billy Joel");
+    t.typed("Testartiest");
     t.frames(1);
     t.h.get_by_label("Project sluiten").click();
     t.frames(3);
     assert!(!t.app().show_view.window);
     assert_eq!(
         crate::project_io::load(&b).unwrap().artist.as_deref(),
-        Some("Billy Joel")
+        Some("Testartiest")
     );
 }
 
@@ -900,8 +900,8 @@ fn a_field_of_the_project_window_is_kept_when_another_field_is_clicked() {
         ("Nummer van a", "5", "Artiest van a"),  // its own artist field: a 05
         ("Nummer van c", "7", "Nummer van a"),   // c, 07, between a and b
         ("Artiest van c", "Toto", "Naam van b"), // lower down
-        ("Naam van b", "Piano Man", "Nummer van a"), // higher up
-        ("Naam van c", "Rosanna", "Nummer van Piano Man"), // lower down
+        ("Naam van b", "Trage Wals", "Nummer van a"), // higher up
+        ("Naam van c", "Rosanna", "Nummer van Trage Wals"), // lower down
     ];
     for (field, text, next) in steps {
         t.h.get_by_label(field).click();
@@ -915,7 +915,7 @@ fn a_field_of_the_project_window_is_kept_when_another_field_is_clicked() {
     assert_eq!(number_of(&show_path, &d, "b"), Some(12));
     assert_eq!(number_of(&show_path, &d, "a"), Some(5));
     assert_eq!(number_of(&show_path, &d, "c"), Some(7));
-    assert_eq!(song(&d, "b").title.as_deref(), Some("Piano Man"));
+    assert_eq!(song(&d, "b").title.as_deref(), Some("Trage Wals"));
     assert_eq!(song(&d, "c").title.as_deref(), Some("Rosanna"));
     assert_eq!(song(&d, "c").artist.as_deref(), Some("Toto"));
     assert!(t.app().show_view.window);

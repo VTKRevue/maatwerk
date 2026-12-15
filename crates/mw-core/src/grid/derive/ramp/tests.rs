@@ -1,4 +1,4 @@
-//! Tempo ramps: the math, mid-song and at the song's end, the user's Piano Man ending, edits, undo, JSON.
+//! Tempo ramps: the math, mid-song and at the song's end, the user's Trage Wals ending, edits, undo, JSON.
 
 use approx::assert_abs_diff_eq;
 
@@ -183,16 +183,16 @@ fn the_default_start_is_where_the_tempo_starts_to_change() {
     assert_eq!(p.bars, 3, "6 s at 0.5 s per beat: 3 bars of 4");
 }
 
-/// The end of the user's Piano Man (laptop, Dec. 2026): its last 80 detected beats (triplet eighths, 1 tel = 3,
+/// The end of the user's Trage Wals (laptop, Dec. 2026): its last 80 detected beats (triplet eighths, 1 tel = 3,
 /// 6/8 bars of 2 tellen, bar 150 at 304.26 s). The beats slow from 0.34 s to 0.42–0.54 s and stop at 329.56 s; the
 /// song lasts 337.3 s.
-fn piano_man_end() -> GridDerive {
-    serde_json::from_str(include_str!("../../../../tests/fixtures/piano_man_end.json")).unwrap()
+fn trage_wals_end() -> GridDerive {
+    serde_json::from_str(include_str!("../../../../tests/fixtures/trage_wals_end.json")).unwrap()
 }
 
 #[test]
-fn piano_man_final_ritardando_to_the_last_chord() {
-    let d = piano_man_end();
+fn trage_wals_final_ritardando_to_the_last_chord() {
+    let d = trage_wals_end();
     let g = d.grid().unwrap();
     let map = g.bar_map();
     let at = |n: i32| {
@@ -218,7 +218,7 @@ fn piano_man_final_ritardando_to_the_last_chord() {
     assert_eq!(plan.bars, 3);
     let bpm = |p: f64| 60.0 / p;
     eprintln!(
-        "Piano Man: maat 161–163, {} maten, {:.0} → {:.0} BPM",
+        "Trage Wals: maat 161–163, {} maten, {:.0} → {:.0} BPM",
         plan.bars,
         bpm(plan.from_period),
         bpm(plan.to_period)

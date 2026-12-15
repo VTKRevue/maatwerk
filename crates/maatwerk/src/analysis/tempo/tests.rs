@@ -157,11 +157,11 @@ fn short_inputs() {
     assert_eq!(fit.beats, t, "exact beats stay exact (µs rounding)");
 }
 
-/// The Handler (beat_this `final0`, no DBN; the user confirmed one strict tempo throughout): bars 77–84 and the
-/// ending lose the tracker, not the model.
+/// A song at 130 BPM (beat_this `final0`, no DBN; the user confirmed one strict tempo throughout): bars 77–84 and
+/// the ending lose the tracker, not the model.
 #[test]
-fn the_handler_is_one_line() {
-    let b = fixture("tempo/the-handler.json");
+fn a_strict_song_is_one_line() {
+    let b = fixture("tempo/strak-130.json");
     let fit = regularize(&b.beats);
     assert_eq!(fit.mode, Mode::Constant);
     let bpm = 60.0 / fit.pieces[0].period;
@@ -193,10 +193,10 @@ fn the_handler_is_one_line() {
     assert!(r.bars.iter().enumerate().all(|(i, &(s, l))| s == 4 * i && l == 4));
 }
 
-/// Piano Man (live, rubato, ritardando; beat_this tracks triplet eighths): never a straight line.
+/// Trage Wals (live, rubato, ritardando; beat_this tracks triplet eighths): never a straight line.
 #[test]
-fn piano_man_is_free() {
-    let b = fixture("tempo/piano-man.json");
+fn trage_wals_is_free() {
+    let b = fixture("tempo/trage-wals.json");
     let fit = regularize(&b.beats);
     assert_eq!(fit.mode, Mode::Free);
     assert_eq!(fit.beats, b.beats);
@@ -214,7 +214,7 @@ fn rosanna_is_free() {
 
 #[test]
 fn the_report_line() {
-    let b = fixture("tempo/the-handler.json");
+    let b = fixture("tempo/strak-130.json");
     let fit = regularize(&b.beats);
     let r = bars::segment(&fit.beats, &b.downbeats, None);
     let grid = crate::analysis::legacy::grid_from_bars_json(&r.to_bars_json(), "v").unwrap();
@@ -230,7 +230,7 @@ fn the_report_line() {
     iv.extend(vec![60.0 / 132.0; 239]);
     let line = crate::analysis::tempo_line(&regularize(&from_intervals(&iv)), None);
     assert!(line.starts_with("Tempo: 2 stukken, 120,0"), "{line}");
-    let free = regularize(&fixture("tempo/piano-man.json").beats);
+    let free = regularize(&fixture("tempo/trage-wals.json").beats);
     assert_eq!(
         crate::analysis::tempo_line(&free, None),
         format!(

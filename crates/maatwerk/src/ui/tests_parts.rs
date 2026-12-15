@@ -289,29 +289,55 @@ fn six_stems_with_the_parts_open_fit_a_full_hd_window_and_the_smallest() {
     assert!((handle.top() - zang.top()).abs() < 0.5 && (handle.height() - zang.height()).abs() < 0.5);
 }
 
-/// Fix 0.7 F2.3 and F2.5: a soloed part is a solo of its strip everywhere (the mini window, K2's automatic
-/// choice); both parts muted, the strip is silent: dimmed, and the mini window says so. Unix only: the mini window
-/// (`ui::remote`) is (the Windows CI of 0.7.0 failed to compile it).
+/// Fix 0.7 F2.3 and F2.5: a soloed part is a solo of its strip everywhere (K2's automatic choice); both parts
+/// muted, the strip is silent and dimmed. The mini window's side: the test below.
+#[test]
+fn the_parts_count_for_their_strip_in_k2_and_the_console() {
+    let mut t = six(1600.0, 1000.0);
+    // The EQ panel on the drums: K2's automatic choice would take it, but a soloed part solos the vocals (and K2
+    // takes that part, laptop test 0.7).
+    t.app_mut().ctrl.state.view.eq_target = Some(mw_core::mixer::EqTarget::Track(TrackId::new("drums")));
+    solo_backing(&mut t);
+    let got = super::selection_spectrum::track_for(t.app(), None);
+    assert_eq!(got.as_ref().map(TrackId::as_str), Some("vocals~backing"));
+    // Both parts muted: nothing of the vocals plays.
+    mute_both_parts(&mut t);
+    assert!(!t.track("vocals").mute);
+    assert!(!t.app().ctrl.tracks_heard()[1], "the console dims the strip");
+    assert_eq!(sent(&t, "vocals~lead").0, None);
+    // One part back: heard again.
+    unmute_lead(&mut t);
+    assert!(t.app().ctrl.tracks_heard()[1]);
+}
+
+/// The same in the mini window: a soloed part solos "Zang"; both parts muted, it says the strip is silent. Unix
+/// only: the mini window (`ui::remote`) is (the Windows CI of 0.7.0 failed to compile it).
 #[cfg(unix)]
 #[test]
-fn the_parts_count_for_their_strip_in_the_mini_window_and_k2() {
+fn the_parts_count_for_their_strip_in_the_mini_window() {
     let mut t = six(1600.0, 1000.0);
     let zang = |t: &T| t.app().ctrl.mini_status().tracks[0].clone();
     assert_eq!(zang(&t).name, "Zang");
     assert!(zang(&t).audible && !zang(&t).solo);
-    // The EQ panel on the drums: K2's automatic choice would take it, but a soloed part solos the vocals (and K2
-    // takes that part, laptop test 0.7).
-    t.app_mut().ctrl.state.view.eq_target = Some(mw_core::mixer::EqTarget::Track(TrackId::new("drums")));
+    solo_backing(&mut t);
+    assert!(zang(&t).solo && zang(&t).audible);
+    mute_both_parts(&mut t);
+    assert!(!zang(&t).audible, "the mini window: silent");
+    unmute_lead(&mut t);
+    assert!(zang(&t).audible);
+}
+
+fn solo_backing(t: &mut T) {
     t.app_mut().ctrl.mixer(MixerCmd::SetPartSolo {
         track: vocals(),
         part: Part::Backing,
         on: true,
     });
     t.frames(2);
-    assert!(zang(&t).solo && zang(&t).audible);
-    let got = super::selection_spectrum::track_for(t.app(), None);
-    assert_eq!(got.as_ref().map(TrackId::as_str), Some("vocals~backing"));
-    // Both parts muted: nothing of the vocals plays.
+}
+
+/// Clears the mix, then mutes both vocals parts.
+fn mute_both_parts(t: &mut T) {
     let c = &mut t.app_mut().ctrl;
     c.run_action(Action::MixClear);
     for part in Part::ALL {
@@ -322,18 +348,15 @@ fn the_parts_count_for_their_strip_in_the_mini_window_and_k2() {
         });
     }
     t.frames(2);
-    assert!(!t.track("vocals").mute);
-    assert!(!zang(&t).audible, "the mini window: silent");
-    assert!(!t.app().ctrl.tracks_heard()[1], "the console dims the strip");
-    assert_eq!(sent(&t, "vocals~lead").0, None);
-    // One part back: heard again.
+}
+
+fn unmute_lead(t: &mut T) {
     t.app_mut().ctrl.mixer(MixerCmd::SetPartMute {
         track: vocals(),
         part: Part::Lead,
         on: false,
     });
     t.frames(2);
-    assert!(zang(&t).audible);
 }
 
 /// Fix 0.7 F2.4: the maker's check boxes sit last in the Sporen window, under "Voor de band (gaat mee in het

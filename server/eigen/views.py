@@ -12,7 +12,7 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from accounts.models import User, new_generation
+from accounts.models import User, Werkgroep, new_generation
 from core import reports
 from core.models import audit
 from library.models import Show, Song
@@ -82,9 +82,20 @@ def overview(user: User) -> dict:
             "sessie": other.get("sessie.json"), "oefenen": other.get("oefenen.json"), "count": len(items), "size": sum(it.size for it in items)}
 
 
+def via(user) -> str | None:
+    """How `user` got in, as a member reads it: "werkgroep Muziek" (never Shiften: members do not know it),
+    "Beheerder", "Toegangslijst"."""
+    if user.access_via == User.Via.SHIFTEN:
+        if not user.access_werkgroep:
+            return "een werkgroep"
+        w = Werkgroep.objects.filter(slug=user.access_werkgroep).first()
+        return f"werkgroep {w.name if w else user.access_werkgroep}"
+    return user.get_access_via_display() or None
+
+
 def mijn_gegevens(request):
     user = request.user
-    return render(request, "mijn_gegevens.html", {"me": user, "data": overview(user), "tab": "mijn",
+    return render(request, "mijn_gegevens.html", {"me": user, "via": via(user), "data": overview(user), "tab": "mijn",
                                                   "meldingen": list(user.meldingen.all())})
 
 
@@ -97,7 +108,7 @@ def download(request):
         "gemaakt": timezone.now().isoformat(),
         "account": {
             "voornaam": user.first_name, "naam": user.last_name, "email": user.email,
-            "beheerder": user.beheerder, "toegang_via": user.get_access_via_display() or None,
+            "beheerder": user.beheerder, "toegang_via": via(user),
             "eerste_login": user.date_joined.isoformat() if user.date_joined else None,
             "laatste_login": user.last_login.isoformat() if user.last_login else None,
             "google_id": user.google_sub or None, "generatie": user.data_generation,

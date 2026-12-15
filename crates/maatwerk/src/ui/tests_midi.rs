@@ -341,6 +341,15 @@ fn unheard_midi_plays_together_and_a_midi_solo_dims_the_tracks() {
     assert_eq!(t.probe.midi().unwrap().mode, MidiMode::Together, "every part off");
     t.app_mut().ctrl.set_all_midi_parts(true);
     assert_eq!(t.probe.midi().unwrap().mode, MidiMode::Alternate);
+    // Its fader at the bottom (−∞) is silent too (review of 0.7.0, desktop #1).
+    let gain = t.app().ctrl.midi.settings.as_ref().unwrap().gain_db;
+    t.app_mut()
+        .ctrl
+        .edit_midi(|s| s.gain_db = mw_core::mixer::GAIN_FLOOR_DB);
+    assert_eq!(t.probe.midi().unwrap().mode, MidiMode::Together, "at −∞");
+    assert!(!t.app().ctrl.midi_audible());
+    t.app_mut().ctrl.edit_midi(|s| s.gain_db = gain);
+    assert_eq!(t.probe.midi().unwrap().mode, MidiMode::Alternate);
     // MIDI solo: no track is heard, in the mix and in the timeline lanes alike.
     t.app_mut().ctrl.edit_midi(|s| s.solo = true);
     t.frames(2);

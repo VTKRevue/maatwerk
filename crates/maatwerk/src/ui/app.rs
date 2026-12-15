@@ -171,6 +171,27 @@ impl MaatwerkApp {
         self.phone && r.width() > r.height()
     }
 
+    /// A press of the calibration (T or Tik) now: `false` when it is the same tap as the previous one
+    /// ([`super::calibrate::Calibration::press`]) or no calibration runs.
+    pub fn calibration_press(&mut self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|i| i.time);
+        (self.ctrl.calibration.as_mut()).is_some_and(|c| c.press(now))
+    }
+
+    /// The pointer on Tik while calibrating: pressed (`true` when it is a tap) or released.
+    pub fn calibration_pointer(&mut self, ctx: &egui::Context, pressed: bool) -> bool {
+        let now = ctx.input(|i| i.time);
+        let Some(c) = self.ctrl.calibration.as_mut() else {
+            return false;
+        };
+        if pressed {
+            c.pointer_press(now)
+        } else {
+            c.pointer_release();
+            false
+        }
+    }
+
     /// A window around a controller.
     pub fn new(ctrl: Controller) -> Self {
         MaatwerkApp {
@@ -314,7 +335,8 @@ impl MaatwerkApp {
                 + usize::from(self.ctrl.web_newer_version().is_some())
                 + usize::from(self.ctrl.web_link_notice().is_some());
             let banner = banners as f32 * BANNER_H;
-            let central_fixed = CENTRAL_MARGIN_Y + banner + timeline::fixed_h(&self.ctrl, ui.ctx());
+            let central_fixed =
+                CENTRAL_MARGIN_Y + banner + timeline::fixed_h(&self.ctrl, ui.ctx(), self.phone);
             self.docked = self.docked_panel();
             let middle = self.docked.map_or(console::DRAG_H, |d| d.want);
             let layout = console::Layout::for_height(below.height(), central_fixed, middle, self.phone, low);
@@ -565,7 +587,7 @@ impl MaatwerkApp {
             if self.ctrl.calibration.is_some() && p.modifiers.is_none() {
                 match p.key {
                     egui::Key::T => {
-                        if !p.repeat {
+                        if !p.repeat && self.calibration_press(ctx) {
                             self.ctrl.calibration_tap();
                         }
                         consumed.push(p.index);
@@ -1094,7 +1116,7 @@ impl MaatwerkApp {
                 }
             }
             Scene::GridEditRamp => {
-                // The last chord of a song whose beats stop before it (Piano Man: 335,0 s of 337,3 s).
+                // The last chord of a song whose beats stop before it (Trage Wals: 335,0 s of 337,3 s).
                 let end = self.ctrl.song_end().0;
                 let t = ((end - 2.3) * 10.0).floor() / 10.0;
                 self.ctrl.seek(SourceTime(t));
@@ -1109,11 +1131,11 @@ impl MaatwerkApp {
             Scene::GridEditCompound | Scene::GridEditTapped | Scene::GridEditMore => {
                 self.grid_edit.more = scene == Scene::GridEditMore;
                 use mw_core::command::GridCmd;
-                // Triplet eighths found as beats (Piano Man): ÷3 in 12/8, bar 43 numbered mid-song; the compound
+                // Triplet eighths found as beats (Trage Wals): ÷3 in 12/8, bar 43 numbered mid-song; the compound
                 // scene keeps the analysis' stray bar (listed in the bar).
                 let g = match scene {
                     Scene::GridEditTapped => super::demo::triplet_grid(),
-                    _ => super::demo::piano_man_grid(),
+                    _ => super::demo::trage_wals_grid(),
                 };
                 self.ctrl.execute_or_toast(GridCmd::ReplaceGrid {
                     grid: Some(g.clone()),
@@ -1627,7 +1649,8 @@ impl MaatwerkApp {
         egui::Modal::new(Id::unique("laden"))
             .frame(theme::window_frame())
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                // Within a phone's width too (review of 0.7.0, phone #2).
+                ui.set_width(theme::fit_w(ui.ctx(), 380.0));
                 ui.add(egui::ProgressBar::new(p.fraction).show_percentage());
                 ui.label(RichText::new(p.text).color(theme::TEXT3));
                 // Not on a phone (after 0.7.0, part 2): no keyboard there.

@@ -11,8 +11,11 @@ it (with ``os._exit``: see :func:`serve`). Messages (one JSON object per line)::
 The protocol fd: at startup the worker keeps a private duplicate of fd 1 for the protocol and points fd 1 at
 stderr, so everything else that prints (Python, PyTorch, OpenMP, tqdm, C libraries) lands in the job log.
 A daemon thread reads stdin; ``cancel`` or EOF sets the cancel event, which handlers check between segments.
+EOF also means the app is gone (or is stopping this job): a handler inside a long chunk does not check in time, so
+the process ends :data:`EOF_EXIT_S` after EOF whatever it is doing.
 """
 
+import errno
 import json
 import os
 import queue
@@ -21,6 +24,9 @@ import threading
 import traceback
 
 VERSION = 1
+
+# Seconds from stdin EOF to the end of the process (a handler that stops by itself in time answers first).
+EOF_EXIT_S = 5.0
 
 
 class Cancelled(Exception):
@@ -88,12 +94,28 @@ def _reader(requests: "queue.Queue", cancel_event: threading.Event) -> None:
         requests.put(msg)
     cancel_event.set()
     requests.put(None)
+    timer = threading.Timer(EOF_EXIT_S, _exit_after_eof)
+    timer.daemon = True
+    timer.start()
+
+
+def _exit_after_eof() -> None:
+    """Ends the process from the timer thread, without flushing Python's streams (their locks may be held)."""
+    try:
+        os.write(2, b"maatwerk_workers: stdin gesloten, het proces stopt\n")
+    except OSError:
+        pass
+    os._exit(3)
 
 
 # How an allocation failure reads: Python's MemoryError aside, torch's CPU allocator raises a RuntimeError
 # "[enforce fail at alloc_cpu.cpp:…] … DefaultCPUAllocator: can't allocate memory: you tried to allocate … bytes".
 _OOM_TEXTS = ("out of memory", "not enough memory", "can't allocate memory", "cannot allocate memory",
               "defaultcpuallocator")
+
+# A full disk: the code ``disk_full``. The workers' own Dutch text (the model download) starts with DISK_FULL_TEXT.
+DISK_FULL_TEXT = "Niet genoeg schijfruimte"
+_DISK_FULL_TEXTS = ("no space left on device", DISK_FULL_TEXT.lower())
 
 
 def _error_code(exc: BaseException) -> str:
@@ -104,7 +126,19 @@ def _error_code(exc: BaseException) -> str:
     text = str(exc).lower()
     if isinstance(exc, MemoryError) or any(t in text for t in _OOM_TEXTS):
         return "oom"
+    if (isinstance(exc, OSError) and exc.errno == errno.ENOSPC) or any(t in text for t in _DISK_FULL_TEXTS):
+        return "disk_full"
     return "internal"
+
+
+def _error_message(exc: BaseException, code: str) -> str:
+    """The error's ``message``: the worker's own Dutch text for a full disk (the app shows it), else the
+    exception with its type."""
+    if code == "cancelled":
+        return "geannuleerd"
+    if code == "disk_full" and DISK_FULL_TEXT.lower() in str(exc).lower():
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
 
 
 def serve(handlers: dict) -> None:
@@ -158,7 +192,7 @@ def _serve(handlers: dict) -> int:
             code = _error_code(exc)
             if code != "cancelled":
                 traceback.print_exc(file=sys.stderr)
-            message = "geannuleerd" if code == "cancelled" else f"{type(exc).__name__}: {exc}"
+            message = _error_message(exc, code)
             channel.send({"id": rid, "error": {"code": code, "message": message}})
             return 1 if code != "cancelled" else 0
         channel.send({"id": rid, "result": result})

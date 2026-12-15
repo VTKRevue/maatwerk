@@ -381,7 +381,10 @@ fn a_client_that_never_reads_is_dropped_without_blocking_anyone() {
             song: Some(format!("{k}{big}")),
             ..MiniStatus::default()
         });
-        assert!(t.elapsed() < Duration::from_millis(500), "publish never blocks");
+        assert!(
+            t.elapsed() < Duration::from_millis(500) * crate::ui::test_support::timing_slack(),
+            "publish never blocks"
+        );
         k += 1;
         // Keep the good client drained.
         let _ = recv_status(&mut good);

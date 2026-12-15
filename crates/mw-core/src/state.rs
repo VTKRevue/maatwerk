@@ -957,7 +957,16 @@ impl ProjectState {
                     for p in t.parts.iter_mut().flat_map(|p| [&mut p.lead, &mut p.backing]) {
                         p.mute = false;
                         p.solo = false;
+                        // The part faders too (review of 0.7.0, desktop #2).
+                        if mixer::gain_or_silent(p.gain_db).is_none() {
+                            p.gain_db = 0.0;
+                        }
                     }
+                }
+                // And Master (review of 0.7.0, desktop #2): "Alles terug aan" means every fader is heard again.
+                let master = &mut self.project.master;
+                if mixer::gain_or_silent(master.gain_db).is_none() {
+                    master.gain_db = 0.0;
                 }
             }
             MixerCmd::SetDry { track, on } => {

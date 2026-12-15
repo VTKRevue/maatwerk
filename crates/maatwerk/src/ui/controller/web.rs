@@ -1,7 +1,7 @@
 //! The browser version's side of the controller (W3a, DESIGN "W3a"; the API is [`crate::web`]).
 //!
 //! - **The show**: [`Controller::web_show`] turns the loader's [`WebShow`] into the desktop's [`OpenShow`]
-//!   (each song's `id` and `path` are its key), so the song list, the title "▾ 06. Piano Man — Billy Joel" and the
+//!   (each song's `id` and `path` are its key), so the song list, the title "▾ 06. Trage Wals — Testartiest" and the
 //!   numbers work as on the desktop. When no song is open, the show's last song (from `maatwerk/sessie.json`) or
 //!   its first song is requested.
 //! - **Opening a song**: the song list asks for it ([`Controller::open_show_song`] → [`WebLink::request`]); the

@@ -1,5 +1,5 @@
 //! The grid edit bar and the ruler menu (T4): open with G, factor, downbeat keys and buttons, numbering, bar
-//! lines, stray bars, beat drag, command field `=43`, and the Piano Man walkthrough end to end.
+//! lines, stray bars, beat drag, command field `=43`, and the Trage Wals walkthrough end to end.
 
 use egui::{Event, Modifiers, Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -11,7 +11,7 @@ use super::super::test_support::{T, setup, setup_with};
 use super::super::timeline::{DragOp, HANDLE_PX};
 use super::*;
 
-/// The demo with triplet eighths found as beats (Piano Man), the playhead in bar 40 (index).
+/// The demo with triplet eighths found as beats (Trage Wals), the playhead in bar 40 (index).
 fn triplets() -> T {
     with_grid(demo::triplet_grid(), 40)
 }
@@ -392,7 +392,7 @@ fn a_dragged_beat_lands_where_it_is_released() {
 
 #[test]
 fn a_flick_after_the_release_does_not_move_the_beat() {
-    // R3, the overshoot seen on The Handler: the mouse moves on after the button is released, in the same frame.
+    // R3, the overshoot seen on a song of the show: the mouse moves on after the button is released, in the same frame.
     // The beat lands at the release, not where the pointer is when the frame runs.
     let (mut t, detected) = zoomed_edit();
     let i = grid(&t).bars[40].first_beat + 1;
@@ -779,8 +779,8 @@ fn walkthrough(t: &mut T, dots: usize, mid: u32) -> Grid {
 }
 
 #[test]
-fn piano_man_walkthrough_on_the_12_8_demo() {
-    let mut t = with_grid(demo::piano_man_grid(), 0);
+fn trage_wals_walkthrough_on_the_12_8_demo() {
+    let mut t = with_grid(demo::trage_wals_grid(), 0);
     let g = walkthrough(&mut t, 3, 43);
     // The click sits on the demo's real bar lines again, numbered like the demo, with its 1-beat pickup.
     let real = demo::grid();
@@ -800,7 +800,7 @@ fn piano_man_walkthrough_on_the_12_8_demo() {
 }
 
 #[test]
-fn piano_man_walkthrough_on_rosanna() {
+fn trage_wals_walkthrough_on_rosanna() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rosanna");
     let bars: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{dir}/bars.json")).unwrap()).unwrap();
@@ -882,10 +882,10 @@ fn short_bars_next_to_a_neighbour_that_fills_them_merge_directly() {
     assert!(t.app().grid_edit.choose.is_none());
 }
 
-/// The user's Piano Man grid (laptop): bars right from bar 11 (23.6 s), a 4-beat bar 10, the bars before it off.
-fn user_piano_man() -> Grid {
+/// The user's Trage Wals grid (laptop): bars right from bar 11 (23.6 s), a 4-beat bar 10, the bars before it off.
+fn user_trage_wals() -> Grid {
     let d: mw_core::grid::GridDerive = serde_json::from_str(include_str!(
-        "../../../../mw-core/tests/fixtures/piano_man_derive.json"
+        "../../../../mw-core/tests/fixtures/trage_wals_derive.json"
     ))
     .unwrap();
     d.grid().unwrap()
@@ -893,7 +893,7 @@ fn user_piano_man() -> Grid {
 
 #[test]
 fn doortrekken_from_bar_11_in_the_ruler_menu_and_back_in_the_bar() {
-    let before = user_piano_man();
+    let before = user_trage_wals();
     let mut t = with_grid(before.clone(), 10);
     assert_eq!(before.bar_map().number(RecBar(10)), Some(11));
     let g = t.geom();
@@ -948,11 +948,11 @@ fn doortrekken_from_bar_11_in_the_ruler_menu_and_back_in_the_bar() {
     assert!(errors(&t).is_empty(), "{:?}", errors(&t));
 }
 
-/// The end of the user's Piano Man (its last 80 detected beats; bar 161 at 326.42 s, bar 162 at 328.66 s, the
+/// The end of the user's Trage Wals (its last 80 detected beats; bar 161 at 326.42 s, bar 162 at 328.66 s, the
 /// detected beats stop at 329.56 s), in a song of 337.3 s.
-fn user_piano_man_end() -> T {
+fn user_trage_wals_end() -> T {
     let d: mw_core::grid::GridDerive = serde_json::from_str(include_str!(
-        "../../../../mw-core/tests/fixtures/piano_man_end.json"
+        "../../../../mw-core/tests/fixtures/trage_wals_end.json"
     ))
     .unwrap();
     let mut t = setup_with(1600.0, 1000.0, |app| {
@@ -964,7 +964,7 @@ fn user_piano_man_end() -> T {
         for tr in &mut s.tracks {
             tr.pcm = silence.clone();
         }
-        app.ctrl.install(s, false, Some("Piano Man".to_owned()));
+        app.ctrl.install(s, false, Some("Trage Wals".to_owned()));
     });
     t.frames(2);
     t
@@ -972,7 +972,7 @@ fn user_piano_man_end() -> T {
 
 #[test]
 fn ramp_dialog_from_the_bar_to_the_last_chord_and_from_the_ruler_menu() {
-    let mut t = user_piano_man_end();
+    let mut t = user_trage_wals_end();
     let before = grid(&t);
     let a = starts(&before);
     let number = |g: &Grid, n: i32| {
@@ -1162,9 +1162,9 @@ fn a_dragged_beat_snaps_to_a_drum_hit_and_a_dot_never_takes_the_grab() {
     assert!(d.detected[i + 3] > kick3 + 0.02, "beat i + 3 moved along");
 }
 
-/// The user's Piano Man (÷3 in 6/8: three found beats per beat) in the edit mode, 600 px per second from bar 20.
-fn piano_man_zoomed() -> T {
-    let mut t = with_grid(user_piano_man(), 20);
+/// The user's Trage Wals (÷3 in 6/8: three found beats per beat) in the edit mode, 600 px per second from bar 20.
+fn trage_wals_zoomed() -> T {
+    let mut t = with_grid(user_trage_wals(), 20);
     t.key(egui::Key::G, Modifiers::NONE);
     let start = t.bar(20).0 - 0.5;
     show_from(&mut t, start);
@@ -1190,8 +1190,8 @@ fn click_times(t: &T) -> Vec<f64> {
 
 #[test]
 fn every_orange_tick_moves_the_white_grid_and_the_click() {
-    // 0.4.2 F1, the user on Piano Man (÷3): two of every three orange ticks changed nothing when dragged.
-    let mut t = piano_man_zoomed();
+    // 0.4.2 F1, the user on Trage Wals (÷3): two of every three orange ticks changed nothing when dragged.
+    let mut t = trage_wals_zoomed();
     let before = grid(&t);
     let d = before.derive.clone().unwrap();
     let handles = t.app().grid_edit.handles.clone();
@@ -1237,7 +1237,7 @@ fn every_orange_tick_moves_the_white_grid_and_the_click() {
 fn a_whole_bar_dragged_to_its_end_stops_at_each_neighbour() {
     // The user's test: every tick of a bar dragged to the end of the bar, the last one first. Each beat stops just
     // before the beat after it (they never cross) and the click follows.
-    let mut t = piano_man_zoomed();
+    let mut t = trage_wals_zoomed();
     let before = grid(&t);
     let j = before.bar_at(t.bar(20)).unwrap().index();
     let (b0, n) = (before.bars[j].first_beat, usize::from(before.bars[j].beat_count));
@@ -1261,7 +1261,7 @@ fn a_whole_bar_dragged_to_its_end_stops_at_each_neighbour() {
 #[test]
 fn ctrl_drag_moves_the_rest_of_the_song_along() {
     // 0.4.2 F2: one gap longer, every other gap as it was; drawn during the drag; one undo step; the click follows.
-    let mut t = piano_man_zoomed();
+    let mut t = trage_wals_zoomed();
     let before = grid(&t);
     let j = before.bar_at(t.bar(20)).unwrap();
     let k = before.bars[j.index()].first_beat;
@@ -1335,7 +1335,7 @@ fn the_third_row_shortens_the_legend_before_the_drag_hint() {
 fn a_beat_in_a_doorgetrokken_stuk_moves_alone() {
     // 0.4.2 F1: in a doorgetrokken stuk the found beats change nothing; its own beats are the handles, a drag
     // turns the stuk into found beats (same grid) and moves that one beat.
-    let mut t = piano_man_zoomed();
+    let mut t = trage_wals_zoomed();
     t.seek(t.bar(15));
     t.press("einde ⇥");
     let before = grid(&t);

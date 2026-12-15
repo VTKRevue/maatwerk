@@ -181,7 +181,7 @@ pub(crate) struct Answer {
     etag: Option<String>,
 }
 
-async fn sleep(ms: f64) {
+pub(crate) async fn sleep(ms: f64) {
     let p = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms as i32);

@@ -186,7 +186,8 @@ pub enum MixerCmd {
         /// Track.
         track: TrackId,
     },
-    /// Clear all mutes and solos (`Alt+0`); a track fader at its bottom (−∞, a mute too) goes back to 0 dB.
+    /// Clear all mutes and solos (`Alt+0`); a fader at its bottom (−∞, a mute too) goes back to 0 dB: tracks, parts,
+    /// Master.
     ClearSoloMute,
     /// Channel mode (S4).
     SetChannelMode {

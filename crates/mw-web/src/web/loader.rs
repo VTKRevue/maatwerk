@@ -3,7 +3,8 @@
 //! download, `decodeAudioData` (the browser decodes on its own threads, at the AudioContext's rate); once the
 //! original is decoded (its length is the song's), each track's PCM goes to the worker as soon as it is decoded
 //! (handed over, not copied), envelope back. Progress goes to the UI as `WebEvent::Progress`; a newer request
-//! makes an older one silent.
+//! makes an older one silent. Each song request reads `data/index.json` again ([`fresh_index`]): a tab left open
+//! loads a new package's songs from that package.
 //!
 //! A song request lets go of the open song first (after 0.7.0 R1, [`release`]): the audio worker's stores, the
 //! analysis worker's copies, and everything awaited here; the new song then reuses that memory.
@@ -20,7 +21,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use futures_util::FutureExt;
-use futures_util::future::try_join_all;
+use futures_util::future::{Either, select, try_join_all};
 use js_sys::{ArrayBuffer, Float32Array, Function, Promise, Reflect};
 use serde::Serialize;
 use wasm_bindgen::JsCast;
@@ -338,15 +339,42 @@ impl Progress {
     }
 }
 
+/// How long a song request waits for `data/index.json` before it goes on with the one read before (ms).
+const FRESH_INDEX_MS: f64 = 5000.0;
+
+/// `data/index.json` read again for song request `seq` (review of 0.7.0, web #2b): a tab left open follows a new
+/// package, its songs load from the new package's URLs (`sw.js` asks the network first, its last copy when the
+/// network is slow or absent). Kept for what follows (the tracks loaded later); unreadable or no answer within
+/// [`FRESH_INDEX_MS`] (also without a service worker): the one read before.
+async fn fresh_index(seq: u64) -> Option<Rc<Index>> {
+    let read = Box::pin(fetch_text(data::INDEX_URL));
+    let answer = match select(read, Box::pin(super::sync::sleep(FRESH_INDEX_MS))).await {
+        Either::Left((r, _)) => r,
+        Either::Right(_) => Err(format!("geen antwoord na {:.0} s", FRESH_INDEX_MS / 1000.0)),
+    };
+    match answer.and_then(|t| Index::parse(&t)) {
+        Ok(i) => {
+            let i = Rc::new(i);
+            if current(seq) {
+                rt().loader.borrow_mut().index = Some(Rc::clone(&i));
+            }
+            Some(i)
+        }
+        Err(e) => {
+            log(&format!(
+                "mw-web: data/index.json not read again ({e}): the one read before"
+            ));
+            rt().loader.borrow().index.clone()
+        }
+    }
+}
+
 async fn load_song(show_id: &str, key: &str, seq: u64, limit: bool) -> Result<(), String> {
     super::step("nummer laden", key);
     let rt = rt();
     let t0 = now_ms();
-    let index = rt
-        .loader
-        .borrow()
-        .index
-        .clone()
+    let index = fresh_index(seq)
+        .await
         .ok_or("De lijst met nummers is nog niet geladen.")?;
     let show = index
         .show(show_id)
@@ -367,8 +395,8 @@ async fn load_song(show_id: &str, key: &str, seq: u64, limit: bool) -> Result<()
     // stems the server no longer has). The user's own copy (sections, loops, mixer, …) is brought onto it
     // (`api::open_song`: a newer package's grid and sections as the desktop's package update does).
     let base_text = fetch_text(&show.url(&entry.path)).await?;
-    let (mut project, own_copy) =
-        api::open_song(&*store(), show_id, key, &base_text).map_err(|e| format!("{}: {e}", entry.path))?;
+    let (mut project, own_copy) = api::open_song(&*store(), show_id, key, &base_text, show.package())
+        .map_err(|e| format!("{}: {e}", entry.path))?;
     let manifest: Option<Manifest> = match manifest_path(&entry.path, &project) {
         Some(path) => match fetch_text(&show.url(&path)).await {
             Ok(text) => Some(serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?),

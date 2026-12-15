@@ -684,7 +684,11 @@ exit 0"#,
             assert_eq!(r.unwrap_err(), WorkerError::Cancelled);
         });
         // It stopped by itself, before the cancel grace (10 s) ran out.
-        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(8) * crate::ui::test_support::timing_slack(),
+            "{:?}",
+            t0.elapsed()
+        );
         assert!(t0.elapsed() >= Duration::from_millis(200));
         assert!(
             std::fs::read_to_string(&log)

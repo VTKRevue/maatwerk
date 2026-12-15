@@ -11,8 +11,8 @@ fn det(n: usize, bpm: f64, t0: f64) -> Vec<f64> {
     (0..n).map(|i| t0 + 60.0 / bpm * i as f64).collect()
 }
 
-/// The laptop case: Piano Man tracked as 244 bars of 4 triplet eighths at 176.5 BPM.
-fn piano_man() -> (Grid, GridDerive) {
+/// The laptop case: Trage Wals tracked as 244 bars of 4 triplet eighths at 176.5 BPM.
+fn trage_wals() -> (Grid, GridDerive) {
     let d = det(976, 176.5, 0.8);
     let g = Grid::uniform(d, 4, TimeSig::FOUR_FOUR, 0, GridSource::Manual).unwrap();
     let dv = GridDerive::infer(&g);
@@ -53,7 +53,7 @@ fn same(a: &Grid, b: &Grid) {
 
 #[test]
 fn infer_gives_the_grid_back_with_a_stuk_per_meter() {
-    let (g, d) = piano_man();
+    let (g, d) = trage_wals();
     assert_eq!(d.regions.len(), 1);
     let r = &d.regions[0];
     assert_eq!((r.start, r.merge, r.split, r.beats_per_bar), (0, 1, 1, 4));
@@ -123,8 +123,8 @@ fn infer_reproduces_rosanna_and_its_doubled_grid() {
 }
 
 #[test]
-fn piano_man_divided_by_three_and_phase_nudges() {
-    let (_, d) = piano_man();
+fn trage_wals_divided_by_three_and_phase_nudges() {
+    let (_, d) = trage_wals();
     let d = twelve8(d);
     let g = d.grid().unwrap();
     assert_eq!(g.beats.len(), 326);
@@ -169,7 +169,7 @@ fn piano_man_divided_by_three_and_phase_nudges() {
 #[test]
 fn split_regions_nudge_one_derived_beat_and_take_any_pickup() {
     // Item 7: under ×2 the first downbeat can sit on a midpoint.
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = d;
     d.set_stuk(0, |r| r.split = 2);
     let g = d.grid().unwrap();
@@ -201,7 +201,7 @@ fn split_regions_nudge_one_derived_beat_and_take_any_pickup() {
 
 #[test]
 fn numbering_mid_song_and_pickup() {
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     d.nudge(0, -1).unwrap(); // pickup of 3, then bars
     let g = d.grid().unwrap();
@@ -381,7 +381,7 @@ fn short_bar_removed_and_added_lines() {
 fn edits_follow_their_detected_beat() {
     // Item 4/8: a removed line on a beat that is moved (onset snap) stays; a split region at an added line keeps
     // every line.
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     let g = d.grid().unwrap();
     let t = g.bar_start(RecBar(10)).0;
@@ -392,7 +392,7 @@ fn edits_follow_their_detected_beat() {
     assert_eq!(active, 1);
     assert_eq!(g2.bar_count(), g.bar_count() - 1);
     // An added line at a midpoint of ×2 stays when the next detected beat moves.
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = d;
     d.set_stuk(0, |r| r.split = 2);
     let g = d.grid().unwrap();
@@ -402,7 +402,7 @@ fn edits_follow_their_detected_beat() {
     d.move_beat(i, d.detected[i] + 0.01).unwrap();
     assert_eq!(d.grid_counted().unwrap().1, 1);
     // "Nieuw stuk" on a bar made by "Maatstreep hier": it starts exactly there, no other line moves (p5).
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = d;
     let g = d.grid().unwrap();
     let beat = g.bars[20].first_beat + 2;
@@ -440,7 +440,7 @@ fn beat_corrections_move_no_other_line() {
     // Item 6 (p3, p14): a beat before the first one, or removing beat 0, moves no other line (removing a beat
     // inside a ÷3 stuk regroups the rest of it: P1, the fix for a spurious beat).
     for op in 0..3 {
-        let (_, d) = piano_man();
+        let (_, d) = trage_wals();
         let mut d = twelve8(d);
         let g = d.grid().unwrap();
         match op {
@@ -457,7 +457,7 @@ fn beat_corrections_move_no_other_line() {
         }
     }
     // The refinement's removed beats (item 9): regions kept.
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     d.split_region(d.detected[120], false).unwrap();
     let t = d.detected[120];
@@ -512,7 +512,7 @@ fn tapped_region_follows_the_taps() {
 
 #[test]
 fn scale_tempo_changes_every_region_factor() {
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     d.split_region(d.detected[240], false).unwrap();
     d.set_stuk(1, |r| r.merge = 2);
@@ -531,14 +531,14 @@ fn scale_tempo_changes_every_region_factor() {
 #[test]
 fn bar_merges_and_correspondence() {
     // Item 14: a 3-beat 12/8 pickup merged into a 4-beat 12/8 bar is 21/8.
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     d.nudge(0, -1).unwrap();
     let g = d.grid().unwrap();
     let m = g.without_bar_line(RecBar(1)).unwrap();
     assert_eq!(m.bars[0].sig, TimeSig::new(21, 8));
     // Splitting a bar in the middle: the first half keeps the old bar.
-    let (g, _) = piano_man();
+    let (g, _) = trage_wals();
     let s = g.with_bar_line_at(g.bars[9].first_beat + 2).unwrap();
     let c = s.bar_correspondence(&g);
     assert_eq!((c[8], c[9], c[10]), (Some(8), Some(9), Some(11)));
@@ -562,7 +562,7 @@ fn bar_merges_and_correspondence() {
 
 #[test]
 fn json_round_trip_versions_and_lenient_reading() {
-    let (_, d) = piano_man();
+    let (_, d) = trage_wals();
     let mut d = twelve8(d);
     d.anchor = Some(NumberAnchor {
         at: BeatPos { beat: 100, frac: 0.5 },
@@ -611,16 +611,16 @@ fn json_round_trip_versions_and_lenient_reading() {
     assert_eq!(bad.grid(), Err(GridError::InvalidDerive));
 }
 
-/// The user's own Piano Man grid (laptop, Dec. 2026; detected beats trimmed to the first 200): triplet eighths,
+/// The user's own Trage Wals grid (laptop, Dec. 2026; detected beats trimmed to the first 200): triplet eighths,
 /// 6/8 bars of 3 detected beats per beat, a phase reset at detected beat 64 (23.6 s) whose bars are right, a
 /// 4-beat 12/8 bar before it and every bar line before that off.
-fn user_piano_man() -> GridDerive {
-    serde_json::from_str(include_str!("../../../tests/fixtures/piano_man_derive.json")).unwrap()
+fn user_trage_wals() -> GridDerive {
+    serde_json::from_str(include_str!("../../../tests/fixtures/trage_wals_derive.json")).unwrap()
 }
 
 #[test]
-fn extend_back_from_bar_11_of_the_users_piano_man() {
-    let d = user_piano_man();
+fn extend_back_from_bar_11_of_the_users_trage_wals() {
+    let d = user_trage_wals();
     let g = d.grid().unwrap();
     let map = g.bar_map();
     let j11 = (0..g.bar_count() as u32)
@@ -690,7 +690,7 @@ fn extend_back_from_bar_11_of_the_users_piano_man() {
 
 #[test]
 fn extend_forward_keeps_the_bars_before_and_runs_to_the_end() {
-    let d = user_piano_man();
+    let d = user_trage_wals();
     let g = d.grid().unwrap();
     let t = g.bar_start(RecBar(20)).0;
     let mut x = d.clone();
@@ -753,7 +753,7 @@ fn extend_back_from_the_first_line_reaches_the_song_start() {
 
 #[test]
 fn own_beat_spans_are_the_doorgetrokken_and_tapped_regions() {
-    let d = user_piano_man();
+    let d = user_trage_wals();
     assert!(
         d.own_beat_spans().is_empty(),
         "every region follows the detected beats"

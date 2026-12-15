@@ -308,27 +308,34 @@ async function prune(index) {
 	if (gone) await save();
 }
 
-// Keeps a fresh index.json (`r`, not used afterwards).
-async function keepIndex(r) {
+// Keeps a fresh index.json (`r`, not used afterwards); with `pruning`, the files of packages it no longer lists go.
+async function keepIndex(r, pruning = true) {
 	if (r.status !== 200 || r.type !== 'basic' || r.redirected) return;
 	await (await caches.open(META)).put(url(INDEX), r.clone());
-	await prune(await r.json());
+	if (pruning) await prune(await r.json());
 }
 
+// The network's index.json when it answers within INDEX_WAIT_MS (kept; it prunes), else the last copy. An answer
+// that comes after the copy was served is kept for the next time but prunes nothing: the page got the copy and
+// loads that package's files (review of 0.7.0, web #2c).
 async function indexFile(req, later) {
-	const net = fetch(req).then((r) => {
+	const net = fetch(req);
+	const r = await Promise.race([net.catch(() => null), sleep(INDEX_WAIT_MS).then(() => undefined)]);
+	if (r && !unreachable(r)) {
 		later.push(keepIndex(r.clone()));
 		return r;
-	});
-	const r = await Promise.race([net.catch(() => null), sleep(INDEX_WAIT_MS).then(() => undefined)]);
-	if (r && !unreachable(r)) return r;
+	}
 	const cached = await (await caches.open(META)).match(url(INDEX));
 	if (cached) {
-		if (r === undefined) later.push(net.catch(() => null));
+		if (r === undefined) later.push(net.then((late) => keepIndex(late, false), () => null));
 		return cached;
 	}
 	const late = r === undefined ? await net.catch(() => null) : r;
-	return late && !unreachable(late) ? late : offline();
+	if (late && !unreachable(late)) {
+		later.push(keepIndex(late.clone()));
+		return late;
+	}
+	return offline();
 }
 
 // ------------------------------------------------------------------------------------------------------- events

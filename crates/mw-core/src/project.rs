@@ -394,7 +394,7 @@ pub struct Project {
     /// update matches songs by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Artist (phase 4a): shown as "06. Piano Man — Billy Joel"; also MS2's composer line.
+    /// Artist (phase 4a): shown as "06. Trage Wals — Testartiest"; also MS2's composer line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
     /// Free notes about the song (phase 4a): the notes panel; shipped in packages, read-only in a song from one.

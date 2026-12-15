@@ -182,7 +182,7 @@ class SpectralTest(unittest.TestCase):
 
     def test_consistent_survives_tiny_power(self):
         """Cells whose total power is a denormal (a near-silent stem next to a silent one): no NaN (the first run
-        on Sway wrote NaN as garbage: residual / power overflowed, then inf × 0)."""
+        on a real song wrote NaN as garbage: residual / power overflowed, then inf × 0)."""
         rng = np.random.default_rng(5)
         target = torch.from_numpy(rng.standard_normal((2, 20_000)).astype(np.float32))
         stems = {"vocals": torch.from_numpy(1e-22 * rng.standard_normal((2, 20_000)).astype(np.float32)),
@@ -664,9 +664,23 @@ class ProtocolTest(unittest.TestCase):
     def run_worker(self, module, request):
         env = dict(os.environ, PYTHONPATH=str(WORKERS))
         # -I ignores PYTHONPATH: the editable install (the venv) or the worktree's path must provide the package.
-        p = subprocess.run([sys.executable, "-m", module], input=json.dumps(request) + "\n", capture_output=True,
-                           text=True, env=env, cwd=str(WORKERS), timeout=120)
-        return [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+        # Like the app, stdin stays open until the answer (EOF ends the worker within proto.EOF_EXIT_S).
+        p = subprocess.Popen([sys.executable, "-m", module], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, env=env, cwd=str(WORKERS))
+        msgs = []
+        try:
+            p.stdin.write(json.dumps(request) + "\n")
+            p.stdin.flush()
+            for line in p.stdout:
+                if line.strip():
+                    msgs.append(json.loads(line))
+                    if "result" in msgs[-1] or "error" in msgs[-1]:
+                        break
+        finally:
+            p.stdin.close()
+            p.stdout.close()
+            p.wait(timeout=120)
+        return msgs
 
     def test_bad_requests(self):
         for module, method in (("maatwerk_workers.separate", "separate"),

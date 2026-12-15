@@ -9,7 +9,7 @@ from library.models import Package, Show
 from tests.conftest import SIX_STEMS, package_bytes
 from tests.test_packages import rewrite, run_worker, upload, without_audio
 
-ROSANNA, PIANO, AFRICA = ("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel"), \
+ROSANNA, WALS, AFRICA = ("rosanna", "Rosanna", "Toto"), ("trage-wals", "Trage Wals", "Testartiest"), \
     ("africa", "Africa", "Toto")
 
 
@@ -39,17 +39,17 @@ def index_show(client):
 
 
 def test_each_package_says_what_changed_against_the_one_before(beheer_client):
-    first = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
+    first = put_online(beheer_client, package_bytes(songs=(ROSANNA, WALS)))
     assert first.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["nieuw"]},
-                             {"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]}]
-    # Sections and a marker in Rosanna, Piano Man gone, Africa new; the mixer and loops do not count.
+                             {"key": "trage-wals", "titel": "Trage Wals", "wat": ["nieuw"]}]
+    # Sections and a marker in Rosanna, Trage Wals gone, Africa new; the mixer and loops do not count.
     second = put_online(beheer_client, rewrite(package_bytes(songs=(ROSANNA, AFRICA)), edit(
         "rosanna", sections=[{"at": 12.4, "name": "Verse 1", "color": "#4a90d9"}],
         markers=[{"at": 30.0, "text": "gitaar dubbel?"}], loops=[{"start": 1.0, "end": 2.0}],
         tracks=[{"id": "bass", "role": "bass", "gain_db": 3.0}])))
     assert second.changes == [{"key": "rosanna", "titel": "Rosanna", "wat": ["secties", "notities"]},
                               {"key": "africa", "titel": "Africa", "wat": ["nieuw"]},
-                              {"key": "piano-man", "titel": "Piano Man", "wat": ["weg"]}]
+                              {"key": "trage-wals", "titel": "Trage Wals", "wat": ["weg"]}]
     # Another title, the grid, a new separation; the sections as before.
     third = put_online(beheer_client, rewrite(package_bytes(songs=(ROSANNA, AFRICA)), edit(
         "rosanna", title="Rosanna (kort)", sections=[{"at": 12.4, "name": "Verse 1", "color": "#4a90d9"}],
@@ -64,13 +64,13 @@ def test_each_package_says_what_changed_against_the_one_before(beheer_client):
     assert show["premiere"] is None
 
     page = beheer_client.get("/beheer/pakketten/").content.decode()
-    for line in ("Nieuw: Rosanna, Piano Man", "Secties: Rosanna", "Nieuw: Africa", "Weg: Piano Man",
+    for line in ("Nieuw: Rosanna, Trage Wals", "Secties: Rosanna", "Nieuw: Africa", "Weg: Trage Wals",
                  "Andere titel: Rosanna (kort)", "Maatrooster: Rosanna (kort)", "Audio: Rosanna (kort)"):
         assert line in page, line
 
 
 def test_a_package_without_audio_and_without_changes(beheer_client):
-    full = package_bytes(songs=(ROSANNA, PIANO))
+    full = package_bytes(songs=(ROSANNA, WALS))
     put_online(beheer_client, full)
     second = put_online(beheer_client, without_audio(full))
     assert second.changes == []  # same checksums: the audio did not change
@@ -79,12 +79,12 @@ def test_a_package_without_audio_and_without_changes(beheer_client):
 
 def test_packages_from_before_get_their_changes_once(beheer_client):
     first = put_online(beheer_client, package_bytes(songs=(ROSANNA,)))
-    second = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
+    second = put_online(beheer_client, package_bytes(songs=(ROSANNA, WALS)))
     expected = second.changes
     Package.objects.update(summary=None, changes=None)
     assert processing.fill_changes() == 2
     second.refresh_from_db()
-    assert second.changes == expected == [{"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]}]
+    assert second.changes == expected == [{"key": "trage-wals", "titel": "Trage Wals", "wat": ["nieuw"]}]
     assert processing.fill_changes() == 0  # once
     # An original that is gone: nothing known about it, nor about what changed after it.
     Package.objects.update(summary=None, changes=None)
@@ -122,14 +122,14 @@ def test_the_index_has_the_last_five_packages(beheer_client):
 
 def test_deleting_a_package_compares_the_next_one_with_the_one_before(beheer_client):
     first = put_online(beheer_client, package_bytes(songs=(ROSANNA,)))
-    middle = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO)))
-    last = put_online(beheer_client, package_bytes(songs=(ROSANNA, PIANO, AFRICA)))
+    middle = put_online(beheer_client, package_bytes(songs=(ROSANNA, WALS)))
+    last = put_online(beheer_client, package_bytes(songs=(ROSANNA, WALS, AFRICA)))
     assert last.changes == [{"key": "africa", "titel": "Africa", "wat": ["nieuw"]}]
     assert index_show(beheer_client)["vorige"] is None
     beheer_client.post(f"/beheer/pakketten/{middle.pk}/verwijderen/")
     assert not Package.objects.filter(pk=middle.pk).exists()
     last.refresh_from_db()
-    assert last.changes == [{"key": "piano-man", "titel": "Piano Man", "wat": ["nieuw"]},
+    assert last.changes == [{"key": "trage-wals", "titel": "Trage Wals", "wat": ["nieuw"]},
                             {"key": "africa", "titel": "Africa", "wat": ["nieuw"]}]
     # The oldest gone: the next one has none before it, every song is new.
     beheer_client.post(f"/beheer/pakketten/{first.pk}/verwijderen/")

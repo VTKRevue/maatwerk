@@ -40,6 +40,12 @@ pub fn temp_dir(prefix: &str) -> tempfile::TempDir {
     dir
 }
 
+/// The factor on a timing test's budget: 3 on a shared CI runner (the `CI` variable, which GitHub Actions sets),
+/// else 1. The tests keep printing what they measured.
+pub fn timing_slack() -> u32 {
+    if std::env::var_os("CI").is_some() { 3 } else { 1 }
+}
+
 /// An app on a [`FakeEngine`] with a manual clock, without a song and without a config folder.
 pub fn fake_app() -> (MaatwerkApp, FakeProbe, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::default());

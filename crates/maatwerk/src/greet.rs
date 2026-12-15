@@ -409,7 +409,7 @@ mod tests {
             times: 87,
         });
         all.song_often = Some(SongFact {
-            song: "Piano Man".into(),
+            song: "Trage Wals".into(),
             minutes: 150,
         });
         for hour in 0..24 {
@@ -435,13 +435,13 @@ mod tests {
             times: 87,
         });
         f.song_often = Some(SongFact {
-            song: "Piano Man".into(),
+            song: "Trage Wals".into(),
             minutes: 150,
         });
         let texts: Vec<String> = candidates(&at(15), &f).into_iter().map(|c| c.text).collect();
         assert!(texts.contains(&"Maat 24 in Rosanna al 87 keer beluisterd: komt goed!".to_owned()));
         assert!(texts.contains(&"87 keer maat 24 van Rosanna. Dat zit er bijna in.".to_owned()));
-        assert!(texts.contains(&"Al 2,5 uur aan Piano Man gewerkt. Dat hoor je straks.".to_owned()));
+        assert!(texts.contains(&"Al 2,5 uur aan Trage Wals gewerkt. Dat hoor je straks.".to_owned()));
         // Below the thresholds: not yet.
         f.loop_often.as_mut().unwrap().times = LOOP_OFTEN - 1;
         f.song_often.as_mut().unwrap().minutes = SONG_OFTEN_MIN - 1;

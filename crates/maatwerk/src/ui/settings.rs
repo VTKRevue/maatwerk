@@ -299,12 +299,13 @@ fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
     };
     theme::panel_frame().show(ui, |ui| {
         let n = c.errors.len();
-        ui.label(
-            RichText::new(format!(
-                "Tik op T (of op Tik) op elke tel van de klik, gelijk met het geluid. {n} van {TAPS}."
-            ))
-            .color(theme::TEXT),
-        );
+        // A phone has no T (review of 0.7.0, phone #6).
+        let how = if app.phone {
+            "Tik bij elke tel op de knop Tik, gelijk met het geluid van de klik."
+        } else {
+            "Tik op T (of op Tik) op elke tel van de klik, gelijk met het geluid."
+        };
+        ui.label(RichText::new(format!("{how} {n} van {TAPS}.")).color(theme::TEXT));
         let corr = c.correction();
         if let Some(corr) = corr {
             let (new, clamped) = super::calibrate::new_extra(corr);
@@ -324,9 +325,26 @@ fn calibration(app: &mut MaatwerkApp, ui: &mut egui::Ui) {
         }
         ui.horizontal(|ui| {
             // On the press, not the release (`clicked`): the press is when the user hears the click.
+            // The frame's presses and releases in their order: a press counts once the pointer was released.
             let tap = ui.button(CALIBRATE_TAP);
-            if tap.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
-                app.ctrl.calibration_tap();
+            let on_tap = tap.contains_pointer();
+            let events: Vec<bool> = ui.input(|i| {
+                (i.events.iter())
+                    .filter_map(|e| match e {
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            ..
+                        } => Some(*pressed),
+                        egui::Event::PointerGone => Some(false),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for pressed in events {
+                if (on_tap || !pressed) && app.calibration_pointer(ui.ctx(), pressed) {
+                    app.ctrl.calibration_tap();
+                }
             }
             if ui
                 .add_enabled(corr.is_some(), egui::Button::new(CALIBRATE_APPLY))

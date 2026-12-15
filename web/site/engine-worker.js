@@ -323,7 +323,7 @@ function pump() {
 	pumps++;
 	// More to do: right away (a MessageChannel task is not clamped to 4 ms like a nested setTimeout); else soon.
 	// Converting goes on right away too, also while a song plays (each pump renders first and converts within
-	// its budget; W3a integration: Piano Man loads while Rosanna plays stretched in ≈ 8 s instead of 11.5).
+	// its budget; W3a integration: Trage Wals loads while Rosanna plays stretched in ≈ 8 s instead of 11.5).
 	// Otherwise every 2 ms while a song plays or loads, every 10 ms when idle (the ring still holds 2048+ frames).
 	if (more || job || jobs.length) kick.port2.postMessage(0);
 	else setTimeout(pump, playing || deferred.length ? pumpMs : idlePumpMs);

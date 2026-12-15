@@ -340,6 +340,19 @@ def test_download_alles(api_client, lotte):
     assert data["items"] == [{"key": SONG, "versie": 1, "gewijzigd": data["items"][0]["gewijzigd"], "tekst": "één"}]
 
 
+def test_mijn_gegevens_and_the_download_name_the_werkgroep_never_shiften(client, make_user, muziek):
+    # Review 0.7.0: the download said "Werkgroep in Shiften", the page the slug ("werkgroep muziek").
+    u = make_user("lotte@vtk.be", first_name="Lotte", access_via=User.Via.SHIFTEN, access_werkgroep="muziek")
+    client.force_login(u)
+    page = client.get("/mijn-gegevens/").content.decode()
+    assert "Binnen via</dt><dd>werkgroep Muziek</dd>" in page and "Shiften" not in page
+    data = json.loads(client.get("/mijn-gegevens/download/").content)
+    assert data["account"]["toegang_via"] == "werkgroep Muziek"
+    u.access_werkgroep = "weg"  # a werkgroep Beheer removed since: its slug
+    u.save()
+    assert json.loads(client.get("/mijn-gegevens/download/").content)["account"]["toegang_via"] == "werkgroep weg"
+
+
 def test_wipe_needs_the_confirmation_and_keeps_the_account(api_client, lotte):
     put(api_client, SONG, "x")
     put(api_client, "maatwerk/keymap.toml", "k")

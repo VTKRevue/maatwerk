@@ -33,7 +33,7 @@ def roformer_models(log=print) -> list:
             frac = (base + done) / total
             if int(frac * 100) != last[0]:
                 last[0] = int(frac * 100)
-                log(f"voortgang {frac:.2f} model downloaden: {spec.label} {done // 1_000_000} van "
+                log(f"voortgang {frac:.2f} Model downloaden: {spec.label} {done // 1_000_000} van "
                     f"{size // 1_000_000} MB")
 
         path = download.ensure(spec, progress=progress)

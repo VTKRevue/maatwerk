@@ -12,7 +12,7 @@ same way when they are used (`_rel`, `_within`): a package must not reach files 
 unpacks into DATA_DIR/packages/<pk>/show/, converts the lossless tracks (the song's audio and every stem of the
 manifest, FLAC or WAV: no role list, so 0.7's six stems and the vocal extras a song offers too) to Opus with ffmpeg,
 points the song file and the stems manifest at the .opus files, and makes the show's song list. Sizes per 4-minute
-song (measured on Sway, 0.7): Demucs's four stems ±25 MB in Opus (±90 MB in FLAC); the six stems and the original
+song (measured on a test song, 0.7): Demucs's four stems ±25 MB in Opus (±90 MB in FLAC); the six stems and the original
 ±40 MB (±85 MB). The vocal extras only travel when the maker offers them: the dry vocals ("reverb uit") ±5 MB more
 (±13 MB), the lead/backing parts with their dry pair (four more tracks) ±20 MB more (±70 MB). On the sample in time,
 WEB-CONCEPT §8. The browser version reads that folder as it read the test show (crates/mw-web/src/data.rs).
@@ -155,6 +155,8 @@ def inspect(path: Path) -> dict:
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise PackageError("Dit is geen Maatwerk-pakket (onbekend formaat).")
     version = manifest.get("version")
+    if version is None:
+        raise PackageError("Dit pakket heeft geen versienummer.")
     if type(version) is not int or version not in VERSIONS:
         raise PackageError(f"Pakketversie {manifest.get('version')} is te nieuw voor deze server: werk hem bij.")
     show = manifest.get("show")
@@ -258,9 +260,9 @@ def summarise(path: Path) -> dict:
                 project = json.loads(z.read(info))
                 if not isinstance(project, dict):
                     raise PackageError(f"{s['path']} is geen songbestand.")
-                manifest = _zip_manifest(z, s["path"], project)
+                stems_manifest = _zip_manifest(z, s["path"], project)
                 songs.append({"key": str(s.get("id") or project.get("id") or i),
-                              "titel": song_title(project, s["path"]), **song_summary(project, manifest)})
+                              "titel": song_title(project, s["path"]), **song_summary(project, stems_manifest)})
     except (OSError, zipfile.BadZipFile, KeyError, TypeError, ValueError) as e:
         raise PackageError(f"Het pakket is onleesbaar ({type(e).__name__}).") from e
     return {"songs": songs}
@@ -351,7 +353,7 @@ def _unpack(path: Path, dest: Path) -> None:
 
 def clean_title(name: str) -> str:
     """A file name as a song title, as the desktop app makes it (`controller::clean_title`): a leading track number
-    ("01. ", "01 - ", "1.", "01 ") goes, runs of spaces become one ("01.  Piano Man" → "Piano Man"; "99 Luftballons",
+    ("01. ", "01 - ", "1.", "01 ") goes, runs of spaces become one ("01.  Trage Wals" → "Trage Wals"; "99 Luftballons",
     "1999" and "2-4-6-8 Motorway" stay)."""
     collapsed = " ".join(name.split())
     rest = collapsed.lstrip("0123456789")
@@ -455,6 +457,12 @@ class Donor:
         f = d[1].get(role) if d else None
         return f if f is not None and f.is_file() else None
 
+    def separated_again(self, key: str, manifest: dict) -> bool:
+        """Whether the song with this cache key online has stems of another separation than `manifest`'s (another
+        model, gain or alignment shift: a Redo on the same audio). Its stems must not be borrowed then."""
+        d = self.songs.get(key)
+        return bool(d and d[2]) and _separation(d[2]) != _separation(manifest)
+
     def stem(self, key: str, role: str) -> Path | None:
         """The served analysis stem `role` of the song with this cache key."""
         d = self.songs.get(key)
@@ -468,6 +476,12 @@ class Donor:
         return None
 
 
+def _separation(manifest: dict) -> tuple:
+    """What makes a song's stems these stems: the model, the gain applied to them, the alignment shift."""
+    alignment = manifest.get("alignment") if isinstance(manifest.get("alignment"), dict) else {}
+    return manifest.get("stems_model"), manifest.get("stems_gain"), alignment.get("shift_frames")
+
+
 def _link(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.unlink(missing_ok=True)
@@ -475,6 +489,17 @@ def _link(src: Path, dst: Path) -> None:
         os.link(src, dst)
     except OSError:
         shutil.copyfile(src, dst)
+
+
+#: The stem roles in Dutch, as the app names them (mw-core `TrackRole::label`; the vocal extras as the Sporen window).
+ROLE_NAMES = {"vocals": "zang", "drums": "drums", "bass": "bas", "guitar": "gitaar", "piano": "piano", "other": "rest",
+              "vocals_dry": "zang (reverb uit)", "vocals_lead": "lead", "vocals_backing": "backing",
+              "vocals_lead_dry": "lead (reverb uit)", "vocals_backing_dry": "backing (reverb uit)"}
+
+
+def role_name(role: str) -> str:
+    """A stem role in Dutch ("bass" → "bas"); a role the app does not know (a stems folder's own name) as it is."""
+    return ROLE_NAMES.get(role, role)
 
 
 def _missing(title: str, what: str) -> PackageError:
@@ -503,7 +528,7 @@ def _song_plan(root: Path, song_path: str, donor: "Donor") -> tuple[dict, Path, 
         if not src.is_file():
             have = donor.audio(dkey, role) if dkey else None
             if have is None:
-                raise _missing(title, "de audio" if role == "original" else f"spoor {role}")
+                raise _missing(title, "de audio" if role == "original" else f"spoor {role_name(role)}")
             new_rel = posixpath.join(posixpath.dirname(rel), have.name)
             _link(have, _within(root, song_dir / new_rel))
             holder["path"] = new_rel
@@ -520,12 +545,15 @@ def _song_plan(root: Path, song_path: str, donor: "Donor") -> tuple[dict, Path, 
             role = str(stem.get("role"))
             rel = _rel(stem.get("path"))
             if rel is None:
-                raise PackageError(f"'{title}': onveilig of ontbrekend pad voor spoor {role}.")
+                raise PackageError(f"'{title}': onveilig of ontbrekend pad voor spoor {role_name(role)}.")
             src = _within(root, manifest_file.parent / rel)
             if not src.is_file():
+                if donor.separated_again(key, manifest):
+                    raise PackageError(f"'{title}': de sporen zijn opnieuw gescheiden: upload een volledig pakket "
+                                       "(met audio).")
                 have = donor.stem(key, role)
                 if have is None:
-                    raise _missing(title, f"spoor {role}")
+                    raise _missing(title, f"spoor {role_name(role)}")
                 new_rel = posixpath.join(posixpath.dirname(rel), have.name)
                 _link(have, _within(root, manifest_file.parent / new_rel))
                 stem["path"] = new_rel

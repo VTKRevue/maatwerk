@@ -37,17 +37,28 @@ use super::cache::{
 };
 use super::import::{alignment_entry, load_or_move_aside, run_alignment, stem_sum_from_entry};
 use super::providers::{Provider, Providers};
-use super::setup::{DataDir, looks_offline};
+use super::setup::{DISK_FULL, DataDir, looks_offline};
 use super::worker::{self, Timing, WorkerCommand, WorkerError};
 use super::{CANONICAL_SR, decode_canonical, legacy, onsets};
 use super::{bars, tempo};
-use crate::settings::Settings;
+use crate::settings::{SeparationModel, Settings};
 
 /// File in the data folder that an ML job locks (`flock`) while it runs.
 pub const ML_LOCK: &str = "ml.lock";
-/// The message of a `separate` job that ran out of memory.
-pub const OOM_SEPARATE: &str = "Te weinig geheugen voor het scheiden van de sporen: sluit andere programma's of kies \
-                                'snel' in Instellingen.";
+
+/// The message of a `separate` job with `model` that ran out of memory: close other programs, and choose a lighter
+/// model only when there is one (the next one in [`SeparationModel::ALL`]).
+pub fn oom_separate(model: &str) -> String {
+    const OOM: &str = "Te weinig geheugen voor het scheiden van de sporen: sluit andere programma's";
+    let all = SeparationModel::ALL;
+    match (all.iter().position(|m| m.model() == model)).and_then(|i| all.get(i + 1)) {
+        Some(m) => {
+            let short = m.label().split(':').next().unwrap_or_default();
+            format!("{OOM} of kies '{short}' in Instellingen.")
+        }
+        None => format!("{OOM}."),
+    }
+}
 
 /// An analysis job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,7 +112,13 @@ pub enum JobOutcome {
     /// Failed; a Dutch sentence for the user that names the job log (details are in the log).
     Failed(String),
     Cancelled,
+    /// Not run; why, in Dutch: a vocal extra after a separation that failed in the same run
+    /// (`maatwerk analyze --extras`), which would otherwise work on the old vocals.
+    Skipped(String),
 }
+
+/// Why a vocal extra was skipped ([`JobOutcome::Skipped`]).
+pub const SKIPPED_NO_STEMS: &str = "overgeslagen: het scheiden van de sporen is mislukt";
 
 /// Everything a job needs besides the cache entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,7 +274,8 @@ pub fn prepare_canonical(audio: &Path, root: &Path) -> anyhow::Result<PathBuf> {
 
 /// Runs `jobs` (in the order beats → separate, each at most once) on the cache entry `entry_dir`, which must
 /// hold `canonical.flac` and a manifest. Blocking; every job holds [`ML_LOCK`] of `cfg.data` while it runs
-/// (waiting for it is cancellable). After `cancel` the running job is stopped and the rest end as cancelled.
+/// (waiting for it is cancellable). After `cancel` the running job is stopped and the rest end as cancelled; after
+/// a failed separation the vocal extras are skipped.
 /// Never fails as a whole: every job has an outcome, also recorded in the diagnostics (`diag::record_job`).
 pub fn run_jobs(
     entry_dir: &Path,
@@ -270,10 +288,13 @@ pub fn run_jobs(
     order.sort();
     order.dedup();
     let mut out = Vec::new();
+    let mut separation_failed = false;
     for job in order {
         let t0 = Instant::now();
         let outcome = if cancel.load(Ordering::Relaxed) {
             JobOutcome::Cancelled
+        } else if separation_failed && matches!(job, Job::SplitVocals | Job::Dereverb) {
+            JobOutcome::Skipped(SKIPPED_NO_STEMS.to_owned())
         } else {
             let mut progress = |fraction: f32, text: &str| {
                 on_event(Event::Progress {
@@ -308,7 +329,9 @@ pub fn run_jobs(
             }
             JobOutcome::Failed(_) => "failed".to_owned(),
             JobOutcome::Cancelled => "cancelled".to_owned(),
+            JobOutcome::Skipped(_) => "skipped".to_owned(),
         };
+        separation_failed |= job == Job::Separate && matches!(outcome, JobOutcome::Failed(_));
         crate::diag::global().record_job(format!("{} {key}: {secs:.1} s, {how}", job.id()));
         on_event(Event::Finished {
             job,
@@ -328,20 +351,39 @@ fn is_cancelled(e: &anyhow::Error) -> bool {
 fn failure_text(entry_dir: &Path, job: Job, cfg: &JobConfig, e: &anyhow::Error) -> String {
     let details = format!("details in {}", log_path(entry_dir, job).display());
     let name = cfg.worker_name(job);
+    let what = match job {
+        Job::Separate => "het scheiden van de sporen",
+        Job::SplitVocals => "het splitsen van de zang",
+        Job::Dereverb => "reverb uit",
+        Job::Beats => "het tellen",
+    };
+    let disk_full = || format!("{DISK_FULL} voor {what}: maak ruimte vrij op de schijf.");
+    // The app's own writes (stems, the manifest) on a full disk.
+    let storage_full = e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::StorageFull)
+    });
+    if storage_full {
+        return disk_full();
+    }
     let Some(w) = e.downcast_ref::<WorkerError>() else {
         return format!("{e:#}; {details}");
     };
     let oom = || match job {
-        Job::Separate => OOM_SEPARATE.to_owned(),
-        Job::SplitVocals => {
-            "Te weinig geheugen voor het splitsen van de zang: sluit andere programma's.".to_owned()
-        }
-        Job::Dereverb => "Te weinig geheugen voor reverb uit: sluit andere programma's.".to_owned(),
-        Job::Beats => "Te weinig geheugen voor het tellen: sluit andere programma's.".to_owned(),
+        Job::Separate => oom_separate(&cfg.separation_model),
+        _ => format!("Te weinig geheugen voor {what}: sluit andere programma's."),
     };
     match w {
         WorkerError::Killed { .. } => oom(),
         WorkerError::Reported { code, .. } if code == "oom" => oom(),
+        // The worker's own Dutch text (the model download names the model and the space it needs).
+        WorkerError::Reported { code, message } if code == "disk_full" => {
+            if message.starts_with(DISK_FULL) {
+                message.clone()
+            } else {
+                disk_full()
+            }
+        }
         _ if looks_offline(&format!("{e:#}")) => format!(
             "{name} kon het model niet downloaden: geen internetverbinding. Controleer de verbinding; {details}"
         ),
@@ -1460,6 +1502,7 @@ pub fn analyze_cli(audio: &Path, opts: &CliOptions) -> anyhow::Result<()> {
             JobOutcome::Done(s) => s.clone(),
             JobOutcome::Failed(e) => format!("MISLUKT: {e}"),
             JobOutcome::Cancelled => "geannuleerd".into(),
+            JobOutcome::Skipped(why) => why.clone(),
         };
         println!("  {} {secs:>6.1} s  {what}", col(&format!("{}:", job.id())));
     }

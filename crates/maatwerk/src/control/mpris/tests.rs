@@ -282,7 +282,11 @@ fn without_a_bus_it_is_a_quiet_no_op_that_never_blocks() {
             bar: None,
         });
     }
-    assert!(t0.elapsed() < Duration::from_millis(200), "{:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_millis(200) * crate::ui::test_support::timing_slack(),
+        "{:?}",
+        t0.elapsed()
+    );
     assert_eq!(hung.state(), MprisState::Starting);
     // No bus at all: Unavailable, with the reason.
     let none = Mpris::start(

@@ -395,7 +395,7 @@ fn musescore_commands_per_platform() {
     if cfg!(windows) && mscore == 1 {
         assert!(c[0][0].ends_with("MuseScore4.exe"), "{c:?}");
     }
-    let spaced = ["/opt/Muse Score/mscore".to_owned()];
+    let spaced = ["/opt/MuseScore 4/mscore".to_owned()];
     assert_eq!(export::commands(Some(&spaced)), vec![spaced.to_vec()]);
 }
 

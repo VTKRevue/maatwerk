@@ -68,6 +68,8 @@ const OVERVIEW_DIM: Color32 = Color32::from_black_alpha(110);
 /// Gap between the overview and the header row.
 const OVERVIEW_GAP: f32 = 8.0;
 const HEADER_H: f32 = 26.0;
+/// On a phone: tap-sized buttons (review of 0.7.0, phone #6).
+const PHONE_HEADER_H: f32 = 32.0;
 const HEADER_GAP: f32 = 4.0;
 
 /// Height of each of `n` lanes in a window `window_h` px high: continuous in the window height, so resizing
@@ -90,11 +92,16 @@ fn overview_h(ctrl: &Controller, window_h: f32) -> f32 {
     names + 2.0 * LANES_PAD + n as f32 * lane_h(window_h, n) + OVERVIEW_LOOP_H
 }
 
+/// Height of the header row (snap, zoom, "Hele nummer").
+fn header_h(phone: bool) -> f32 {
+    if phone { PHONE_HEADER_H } else { HEADER_H }
+}
+
 /// Height of everything above the lower zone (overview, header row, lanes).
-pub fn fixed_h(ctrl: &Controller, ctx: &egui::Context) -> f32 {
+pub fn fixed_h(ctrl: &Controller, ctx: &egui::Context, phone: bool) -> f32 {
     overview_h(ctrl, ctx.content_rect().height())
         + OVERVIEW_GAP
-        + HEADER_H
+        + header_h(phone)
         + HEADER_GAP
         + super::loop_strip::lane_h(&ctrl.state)
         + RULER_H
@@ -273,7 +280,10 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     let overview_h = overview_h(&app.ctrl, ui.ctx().content_rect().height());
     let overview = Rect::from_min_size(avail.min, vec2(avail.width(), overview_h));
     let top = overview.bottom() + OVERVIEW_GAP;
-    let header = Rect::from_min_max(pos2(avail.left(), top), pos2(avail.right(), top + HEADER_H));
+    let header = Rect::from_min_max(
+        pos2(avail.left(), top),
+        pos2(avail.right(), top + header_h(app.phone)),
+    );
     let lanes_top = header.bottom() + HEADER_GAP;
     let loops_h = super::loop_strip::lane_h(&app.ctrl.state);
     let lanes_bottom = lanes_top + loops_h + RULER_H + SECTIONS_H + MARKERS_H;
@@ -483,6 +493,10 @@ fn init_view(app: &mut MaatwerkApp, width: f32, song_end: f64) {
     }
 }
 
+/// The header row's "show the whole song" button, on a phone shorter.
+pub const WHOLE_SONG: &str = "Hele nummer";
+pub const WHOLE_SONG_PHONE: &str = "Alles";
+
 fn header_row(app: &mut MaatwerkApp, ui: &mut Ui, r: Rect) {
     let gridded = app.ctrl.state.grid().is_some();
     let mut child = ui.new_child(
@@ -491,29 +505,42 @@ fn header_row(app: &mut MaatwerkApp, ui: &mut Ui, r: Rect) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
-    // A phone (after 0.7.0, part 2): the row without its words, so the buttons fit.
+    // A phone (after 0.7.0, part 2): the row without its words, so the buttons fit; the buttons tap-sized and
+    // "Alles" for "Hele nummer" (review of 0.7.0, phone #6: it fits at 360 px).
     let phone = app.phone;
+    let tap_h = if phone { PHONE_HEADER_H } else { 0.0 };
     if !phone {
         ui.label(egui::RichText::new("Snap").size(12.0).color(theme::TEXT3));
+    } else {
+        ui.spacing_mut().item_spacing.x = 4.0;
     }
     let cur = app.ctrl.state.project.playback.snap;
     ui.add_enabled_ui(gridded, |ui| {
         for s in Snap::ALL {
-            if ui.selectable_label(cur == s, s.label()).clicked() && cur != s {
+            let b = egui::Button::selectable(cur == s, s.label()).min_size(vec2(0.0, tap_h));
+            if ui.add(b).clicked() && cur != s {
                 app.ctrl.set_snap(s);
             }
         }
     })
     .response
     .on_disabled_hover_text("Snappen: maten nog niet bekend");
-    ui.add_space(12.0);
-    if ui.small_button("−").on_hover_text("Uitzoomen (scroll)").clicked() {
+    ui.add_space(if phone { 6.0 } else { 12.0 });
+    let small = |ui: &mut Ui, text: &str| {
+        let b = if phone {
+            egui::Button::new(text).min_size(vec2(tap_h, tap_h))
+        } else {
+            egui::Button::new(text).small()
+        };
+        ui.add(b)
+    };
+    if small(ui, "−").on_hover_text("Uitzoomen (scroll)").clicked() {
         zoom(app, 1.0 / 1.4, None);
     }
-    if ui.small_button("+").on_hover_text("Inzoomen (scroll)").clicked() {
+    if small(ui, "+").on_hover_text("Inzoomen (scroll)").clicked() {
         zoom(app, 1.4, None);
     }
-    if ui.small_button("Hele nummer").clicked() {
+    if small(ui, if phone { WHOLE_SONG_PHONE } else { WHOLE_SONG }).clicked() {
         app.view.px_per_s = 0.0001;
         app.view.start_s = 0.0;
         app.view.last_user_scroll = app.ctrl.now();

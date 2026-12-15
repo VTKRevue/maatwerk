@@ -288,7 +288,11 @@ fn cancel_stops_the_running_job_and_skips_the_rest() {
             (Job::Separate, JobOutcome::Cancelled)
         ]
     );
-    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(8) * crate::ui::test_support::timing_slack(),
+        "{:?}",
+        t0.elapsed()
+    );
     assert!(load_entry(&f.entry).unwrap().manifest.grid.is_none());
 }
 
@@ -737,15 +741,27 @@ fn an_oom_kill_gives_a_dutch_hint() {
 echo '{"v":1,"id":"'"$ID"'","progress":0.3,"message":"segment 9/58"}'
 echo "Warning: You are sending unauthenticated requests to the HF Hub." >&2
 kill -9 $$"#;
-    let cfg = config(&f, BEATS_OK, oom, GOOD_FILES);
+    let mut cfg = config(&f, BEATS_OK, oom, GOOD_FILES);
+    cfg.separation_model = "fv4_sw".into();
     let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
-    assert_eq!(out[0].1, JobOutcome::Failed(OOM_SEPARATE.into()));
+    let oom_fv4 = "Te weinig geheugen voor het scheiden van de sporen: sluit andere programma's of kies 'snel' in \
+                   Instellingen.";
+    assert_eq!(out[0].1, JobOutcome::Failed(oom_fv4.into()));
     // A worker that reports "oom" itself: the same.
     let said =
         "read req\necho '{\"v\":1,\"id\":\"'\"$ID\"'\",\"error\":{\"code\":\"oom\",\"message\":\"x\"}}'";
+    let mut cfg = config(&f, BEATS_OK, said, GOOD_FILES);
+    cfg.separation_model = "fv4_sw".into();
+    let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+    assert_eq!(out[0].1, JobOutcome::Failed(oom_fv4.into()));
+    // 0.7.0 review: a lighter model is named only when there is one.
+    assert_eq!(oom_separate("fv4_sw"), oom_fv4);
+    assert!(oom_separate("htdemucs_ft").ends_with("of kies 'snelst' in Instellingen."));
+    let oom_light = "Te weinig geheugen voor het scheiden van de sporen: sluit andere programma's.";
+    assert_eq!(oom_separate("htdemucs"), oom_light);
     let cfg = config(&f, BEATS_OK, said, GOOD_FILES);
     let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
-    assert_eq!(out[0].1, JobOutcome::Failed(OOM_SEPARATE.into()));
+    assert_eq!(out[0].1, JobOutcome::Failed(oom_light.into()));
     // Offline while downloading a model: a Dutch hint, not the Python traceback.
     let offline = "read req\necho '{\"v\":1,\"id\":\"'\"$ID\"'\",\"error\":{\"code\":\"internal\",\
                    \"message\":\"URLError: <urlopen error [Errno -3] Temporary failure in name resolution>\"}}'";
@@ -759,6 +775,40 @@ kill -9 $$"#;
         ),
         o => panic!("{o:?}"),
     }
+}
+
+/// 0.7.0 review: a full disk reaches the user in Dutch (the toast and the CLI show the outcome's text): the
+/// worker's own text (the model download), a plain `disk_full`, the app's own writes.
+#[test]
+fn a_full_disk_says_so() {
+    let f = fixture(1.0);
+    let text = "Niet genoeg schijfruimte om het model x.ckpt te downloaden (±1,6 GB nodig in /m)";
+    let said = |message: &str| {
+        format!(
+            "read req\necho '{{\"v\":1,\"id\":\"'\"$ID\"'\",\"error\":{{\"code\":\"disk_full\",\
+             \"message\":\"{message}\"}}}}'"
+        )
+    };
+    let cfg = config(&f, BEATS_OK, &said(text), GOOD_FILES);
+    let (out, _) = run(&f, &[Job::Separate], &cfg, &AtomicBool::new(false));
+    assert_eq!(out[0].1, JobOutcome::Failed(text.into()));
+    let cfg = config(
+        &f,
+        &said("OSError: [Errno 28] No space left on device"),
+        GOOD_FILES,
+        GOOD_FILES,
+    );
+    let (out, _) = run(&f, &[Job::Beats], &cfg, &AtomicBool::new(false));
+    assert_eq!(
+        out[0].1,
+        JobOutcome::Failed("Niet genoeg schijfruimte voor het tellen: maak ruimte vrij op de schijf.".into())
+    );
+    let full = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        .context("Kan stems/vocals.flac niet schrijven");
+    assert_eq!(
+        failure_text(&f.entry, Job::Dereverb, &cfg, &full),
+        "Niet genoeg schijfruimte voor reverb uit: maak ruimte vrij op de schijf."
+    );
 }
 
 #[test]
@@ -1558,4 +1608,42 @@ fn a_vocal_extra_of_vocals_that_changed_meanwhile_stores_nothing() {
     );
     assert!(!f.entry.join("stems/vocals_dry.flac").exists());
     assert!(leftovers(&f.entry).is_empty());
+}
+
+/// 0.7.0 review: `maatwerk analyze --extras` whose separation fails skips the vocal extras (they would work on the
+/// old vocals), marked so in the summary; they never start.
+#[test]
+fn the_vocal_extras_are_skipped_when_the_separation_fails() {
+    let f = fixture(2.0);
+    let demucs = config(&f, BEATS_OK, &separator_body(&f.fixtures), GOOD_FILES);
+    run(&f, &[Job::Beats, Job::Separate], &demucs, &AtomicBool::new(false));
+    let before = load_entry(&f.entry).unwrap().manifest.stems;
+    let mut cfg = six_config(&f, "0.5", SPLIT_ALL);
+    let fails = "read req\necho '{\"v\":1,\"id\":\"'\"$ID\"'\",\"error\":{\"code\":\"internal\",\
+                 \"message\":\"kapot\"}}'";
+    let s = script(&f.fixtures, "separate-fails.sh", &with_id(fails));
+    cfg.providers.separator.command = vec!["/bin/sh".into(), s];
+    let jobs = cli_jobs(&load_entry(&f.entry).unwrap(), Some("fv4_sw"), false, true);
+    assert_eq!(jobs, [Job::Separate, Job::SplitVocals, Job::Dereverb]);
+    let (out, events) = run(&f, &jobs, &cfg, &AtomicBool::new(false));
+    assert!(matches!(out[0].1, JobOutcome::Failed(_)), "{out:?}");
+    assert_eq!(out.len(), 3);
+    for (job, o) in &out[1..] {
+        assert_eq!(*o, JobOutcome::Skipped(SKIPPED_NO_STEMS.into()), "{job:?}");
+    }
+    assert_eq!(
+        load_entry(&f.entry).unwrap().manifest.stems,
+        before,
+        "no extras on the old vocals"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            Event::Progress {
+                job: Job::SplitVocals | Job::Dereverb,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
 }

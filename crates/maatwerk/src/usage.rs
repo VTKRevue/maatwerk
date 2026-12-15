@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(u.summary().duur_s, MAX_STEP_S as u64);
         u.song("revue/rosanna");
         u.song("revue/rosanna");
-        u.song("revue/piano-man");
+        u.song("revue/trage-wals");
         assert_eq!(u.summary().nummers, 2);
     }
 }

@@ -115,6 +115,12 @@ impl IndexShow {
         self.songs.iter().find(|s| s.key == key)
     }
 
+    /// The server's package id: `dir` is `p<id>`, new and higher per package (`server/library/models.py`). `None`
+    /// for another folder (the test data): its order is not known (review of 0.7.0, web #2a).
+    pub fn package(&self) -> Option<u64> {
+        self.dir.strip_prefix('p')?.parse().ok()
+    }
+
     /// The URL of a file of the show (relative to the page), each path segment percent-encoded.
     pub fn url(&self, path: &str) -> String {
         let mut url = format!("{DATA_DIR}/{}", encode_segment(&self.dir));
@@ -339,7 +345,9 @@ pub fn recorded_frames(project: &Project, manifest: Option<&Manifest>, rate: u32
 /// - With "RAM-gebruik beperken" (`limit_ram`, after 0.7.0 R2) a variant stem is left out unless the mix needs it
 ///   now: `StripSource::of(…).needs` of its track with the variants the plan has ("reverb uit" on, the parts
 ///   shown; the dry parts need the plain ones too). Without
-///   it every variant loads now (0.7.0 amendment: "reverb uit" and the parts switch at once).
+///   it every variant loads now (0.7.0 amendment: "reverb uit" and the parts switch at once). A variant of a strip
+///   that a stem move ("Stuk verplaatsen") touches always loads now: the worker moves the ranges once, at the song's
+///   `SetTracks`; a variant added later would play without them (review of 0.7.0, web #1).
 pub fn split_plan(
     project: &Project,
     plan: Vec<PlannedTrack>,
@@ -359,6 +367,9 @@ pub fn split_plan(
         let Some(track) = (project.tracks.iter()).find(|p| variant_track_id(&p.id, v) == t.id) else {
             return false;
         };
+        if project.stem_moves.iter().any(|m| m.touches(&t.id)) {
+            return false;
+        }
         !StripSource::of(track, |w| in_plan(&variant_track_id(&track.id, w))).needs(Some(v))
     };
     let later: Vec<bool> = plan.iter().map(later).collect();
@@ -543,7 +554,7 @@ mod tests {
     fn six_stems() -> (Project, Manifest) {
         let p = project(
             r#"{"format":"maatwerk-project","version":1,
-            "audio":{"kind":"single","path":"sway.mp3","duration_s":188.0},
+            "audio":{"kind":"single","path":"testnummer.mp3","duration_s":188.0},
             "analysis":{"cache_key":"5a1e","folder":"analyse","stems_model":"fv4_sw","stems_gain":0.5},
             "tracks":[{"id":"orig","role":"original","visible":false},{"id":"vocals","role":"vocals"},
                       {"id":"drums","role":"drums"},{"id":"bass","role":"bass"},{"id":"guitar","role":"guitar"},
@@ -575,12 +586,12 @@ mod tests {
         (p, m)
     }
 
-    const SWAY: &str = "nummers/03 Sway/sway.maatwerk.json";
+    const TESTNUMMER: &str = "nummers/03 Testnummer/testnummer.maatwerk.json";
 
     #[test]
     fn variant_stems_follow_their_track_with_its_shift_and_their_own_ids() {
         let (p, m) = six_stems();
-        let plan = plan_tracks(SWAY, &p, Some(&m)).unwrap();
+        let plan = plan_tracks(TESTNUMMER, &p, Some(&m)).unwrap();
         let got: Vec<_> = (plan.iter())
             .map(|t| (t.id.as_str(), t.role.as_str(), stem_variant(&t.role)))
             .collect();
@@ -608,7 +619,10 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(plan[2].path, "nummers/03 Sway/analyse/5a1e/stems/vocals_dry.flac");
+        assert_eq!(
+            plan[2].path,
+            "nummers/03 Testnummer/analyse/5a1e/stems/vocals_dry.flac"
+        );
         // Guitar and piano are stems like the others (their own tracks).
         let rest: Vec<_> = plan[7..].iter().map(|t| t.id.as_str()).collect();
         assert_eq!(rest, ["drums", "bass", "guitar", "piano", "other"]);
@@ -625,7 +639,7 @@ mod tests {
             ..Default::default()
         });
         let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
-        let (now, later) = split_plan(&p, plan_tracks(SWAY, &p, Some(&m)).unwrap(), true, false);
+        let (now, later) = split_plan(&p, plan_tracks(TESTNUMMER, &p, Some(&m)).unwrap(), true, false);
         assert_eq!(ids(&later), ["orig"]);
         assert_eq!(now.len(), 11);
         assert_eq!(
@@ -648,7 +662,7 @@ mod tests {
         let (mut p, m) = six_stems();
         p.tracks[1].dry_offered = true;
         let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
-        let split = |p: &Project| split_plan(p, plan_tracks(SWAY, p, Some(&m)).unwrap(), true, true);
+        let split = |p: &Project| split_plan(p, plan_tracks(TESTNUMMER, p, Some(&m)).unwrap(), true, true);
         // Nothing switched on: every variant waits.
         let (now, later) = split(&p);
         assert_eq!(ids(&now), ["vocals", "drums", "bass", "guitar", "piano", "other"]);
@@ -701,8 +715,48 @@ mod tests {
         assert_eq!(now[..3], ["vocals", "vocals~lead", "vocals~backing"]);
         assert_eq!(now.len(), 8);
         // Without the limit: everything but the hidden original.
-        let (now, later) = split_plan(&p, plan_tracks(SWAY, &p, Some(&m)).unwrap(), true, false);
+        let (now, later) = split_plan(&p, plan_tracks(TESTNUMMER, &p, Some(&m)).unwrap(), true, false);
         assert_eq!((now.len(), ids(&later)), (11, vec!["orig".to_owned()]));
+    }
+
+    /// Review of 0.7.0 (web #1): with "RAM-gebruik beperken", the variants of a strip a stem move touches load with
+    /// the song (the worker moves the ranges once, at `SetTracks`; a variant added later stayed unmoved); the others
+    /// still wait.
+    #[test]
+    fn variants_of_a_strip_a_move_touches_load_with_the_song() {
+        let (mut p, m) = six_stems();
+        p.tracks[1].dry_offered = true;
+        let ids = |v: &[PlannedTrack]| v.iter().map(|t| t.id.as_str().to_owned()).collect::<Vec<_>>();
+        let split = |p: &Project| split_plan(p, plan_tracks(TESTNUMMER, p, Some(&m)).unwrap(), true, true);
+        let mv = |from: &str, to: &str| mw_core::StemMove {
+            from: TrackId::new(from),
+            to: TrackId::new(to),
+            start: 10.0,
+            end: 12.0,
+        };
+        let vocal_variants = [
+            "vocals~dry",
+            "vocals~lead",
+            "vocals~backing",
+            "vocals~lead_dry",
+            "vocals~backing_dry",
+        ];
+        // A move into the vocals (the probe's guitar → vocals): every vocal variant loads now.
+        p.stem_moves = vec![mv("guitar", "vocals")];
+        let (now, later) = split(&p);
+        assert!(
+            vocal_variants
+                .iter()
+                .all(|v| ids(&now).contains(&(*v).to_owned()))
+        );
+        assert_eq!(ids(&later), ["orig"]);
+        // Out of the vocals: the same.
+        p.stem_moves = vec![mv("vocals", "other")];
+        assert_eq!(ids(&split(&p).1), ["orig"]);
+        // A move between other strips: the vocal variants wait as before.
+        p.stem_moves = vec![mv("drums", "bass")];
+        let later = ids(&split(&p).1);
+        assert!(vocal_variants.iter().all(|v| later.contains(&(*v).to_owned())));
     }
 
     #[test]
@@ -736,8 +790,8 @@ mod tests {
             vorige: None,
         };
         assert_eq!(
-            show.url("nummers/01.  Piano Man/01.  Piano Man#1.flac"),
-            "data/revue%20test/nummers/01.%20%20Piano%20Man/01.%20%20Piano%20Man%231.flac"
+            show.url("nummers/01.  Trage Wals/01.  Trage Wals#1.flac"),
+            "data/revue%20test/nummers/01.%20%20Trage%20Wals/01.%20%20Trage%20Wals%231.flac"
         );
     }
 
@@ -763,6 +817,9 @@ mod tests {
         assert_eq!(show.vorige, Some(1));
         assert_eq!(show.pakketten[0].id, 3);
         assert_eq!(show.pakketten[0].wijzigingen[0].wat, ["secties", "rooster"]);
+        // The package of the folder (`p<id>`); the test data's folder has none.
+        assert_eq!(show.package(), Some(3));
+        assert_eq!(index.shows[0].package(), None);
         assert!(show.pakketten[1].wijzigingen.is_empty());
     }
 

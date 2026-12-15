@@ -235,7 +235,7 @@ pub fn grid_with_stray_bar() -> Grid {
     Grid::from_bar_starts(g.beats, &starts, None, GridSource::Edited).expect("valid grid")
 }
 
-/// The demo's beats split in three, as a beat tracker gives a song in triplet eighths (Piano Man), in bars of 4
+/// The demo's beats split in three, as a beat tracker gives a song in triplet eighths (Trage Wals), in bars of 4
 /// of those (T4 scenes and tests).
 pub fn triplet_grid() -> Grid {
     let b = beats();
@@ -257,12 +257,12 @@ pub fn triplet_grid() -> Grid {
     .expect("valid grid")
 }
 
-/// Piano Man as the laptop's analysis gave it: [`triplet_grid`] (triplet eighths found as beats, bars of 4 of
+/// Trage Wals as the laptop's analysis gave it: [`triplet_grid`] (triplet eighths found as beats, bars of 4 of
 /// them) with one stray bar of 2 mid-song, after which the bar segmentation is half a 12/8 bar off.
-pub fn piano_man_grid() -> Grid {
+pub fn trage_wals_grid() -> Grid {
     let t = triplet_grid().beats;
-    let mut starts: Vec<usize> = (0..PIANO_MAN_STRAY).step_by(4).collect();
-    starts.extend((PIANO_MAN_STRAY + 2..t.len()).step_by(4));
+    let mut starts: Vec<usize> = (0..TRAGE_WALS_STRAY).step_by(4).collect();
+    starts.extend((TRAGE_WALS_STRAY + 2..t.len()).step_by(4));
     Grid::from_bar_starts(
         t,
         &starts,
@@ -275,8 +275,8 @@ pub fn piano_man_grid() -> Grid {
     .expect("valid grid")
 }
 
-/// The triplet index where [`piano_man_grid`]'s stray 2-triplet bar starts (demo bar 60 in 12/8).
-pub const PIANO_MAN_STRAY: usize = 724;
+/// The triplet index where [`trage_wals_grid`]'s stray 2-triplet bar starts (demo bar 60 in 12/8).
+pub const TRAGE_WALS_STRAY: usize = 724;
 
 /// Sections as `(name, first display bar)`.
 pub const SECTIONS: [(&str, u32); 12] = [

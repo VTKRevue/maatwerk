@@ -10,7 +10,7 @@ Meer uitleg: <a href="{% url 'privacy' %}">privacy</a>.</p>
 <dl class="facts">
   <dt>Naam</dt><dd>{{ me.full_name }}{% if me.beheerder %} <span class="chip">beheerder</span>{% endif %}</dd>
   <dt>Adres</dt><dd>{{ me.email }}</dd>
-  <dt>Binnen via</dt><dd>{% if me.access_via == "shiften" %}{% if me.access_werkgroep %}werkgroep {{ me.access_werkgroep }}{% else %}een werkgroep{% endif %}{% else %}{{ me.get_access_via_display|default:"–" }}{% endif %}</dd>
+  <dt>Binnen via</dt><dd>{{ via|default:"–" }}</dd>
   <dt>Eerste keer</dt><dd>{{ me.date_joined|date:"j F Y H:i" }}</dd>
   <dt>Laatst ingelogd</dt><dd>{{ me.last_login|date:"j F Y H:i"|default:"–" }}</dd>
 </dl>

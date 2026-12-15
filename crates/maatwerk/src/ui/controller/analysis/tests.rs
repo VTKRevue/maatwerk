@@ -327,7 +327,7 @@ fn the_tempo_model_reaches_the_edit_mode_and_the_report() {
     let fit = c.tempo_fit().expect("tempo.json");
     assert_eq!(fit.mode, crate::analysis::tempo::Mode::Constant);
     assert!(c.tempo_disagreements().is_empty());
-    // A fit with a disagreement (as on The Handler) is marked once the grid changes (the cache is per grid); an
+    // A fit with a disagreement (as on a real song) is marked once the grid changes (the cache is per grid); an
     // edit elsewhere (the beat at 5,0 s) leaves the band.
     let e = CacheEntry::load(&root, &key(&c)).unwrap().unwrap();
     let marked = crate::analysis::tempo::TempoFit {

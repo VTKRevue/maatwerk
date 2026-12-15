@@ -347,9 +347,9 @@ fn project_title_round_trips_and_is_absent_by_default() {
     let mut p = Project::from_json_str(FIXTURE).unwrap();
     assert_eq!(p.title, None);
     assert!(!p.to_json_string().contains("\"title\""));
-    p.title = Some("Piano Man".into());
+    p.title = Some("Trage Wals".into());
     let out = p.to_json_string();
     let v: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["title"], "Piano Man");
+    assert_eq!(v["title"], "Trage Wals");
     assert_eq!(Project::from_json_str(&out).unwrap(), p);
 }

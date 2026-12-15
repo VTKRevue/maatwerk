@@ -45,7 +45,7 @@ WAT_TEXT = {"nieuw": "Nieuw", "weg": "Weg", "titel": "Andere titel", "secties": 
 
 
 def describe(changes) -> list[str] | None:
-    """A package's changes as Beheer shows them: one line per kind ("Secties: Rosanna, Piano Man"); [] = nothing
+    """A package's changes as Beheer shows them: one line per kind ("Secties: Rosanna, Trage Wals"); [] = nothing
     changed in the songs, None = not known."""
     if changes is None:
         return None

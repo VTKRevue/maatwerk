@@ -169,7 +169,7 @@ fn song(k: &str) -> String {
 fn only_the_contracts_keys_are_synced() {
     for k in [
         "maatwerk/song/revue/rosanna",
-        "maatwerk/basis/p7/piano-man",
+        "maatwerk/basis/p7/trage-wals",
         "maatwerk/eq-presets/Mijn zang.json",
         "maatwerk/keymap.toml",
         "maatwerk/sessie.json",
@@ -226,7 +226,7 @@ fn the_first_start_takes_the_servers_and_uploads_the_rest() {
     let b = Browser::new();
     // From before W3: two songs, a keymap and the per-device settings.
     b.local.write(&song("rosanna"), "mijn rosanna").unwrap();
-    b.local.write(&song("piano-man"), "mijn piano man").unwrap();
+    b.local.write(&song("trage-wals"), "mijn trage wals").unwrap();
     b.local.write(key::KEYMAP, "lokale keymap").unwrap();
     b.local.write(key::SETTINGS, "latency").unwrap();
     let t = b.start(7, &server);
@@ -234,7 +234,7 @@ fn the_first_start_takes_the_servers_and_uploads_the_rest() {
     // The server's wins, but the local text it replaced is said (review: it went silently).
     assert_eq!(t.lost, [key::KEYMAP]);
     assert_eq!(b.read(key::KEYMAP).as_deref(), Some("server-keymap"));
-    assert_eq!(b.dirty(), [song("piano-man"), song("rosanna")]);
+    assert_eq!(b.dirty(), [song("rosanna"), song("trage-wals")]);
     b.upload(&mut server).unwrap();
     assert_eq!(server.text(&song("rosanna")), Some("mijn rosanna"));
     assert_eq!(server.text(key::SETTINGS), None, "settings stay in the browser");
@@ -256,18 +256,18 @@ fn another_user_or_a_wiped_generation_drops_the_local_copies() {
     b.upload(&mut server).unwrap();
     // Another member logs in on this browser: their own data, nothing of the first one's.
     let mut other = Server::new();
-    other.put(&song("piano-man"), "van piet");
+    other.put(&song("trage-wals"), "van piet");
     let t = b.start(2, &other);
     assert_eq!(b.read(&song("rosanna")), None);
-    assert_eq!(b.read(&song("piano-man")).as_deref(), Some("van piet"));
-    assert!(t.changed.contains(&song("rosanna")) && t.changed.contains(&song("piano-man")));
+    assert_eq!(b.read(&song("trage-wals")).as_deref(), Some("van piet"));
+    assert!(t.changed.contains(&song("rosanna")) && t.changed.contains(&song("trage-wals")));
     assert!(b.dirty().is_empty(), "nothing of the first user goes up");
     assert_eq!(b.read(key::SETTINGS).as_deref(), Some("latency"));
     // The same user, data wiped (a new generation): likewise.
     other.generatie = "g2".into();
     other.items.clear();
     b.start(2, &other);
-    assert_eq!(b.read(&song("piano-man")), None);
+    assert_eq!(b.read(&song("trage-wals")), None);
     assert!(b.dirty().is_empty());
 }
 

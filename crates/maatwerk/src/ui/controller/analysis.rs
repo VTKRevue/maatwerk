@@ -762,7 +762,8 @@ impl Controller {
                         redo,
                     });
                 }
-                JobOutcome::Failed(e) => {
+                // Skipped: only `maatwerk analyze` runs a vocal extra in the same run as a separation.
+                JobOutcome::Failed(e) | JobOutcome::Skipped(e) => {
                     self.error(format!("Analyse ({}) mislukt: {e}", job.label()));
                     self.analysis.redo.remove(&(key.clone(), job));
                     self.analysis.stopped.insert((key, job));
@@ -878,7 +879,7 @@ impl Controller {
             ..
         } = opened;
         self.state.project = project;
-        self.moves_loaded = self.state.project.stem_moves.clone();
+        self.moves_loaded = Some(self.state.project.stem_moves.clone());
         self.state.persist_active_loop();
         if let Some(EqTarget::Track(id)) = &self.state.view.eq_target
             && !self.mixer_tracks().iter().any(|t| &t.id == id)

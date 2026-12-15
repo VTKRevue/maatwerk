@@ -222,7 +222,7 @@ fn show() -> WebShow {
         id: SHOW.to_owned(),
         title: "Revue test".to_owned(),
         songs: vec![
-            song("piano-man", Some("06"), "Piano Man"),
+            song("trage-wals", Some("06"), "Trage Wals"),
             song("rosanna", Some("02"), "Rosanna"),
         ],
         ..WebShow::default()
@@ -337,11 +337,11 @@ fn a_show_asks_for_its_first_song_shows_progress_and_installs_it() {
 fn the_shows_last_song_opens_again() {
     let store = MemStore::new();
     let mut s = WebSessie::default();
-    s.songs.insert(SHOW.into(), "piano-man".into());
+    s.songs.insert(SHOW.into(), "trage-wals".into());
     s.save(&store).unwrap();
     let mut w = web_with(store);
     w.start();
-    assert_eq!(w.asked(), [(SHOW.to_owned(), "piano-man".to_owned())]);
+    assert_eq!(w.asked(), [(SHOW.to_owned(), "trage-wals".to_owned())]);
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn edits_are_autosaved_into_the_users_copy_and_flushed_on_request() {
     let saved = stored_project(&*w.store, SHOW, "rosanna").unwrap();
     assert!(saved.markers.iter().any(|m| m.text == "brug"));
     // The base of another song stays untouched.
-    assert_eq!(w.store.read(&key::song(SHOW, "piano-man")), None);
+    assert_eq!(w.store.read(&key::song(SHOW, "trage-wals")), None);
 }
 
 #[test]
@@ -458,21 +458,21 @@ fn switching_songs_saves_the_old_one_and_asks_for_the_new_one() {
         at: SourceTime(7.0),
         text: "eerst".into(),
     });
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
-    assert_eq!(w.asked().last().unwrap().1, "piano-man");
+    assert_eq!(w.asked().last().unwrap().1, "trage-wals");
     assert!(w.app.app.ctrl.loading());
     // Asking again while loading is refused (one load at a time, like the desktop).
     w.app.app.ctrl.open_show_song("rosanna");
     w.app.send_requests();
     assert_eq!(w.asked().len(), 2);
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     // Installing flushed the old song.
     let old = stored_project(&*w.store, SHOW, "rosanna").expect("flushed");
     assert!(old.markers.iter().any(|m| m.text == "eerst"));
     assert_eq!(
         WebSessie::load(&*w.store).songs.get(SHOW).map(String::as_str),
-        Some("piano-man")
+        Some("trage-wals")
     );
     // The user's copy comes back when the loader prefers it.
     let mine = stored_project(&*w.store, SHOW, "rosanna");
@@ -497,9 +497,9 @@ fn the_playhead_of_a_song_without_a_copy_is_kept_in_the_sessie() {
         |w: &W| (WebSessie::load(&*w.store).positions.get(SHOW)).and_then(|m| m.get("rosanna").copied());
     assert_eq!(pos(&w), Some(42.5));
     // Another song, then back: the base opens at the remembered position.
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     w.app.app.ctrl.open_show_song("rosanna");
     w.app.send_requests();
     w.send(WebEvent::Song(loaded("rosanna", None)));
@@ -517,9 +517,9 @@ fn the_playhead_of_a_song_without_a_copy_is_kept_in_the_sessie() {
     assert_eq!(copy.playback.position, Some(SourceTime(50.0)));
     assert_eq!(pos(&w), Some(50.0));
     // Another device left the song elsewhere: it opens there (the sessie wins over the copy's own playhead).
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     let mut s = WebSessie::load(&*w.store);
     s.positions.get_mut(SHOW).unwrap().insert("rosanna".into(), 61.0);
     s.save(&*w.store).unwrap();
@@ -734,9 +734,9 @@ fn the_menu_and_the_song_list_hide_what_the_web_version_lacks() {
     h.run_steps(3);
     assert!(h.query_by_label("Project…").is_none());
     assert!(h.query_by_label(crate::ui::show::RENAME).is_none());
-    h.get_by_label("06. Piano Man — Toto").click();
+    h.get_by_label("06. Trage Wals — Toto").click();
     h.run_steps(3);
-    assert_eq!(w.asked.borrow().last().unwrap().1, "piano-man");
+    assert_eq!(w.asked.borrow().last().unwrap().1, "trage-wals");
     drop(tx);
 }
 
@@ -760,9 +760,9 @@ fn the_start_screen_lists_the_show_instead_of_files() {
     tx.send(WebEvent::Error("weg".into())).unwrap();
     h.run_steps(3);
     // Without a song open, the show's songs are on the start screen.
-    h.get_by_label("06. Piano Man — Toto").click();
+    h.get_by_label("06. Trage Wals — Toto").click();
     h.run_steps(3);
-    assert_eq!(w.asked.borrow().last().unwrap().1, "piano-man");
+    assert_eq!(w.asked.borrow().last().unwrap().1, "trage-wals");
 }
 
 /// The demo's project as a base on the server (audio `file`, cache key `key`) and its text.
@@ -783,7 +783,7 @@ fn a_copy_of_an_older_package_gets_the_new_files_and_the_band_leaders_changes() 
     let store = MemStore::new();
     let (old, old_text) = base("Rosanna.opus", "k1");
     // First open: no copy, the base; its fingerprint is kept.
-    let (p, own) = open_song(&store, SHOW, "rosanna", &old_text).unwrap();
+    let (p, own) = open_song(&store, SHOW, "rosanna", &old_text, None).unwrap();
     assert!(!own);
     assert_eq!(p, old);
     assert_eq!(
@@ -799,7 +799,7 @@ fn a_copy_of_an_older_package_gets_the_new_files_and_the_band_leaders_changes() 
         .write(&key::song(SHOW, "rosanna"), &copy.to_json_string())
         .unwrap();
     // Same base again: the copy as it is.
-    let (p, own) = open_song(&store, SHOW, "rosanna", &old_text).unwrap();
+    let (p, own) = open_song(&store, SHOW, "rosanna", &old_text, None).unwrap();
     assert!(own);
     assert_eq!(p, copy);
     // A new package: other audio (mp3 instead of flac), re-separated stems, a section added by the band leader.
@@ -807,7 +807,7 @@ fn a_copy_of_an_older_package_gets_the_new_files_and_the_band_leaders_changes() 
     new.sections[0].name = "Intro (nieuw)".to_owned();
     new.tracks[1].name = "Zang".to_owned();
     let new_text = new.to_json_string();
-    let (p, own) = open_song(&store, SHOW, "rosanna", &new_text).unwrap();
+    let (p, own) = open_song(&store, SHOW, "rosanna", &new_text, None).unwrap();
     assert!(own);
     assert_eq!(p.audio, new.audio, "the files are the new package's");
     assert_eq!(p.analysis, new.analysis);
@@ -829,7 +829,10 @@ fn a_copy_of_an_older_package_gets_the_new_files_and_the_band_leaders_changes() 
     store
         .write(&key::song(SHOW, "rosanna"), &edited.to_json_string())
         .unwrap();
-    assert_eq!(open_song(&store, SHOW, "rosanna", &new_text).unwrap().0, edited);
+    assert_eq!(
+        open_song(&store, SHOW, "rosanna", &new_text, None).unwrap().0,
+        edited
+    );
 }
 
 #[test]
@@ -842,7 +845,7 @@ fn a_copy_from_before_the_fingerprint_keeps_its_own_layer_on_the_same_files() {
         .write(&key::song(SHOW, "rosanna"), &copy.to_json_string())
         .unwrap();
     // Same files: the copy's sections stay (the base did not change as far as we can tell).
-    assert_eq!(open_song(&store, SHOW, "rosanna", &text).unwrap().0, copy);
+    assert_eq!(open_song(&store, SHOW, "rosanna", &text, None).unwrap().0, copy);
     // Other files: brought onto the base.
     let store = MemStore::new();
     let mut stale = copy.clone();
@@ -850,9 +853,61 @@ fn a_copy_from_before_the_fingerprint_keeps_its_own_layer_on_the_same_files() {
     store
         .write(&key::song(SHOW, "rosanna"), &stale.to_json_string())
         .unwrap();
-    let (p, _) = open_song(&store, SHOW, "rosanna", &text).unwrap();
+    let (p, _) = open_song(&store, SHOW, "rosanna", &text, None).unwrap();
     assert_eq!(p.audio, b.audio);
     assert_eq!(p.sections, b.sections);
+}
+
+/// Review of 0.7.0 (web #2a, the reviewer's probe): two devices share the synced store. Device B opened package 2
+/// (a section renamed by the band leader) and renamed another section; device A, a page still on package 1's
+/// index, opens the song: the copy as it is (no merge with the older base), nothing written; B's next open is
+/// unchanged.
+#[test]
+fn an_older_package_never_overwrites_a_newer_base() {
+    let store = MemStore::new();
+    let (old, old_text) = base("Rosanna.opus", "k1");
+    // Device A, package 1: the base, then a copy of its own.
+    open_song(&store, SHOW, "rosanna", &old_text, Some(1)).unwrap();
+    store
+        .write(&key::song(SHOW, "rosanna"), &old.to_json_string())
+        .unwrap();
+    assert_eq!(
+        store.read(&base_store_key(SHOW, "rosanna")),
+        Some(format!("{} 1", base_fingerprint(&old_text)))
+    );
+    // Device B, package 2: the band leader's new section name, then one of the user's own.
+    let (mut new, _) = base("Rosanna.opus", "k1");
+    new.sections[0].name = "Intro (nieuw)".to_owned();
+    let new_text = new.to_json_string();
+    let (mut b, _) = open_song(&store, SHOW, "rosanna", &new_text, Some(2)).unwrap();
+    assert_eq!(b.sections[0].name, "Intro (nieuw)");
+    b.sections[1].name = "Mijn sectie".to_owned();
+    store
+        .write(&key::song(SHOW, "rosanna"), &b.to_json_string())
+        .unwrap();
+    let record = store.read(&base_store_key(SHOW, "rosanna"));
+    assert_eq!(record, Some(format!("{} 2", base_fingerprint(&new_text))));
+    // Device A with package 1's index: B's copy as it is, nothing written.
+    let (a, own) = open_song(&store, SHOW, "rosanna", &old_text, Some(1)).unwrap();
+    assert!(own);
+    assert_eq!(a.sections, b.sections);
+    assert_eq!(store.read(&key::song(SHOW, "rosanna")), Some(b.to_json_string()));
+    assert_eq!(store.read(&base_store_key(SHOW, "rosanna")), record);
+    // Device B again: unchanged.
+    assert_eq!(
+        open_song(&store, SHOW, "rosanna", &new_text, Some(2)).unwrap().0,
+        b
+    );
+    // Package 3 (newer): merged as before, and remembered.
+    let (mut newer, _) = base("Rosanna.opus", "k1");
+    newer.sections[0].name = "Intro 3".to_owned();
+    let newer_text = newer.to_json_string();
+    let (p, _) = open_song(&store, SHOW, "rosanna", &newer_text, Some(3)).unwrap();
+    assert_eq!(p.sections[0].name, "Intro 3");
+    assert_eq!(
+        store.read(&base_store_key(SHOW, "rosanna")),
+        Some(format!("{} 3", base_fingerprint(&newer_text)))
+    );
 }
 
 /// Review of 0.7 (F1 item 1): the copy on a new base takes the maker's "Lead en backing tonen" and "Reverb uit
@@ -886,7 +941,7 @@ fn a_copy_on_a_new_base_takes_the_makers_extras_and_keeps_its_own_mix() {
         shown: true,
         ..Parts::default()
     });
-    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string()).unwrap();
+    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string(), None).unwrap();
     let t = &p.tracks[1];
     assert!(t.dry_offered && t.dry, "the maker's offer, the user's choice");
     let parts = t.parts.as_ref().unwrap();
@@ -895,7 +950,7 @@ fn a_copy_on_a_new_base_takes_the_makers_extras_and_keeps_its_own_mix() {
     // The maker hid the parts and stopped offering "reverb uit": hidden here too, the user's mix kept.
     new.tracks[1].dry_offered = false;
     new.tracks[1].parts.as_mut().unwrap().shown = false;
-    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string()).unwrap();
+    let (p, _) = open_song(&store, SHOW, "rosanna", &new.to_json_string(), None).unwrap();
     let t = &p.tracks[1];
     assert!(!t.dry_offered && !t.parts.as_ref().unwrap().shown);
     assert_eq!(t.parts.as_ref().unwrap().backing, mine);
@@ -1122,7 +1177,7 @@ fn a_change_of_another_song_while_one_loads_is_not_a_reload() {
     let mut w = web();
     w.start();
     w.send(WebEvent::Synced {
-        changed: vec![key::song(SHOW, "piano-man")],
+        changed: vec![key::song(SHOW, "trage-wals")],
         lost: Vec::new(),
     });
     assert_eq!(w.app.app.ctrl.web.as_ref().unwrap().reload, None);
@@ -1140,7 +1195,7 @@ fn a_reload_belongs_to_its_song() {
     // Another song is opened meanwhile: it is not held, and the reload is forgotten.
     w.app.app.ctrl.state.view.grid_edit_open = false;
     w.app.app.ctrl.sync_grid_edit();
-    w.app.app.ctrl.web.as_mut().unwrap().reload = Some(key::song(SHOW, "piano-man"));
+    w.app.app.ctrl.web.as_mut().unwrap().reload = Some(key::song(SHOW, "trage-wals"));
     assert!(!w.app.app.ctrl.web_hold());
     w.app.poll();
     assert_eq!(w.app.app.ctrl.web.as_ref().unwrap().reload, None);
@@ -1178,13 +1233,13 @@ fn a_flush_handles_what_came_in_while_the_page_drew_no_frames() {
 fn a_lost_change_before_the_show_is_known_is_said_once_it_is() {
     let mut w = web();
     w.send(WebEvent::Synced {
-        changed: vec![key::song(SHOW, "piano-man")],
-        lost: vec![key::song(SHOW, "piano-man")],
+        changed: vec![key::song(SHOW, "trage-wals")],
+        lost: vec![key::song(SHOW, "trage-wals")],
     });
     assert!(w.app.app.ctrl.toasts.is_empty());
     w.send(WebEvent::Show(show()));
     assert!((w.app.app.ctrl.toasts.iter()).any(|t| t.text
-        == "Piano Man werd intussen op een ander toestel of tabblad gewijzigd; die versie werd overgenomen."));
+        == "Trage Wals werd intussen op een ander toestel of tabblad gewijzigd; die versie werd overgenomen."));
 }
 
 #[test]
@@ -1232,16 +1287,16 @@ fn other_keys_from_elsewhere_do_not_touch_the_open_song() {
     w.send(WebEvent::Synced {
         changed: vec![
             key::SESSIE.into(),
-            key::song(SHOW, "piano-man"),
+            key::song(SHOW, "trage-wals"),
             key::KEYMAP.into(),
         ],
-        lost: vec![key::song(SHOW, "piano-man")],
+        lost: vec![key::song(SHOW, "trage-wals")],
     });
     let c = &w.app.app.ctrl;
     assert!(!c.web_hold());
     assert!(w.probe.log().is_empty(), "nothing installed again");
     assert!((c.toasts.iter()).any(|t| t.text
-        == "Piano Man werd intussen op een ander toestel of tabblad gewijzigd; die versie werd overgenomen."));
+        == "Trage Wals werd intussen op een ander toestel of tabblad gewijzigd; die versie werd overgenomen."));
 }
 
 #[test]
@@ -1405,9 +1460,9 @@ fn an_original_of_another_song_is_dropped() {
     w.send(WebEvent::Song(without_original("rosanna")));
     set_original_visible(&mut w, true);
     // Another song opens meanwhile (its original shown in the user's copy: loaded with it).
-    let mut pm = loaded("piano-man", None);
+    let mut pm = loaded("trage-wals", None);
     pm.project.tracks[0].visible = true;
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
     w.send(WebEvent::Song(pm));
     assert_eq!(w.app.app.ctrl.web_original_loading(), None);
@@ -1418,7 +1473,7 @@ fn an_original_of_another_song_is_dropped() {
         result: Ok(vec![original_track()]),
     });
     assert_eq!(w.app.app.ctrl.loaded_tracks.len(), n);
-    // Piano Man has its original: nothing to ask.
+    // Trage Wals has its original: nothing to ask.
     assert_eq!(w.originals.borrow().len(), 1);
 }
 
@@ -1524,15 +1579,15 @@ fn a_failed_switch_closes_the_song_and_shows_the_start_screen() {
         at: SourceTime(5.0),
         text: "net gezet".into(),
     });
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
-    assert_eq!(w.asked().last().unwrap().1, "piano-man");
+    assert_eq!(w.asked().last().unwrap().1, "trage-wals");
     w.probe.take_log();
-    w.send(WebEvent::Error("Piano Man.flac niet gevonden (404)".into()));
+    w.send(WebEvent::Error("Trage Wals.flac niet gevonden (404)".into()));
     let c = &w.app.app.ctrl;
     assert!(!c.loading() && !c.has_session(), "no song shown");
     assert!(
-        (c.toasts.iter()).any(|t| t.text == "Piano Man openen mislukt: Piano Man.flac niet gevonden (404)")
+        (c.toasts.iter()).any(|t| t.text == "Trage Wals openen mislukt: Trage Wals.flac niet gevonden (404)")
     );
     assert!(
         (w.probe.log().iter()).any(|c| matches!(c, EngineCommand::SetTracks(t) if t.is_empty())),
@@ -2260,6 +2315,209 @@ fn on_a_phone_a_tap_anywhere_on_a_strip_solos() {
     assert!(!t.mute && t.solo, "the tap unmutes and solos: {t:?}");
 }
 
+/// Review fixes (0.7.0, phone #1, #4): a strip soloed only through its parts (a part solo set on a computer) reads
+/// as soloed and a tap clears the part solos; a tap on a strip at −∞ lifts it to 0 dB and solos it, as for a strip
+/// muted on a computer.
+#[test]
+fn on_a_phone_a_tap_clears_part_solos_and_lifts_a_silent_strip() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT;
+    use mw_core::mixer::Part;
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let c = &mut w.app.app.ctrl;
+    c.mixer(MixerCmd::SetPartSolo {
+        track: tid("vocals"),
+        part: Part::Lead,
+        on: true,
+    });
+    c.mixer(MixerCmd::SetGain {
+        track: tid("bass"),
+        db: mw_core::mixer::GAIN_FLOOR_DB,
+    });
+    let mut h = harness_at(w.app, PHONE);
+    let track = |h: &Harness<'_, WebApp>, id: &str| {
+        (h.state().app.ctrl.state.project.tracks.iter())
+            .find(|t| t.id.as_str() == id)
+            .cloned()
+            .unwrap()
+    };
+    let vocals = format!("{} solo", track(&h, "vocals").display_name());
+    let strip = h.get_by_label(&vocals);
+    assert_eq!(
+        strip.accesskit_node().toggled(),
+        Some(Toggled::True),
+        "soloed through its part"
+    );
+    let r = strip.rect();
+    tap(&mut h, egui::pos2(r.center().x, r.top() + 8.0));
+    let t = track(&h, "vocals");
+    assert!(!t.soloed(), "the tap clears the part solo: {:?}", t.parts);
+    let strip = h.get_by_label(&vocals);
+    assert_eq!(strip.accesskit_node().toggled(), Some(Toggled::False));
+    // The bass at −∞: the tap lifts it to 0 dB and solos it.
+    let bass = format!("{} solo", track(&h, "bass").display_name());
+    let r = h.get_by_label(&bass).rect();
+    tap(&mut h, egui::pos2(r.center().x, r.top() + 8.0));
+    let t = track(&h, "bass");
+    assert!(t.solo && !t.muted() && t.gain_db == 0.0, "{t:?}");
+}
+
+/// Review fix (0.7.0, phone #6): beside the small "M" of a strip muted on a computer, its name is shortened at the
+/// end ("Dru…"), not in the middle.
+#[test]
+fn on_a_phone_a_muted_strips_name_is_shortened_at_its_end() {
+    use egui_kittest::kittest::NodeT;
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    w.app.app.ctrl.mixer(MixerCmd::Mute {
+        track: tid("drums"),
+        on: true,
+    });
+    let mut h = harness_at(w.app, PHONE);
+    h.run_steps(2);
+    let name = (h.state().app.ctrl.state.project.tracks.iter())
+        .find(|t| t.id.as_str() == "drums")
+        .map(|t| t.display_name().to_owned())
+        .unwrap();
+    let strip = h.get_by_label(&format!("{name} solo")).rect();
+    let shown = (h.query_all_by_label_contains("…"))
+        .filter(|n| strip.contains_rect(n.rect()))
+        .map(|n| n.accesskit_node().value().unwrap_or_default().to_owned())
+        .next()
+        .expect("the shortened name");
+    let head = shown.trim_end_matches('…');
+    assert!(
+        shown.ends_with('…') && !head.is_empty() && name.starts_with(head),
+        "{name} → {shown}"
+    );
+}
+
+/// Review fix (0.7.0, phone #2): the loading window fits a 360 px phone.
+#[test]
+fn the_loading_window_fits_a_360_px_phone() {
+    let mut w = phone_with(MemStore::new());
+    w.start();
+    assert!(w.app.app.ctrl.load_progress().is_some(), "loading");
+    let h = harness_at(w.app, Vec2::new(360.0, 780.0));
+    let bar = h.get_by_role(egui::accesskit::Role::ProgressIndicator).rect();
+    assert!(bar.left() >= 8.0 && bar.right() <= 352.0, "{bar:?}");
+}
+
+/// Review fix (0.7.0, phone #3, decision): a browser narrower than 900 px (a tablet upright, a foldable, a split
+/// screen) has no command field; the rest of the bar fits (768 and 820 px). Wider, the field is there.
+#[test]
+fn a_narrow_browser_has_no_command_field_and_the_bar_fits() {
+    for (width, height, field) in [
+        (768.0, 1024.0, false),
+        (820.0, 1180.0, false),
+        (1100.0, 800.0, true),
+    ] {
+        let mut w = web();
+        w.open();
+        let h = harness_at(w.app, Vec2::new(width, height));
+        assert_eq!(h.query_by_label("Opdracht").is_some(), field, "{width} px");
+        let speed = h.get_by_label("Snelheid").rect();
+        let time = h.get_by_label_contains(" / ").rect();
+        assert!(
+            speed.right() < time.left() && time.right() <= width,
+            "{width} px: the speed {speed:?}, the position {time:?}"
+        );
+    }
+}
+
+/// Review fixes (0.7.0, phone #5, #6): calibrating on a phone counts one tap once (a touch screen can report a
+/// tap twice: within 50 ms, or frames apart without a release); the text does not name the T key.
+#[test]
+fn on_a_phone_calibrating_counts_one_press_per_tap() {
+    use crate::ui::settings::CALIBRATE_TAP;
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let c = &mut w.app.app.ctrl;
+    let beat = (c.state.grid().unwrap())
+        .beats_in(SourceTime(20.0), SourceTime(30.0))
+        .next()
+        .unwrap()
+        .time;
+    c.seek(beat);
+    assert!(c.start_calibration());
+    w.app.app.settings_open = true;
+    let mut h = harness_at(w.app, Vec2::new(360.0, 780.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label_contains("Tik op T (").is_none(),
+        "no T on a phone"
+    );
+    h.get_by_label_contains("Tik bij elke tel op de knop Tik");
+    let at = h.get_by_label(CALIBRATE_TAP).rect().center();
+    let taps = |h: &Harness<'_, WebApp>| h.state().app.ctrl.calibration.as_ref().unwrap().errors.len();
+    // One tap reported twice, a frame (17 ms) apart.
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(at);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.input_mut().events.extend([button(false), button(true)]);
+    h.run_steps(1);
+    h.input_mut().events.push(button(false));
+    h.run_steps(1);
+    assert_eq!(taps(&h), 1, "one tap");
+    // The next tap, later.
+    h.run_steps(6);
+    tap(&mut h, at);
+    assert_eq!(taps(&h), 2, "the next tap");
+    // A tap reported twice frames apart (a slow phone: 100 ms), without a release in between: one tap.
+    h.run_steps(6);
+    h.input_mut().events.push(button(true));
+    h.run_steps(6);
+    h.input_mut().events.push(button(true));
+    h.run_steps(1);
+    assert_eq!(taps(&h), 3, "one press per tap, whatever the frame rate");
+    h.input_mut().events.push(button(false));
+    h.run_steps(6);
+    tap(&mut h, at);
+    assert_eq!(taps(&h), 4, "after the release, the next tap");
+}
+
+/// Review fixes (0.7.0, phone #6): at 360 px the timeline's header row fits ("Alles" for "Hele nummer") and its
+/// buttons are at least 32 px high.
+#[test]
+fn on_a_phone_the_timeline_header_fits_360_px_with_tap_sized_buttons() {
+    use crate::ui::timeline::{WHOLE_SONG, WHOLE_SONG_PHONE};
+    let mut w = phone_with(MemStore::new());
+    six_stems(&mut w);
+    let h = harness_at(w.app, Vec2::new(360.0, 780.0));
+    assert!(h.query_by_label(WHOLE_SONG).is_none());
+    let whole = h.get_by_label(WHOLE_SONG_PHONE).rect();
+    assert!(whole.right() <= 352.0, "{whole:?}");
+    for label in ["maat", "tel", "8ste", "uit", "−", "+", WHOLE_SONG_PHONE] {
+        let r = (h.query_all_by_label(label))
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - whole.center().y).abs() < 4.0)
+            .unwrap_or_else(|| panic!("{label} in the header row"));
+        assert!(r.height() >= 32.0 && r.right() <= 352.0, "{label}: {r:?}");
+    }
+}
+
+/// Review fix (0.7.0, phone #6): at 360 px the start screen's bar keeps "Meldingen ▾" clear of "Uitloggen".
+#[test]
+fn the_start_screens_bar_fits_a_360_px_phone() {
+    use crate::ui::web_bar::{LOGOUT, MELDINGEN_MENU};
+    let mut w = phone_with(MemStore::new());
+    w.send(WebEvent::Ik(Some(ik("Lotte", false))));
+    let h = harness_at(w.app, Vec2::new(360.0, 780.0));
+    let meldingen = h.get_by_label(MELDINGEN_MENU).rect();
+    let logout = h.get_by_label(LOGOUT).rect();
+    assert!(
+        meldingen.right() <= logout.left() && logout.right() <= 360.0,
+        "{meldingen:?} {logout:?}"
+    );
+}
+
 /// Review fix (after 0.7.0 part 2, touch #3): a mostly sideways drag over a phone's faders scrolls the strips and
 /// changes no level; up or down it still moves the level.
 #[test]
@@ -2703,7 +2961,7 @@ fn the_controller_counts_the_users_commands_once_per_burst() {
     assert_eq!(u.summary().nummers, 1);
     // Opening the same song again is not another song; another one is.
     w.send(WebEvent::Song(loaded("rosanna", None)));
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     assert_eq!(w.app.usage().unwrap().nummers, 2);
 }
 
@@ -2779,7 +3037,7 @@ fn show_with_packages() -> WebShow {
                 klaar: "2026-12-01T10:00:00+00:00".into(),
                 wijzigingen: vec![
                     change("rosanna", "Rosanna", &["nieuw"]),
-                    change("piano-man", "Piano Man", &["nieuw"]),
+                    change("trage-wals", "Trage Wals", &["nieuw"]),
                 ],
             },
         ],
@@ -2792,15 +3050,15 @@ fn show_with_packages() -> WebShow {
 fn the_start_screen_comes_first_and_enter_goes_on_where_the_user_was() {
     let store = MemStore::new();
     let mut s = WebSessie::default();
-    s.songs.insert(SHOW.into(), "piano-man".into());
+    s.songs.insert(SHOW.into(), "trage-wals".into());
     s.positions
         .entry(SHOW.into())
         .or_default()
-        .insert("piano-man".into(), 50.0);
+        .insert("trage-wals".into(), 50.0);
     s.maten
         .entry(SHOW.into())
         .or_default()
-        .insert("piano-man".into(), "24".into());
+        .insert("trage-wals".into(), "24".into());
     s.save(&store).unwrap();
     let mut w = web_with(store);
     w.send(WebEvent::Show(show()));
@@ -2813,7 +3071,7 @@ fn the_start_screen_comes_first_and_enter_goes_on_where_the_user_was() {
     let info = w.app.app.ctrl.web_start(NOW).cloned().expect("decided");
     assert_eq!(
         info.go.as_ref().map(|g| g.label.as_str()),
-        Some("Verder met Piano Man, maat 24")
+        Some("Verder met Trage Wals, maat 24")
     );
     assert!(!info.greeting.is_empty());
     assert_eq!(info.meldingen, None, "not a beheerder");
@@ -2827,7 +3085,7 @@ fn the_start_screen_comes_first_and_enter_goes_on_where_the_user_was() {
     h.run_steps(2);
     assert_eq!(
         asked.borrow().clone(),
-        [(SHOW.to_owned(), "piano-man".to_owned())]
+        [(SHOW.to_owned(), "trage-wals".to_owned())]
     );
     // The bar a playhead is at goes into sessie.json with it (for the next start, also on another device).
     let mut w = web();
@@ -2933,7 +3191,7 @@ fn missed_packages_no_longer_listed_say_much_changed() {
     assert_eq!(c.lines.len(), 2, "what is listed still shows under it");
     let h = harness(w.app);
     h.get_by_label_contains("VEEL VERANDERD SINDS JE VORIGE BEZOEK");
-    h.get_by_label("Piano Man");
+    h.get_by_label("Trage Wals");
 }
 
 #[test]
@@ -3036,16 +3294,16 @@ fn a_link_opens_its_song_at_its_loop_with_its_speed_and_mix_for_now() {
     use mw_core::mixer::TrackRole;
     let mut w = web_with_query(
         MemStore::new(),
-        "nummer=piano-man&maat=12-13&snelheid=80&stil=zang",
+        "nummer=trage-wals&maat=12-13&snelheid=80&stil=zang",
     );
     w.send(WebEvent::Show(show()));
     assert_eq!(
         w.asked(),
-        [(SHOW.to_owned(), "piano-man".to_owned())],
+        [(SHOW.to_owned(), "trage-wals".to_owned())],
         "no start screen"
     );
     w.probe.take_log();
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     let c = &w.app.app.ctrl;
     let l = c.state.active_loop.clone().expect("the link's loop");
     assert!(c.state.loop_enabled);
@@ -3064,7 +3322,7 @@ fn a_link_opens_its_song_at_its_loop_with_its_speed_and_mix_for_now() {
     );
     // Saved: the loop (navigation, as if the user set it), but the user's own speed and mix.
     w.app.flush_save();
-    let p = stored(&w, "piano-man");
+    let p = stored(&w, "trage-wals");
     assert!(p.playback.active_loop.is_some());
     assert_eq!(p.playback.speed, 1.0);
     assert!(!p.tracks.iter().any(|t| t.mute));
@@ -3179,15 +3437,15 @@ fn a_link_clears_the_parts_mutes_and_solos_for_now() {
 /// mix never come back when the song is opened later.
 #[test]
 fn a_link_whose_song_fails_gives_the_start_screen_and_is_forgotten() {
-    let mut w = web_with_query(MemStore::new(), "nummer=piano-man&maat=12-13&snelheid=80");
+    let mut w = web_with_query(MemStore::new(), "nummer=trage-wals&maat=12-13&snelheid=80");
     w.send(WebEvent::Show(show()));
     w.send(WebEvent::Ik(None));
     w.send(WebEvent::Error("nog niet op dit toestel bewaard".into()));
     assert!(!w.app.app.ctrl.loading());
     assert!(w.app.app.ctrl.web_start(NOW).is_some(), "the start screen");
-    w.app.app.ctrl.open_show_song("piano-man");
+    w.app.app.ctrl.open_show_song("trage-wals");
     w.app.send_requests();
-    w.send(WebEvent::Song(loaded("piano-man", None)));
+    w.send(WebEvent::Song(loaded("trage-wals", None)));
     let c = &w.app.app.ctrl;
     assert_eq!(
         c.state.project.playback.speed, 1.0,

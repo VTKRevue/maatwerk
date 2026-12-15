@@ -7,6 +7,8 @@
 //! project could not be saved or the analysis runs, and the pitch button and the loop options' ▾ stay only where they fit (measured
 //! in the frame before).
 //!
+//! The browser version below [`CMD_FIELD_MIN_W`] (a tablet upright) has no command field.
+//!
 //! On a phone ([`MaatwerkApp::phone`], after 0.7.0 part 2) the bar has two rows with fewer controls
 //! ([`phone_bar`]).
 
@@ -377,7 +379,11 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
             egui::Rect::from_x_y_ranges(transport_x..=end, row.y_range()),
         );
         ui.add_space(gap);
-        command_field(app, ui);
+        // A browser narrower than a laptop (a tablet upright, a foldable, a split screen; review of 0.7.0, phone #3):
+        // no command field, so the rest of the bar fits.
+        if !(app.ctrl.is_web() && width < CMD_FIELD_MIN_W) {
+            command_field(app, ui);
+        }
         let cmd_end = ui.cursor().min.x;
         let free = position(app, ui) - cmd_end;
         if tiny {
@@ -565,6 +571,8 @@ const EXTRAS_W: f32 = 120.0;
 /// Below this window width the top bar drops the speed label and slider and narrows the command field (at
 /// 1280 px the full bar would run into the position block).
 const NARROW_W: f32 = 1500.0;
+/// Below this width the browser version's bar has no command field (a tablet upright: 768–820 px).
+const CMD_FIELD_MIN_W: f32 = 900.0;
 /// Below this width (a half-screen tile on a 1920 px screen) the title block shrinks to "▾ 06.".
 const TINY_W: f32 = 1060.0;
 /// Width of the title block (title and one status line, truncated).

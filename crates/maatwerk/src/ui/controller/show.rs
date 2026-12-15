@@ -56,7 +56,7 @@ pub struct ShowEntry {
 }
 
 impl ShowEntry {
-    /// "06. Piano Man — Billy Joel".
+    /// "06. Trage Wals — Testartiest".
     pub fn label(&self) -> String {
         show::song_label(self.number, &self.title, self.artist.as_deref())
     }
@@ -69,7 +69,7 @@ fn tidy(text: &str) -> Option<String> {
 }
 
 impl Controller {
-    /// The open song's label: "06. Piano Man — Billy Joel" (the number only when it belongs to the open show).
+    /// The open song's label: "06. Trage Wals — Testartiest" (the number only when it belongs to the open show).
     pub fn song_label(&self) -> Option<String> {
         let s = self.session.as_ref()?;
         let number = (self.show.as_ref())

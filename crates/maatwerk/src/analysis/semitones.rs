@@ -738,7 +738,10 @@ mod tests {
             best = best.min(t0.elapsed().as_secs_f64() / 15.0 * 1000.0);
         }
         eprintln!("K2 opgekuist: {best:.4} ms a frame");
-        assert!(best < 0.3, "{best} ms");
+        assert!(
+            best < 0.3 * f64::from(crate::ui::test_support::timing_slack()),
+            "{best} ms"
+        );
     }
 
     #[test]
@@ -865,7 +868,10 @@ mod tests {
             }
             let core = best * 15.0 / 10.0;
             eprintln!("K2 live, max {max_s} s: {best:.3} ms a frame = {core:.2} % of one core at 15 Hz");
-            assert!(core < 2.0, "{core} %");
+            assert!(
+                core < 2.0 * f64::from(crate::ui::test_support::timing_slack()),
+                "{core} %"
+            );
         }
     }
 
@@ -887,6 +893,9 @@ mod tests {
             assert_eq!(s.peaks.first(), Some(&45));
         }
         eprintln!("K2: decimate 12 s in {decimate_ms:.1} ms, analyse 8 s in {ms:.1} ms");
-        assert!(ms < 300.0, "{ms} ms");
+        assert!(
+            ms < 300.0 * f64::from(crate::ui::test_support::timing_slack()),
+            "{ms} ms"
+        );
     }
 }

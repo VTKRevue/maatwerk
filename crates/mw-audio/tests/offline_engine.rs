@@ -356,7 +356,7 @@ fn set_loop_outside_jumps_inside_is_seamless() {
     assert!(max_step(&l, 2 * XF..(0.79 * RATE as f64) as usize) < 0.03);
 }
 
-/// A tempo ramp (T4 "Vertraging/versnelling tot hier", the end of Piano Man): the click reads the grid's beats, so
+/// A tempo ramp (T4 "Vertraging/versnelling tot hier", the end of Trage Wals): the click reads the grid's beats, so
 /// in a ritardando every click lands on its ramp beat, at full and at half speed.
 #[test]
 fn click_follows_a_tempo_ramp_at_full_and_half_speed() {

@@ -1,6 +1,6 @@
 //! Projects ("shows") in the window (phase 4a step 2; SPEC "Nieuw in 0.6" step 2, DESIGN "Changes in 0.4.0"):
 //!
-//! - the **song list**: the top bar's title is a dropdown "▾ 06. Piano Man — Billy Joel" (in a half-screen tile a
+//! - the **song list**: the top bar's title is a dropdown "▾ 06. Trage Wals — Testartiest" (in a half-screen tile a
 //!   compact "▾ 06.") with the show's songs in show order (a compact status per song: stems, grid, score; the
 //!   open one highlighted, a missing one greyed; click = open; scrolls when long), the recent projects, "Project
 //!   maken met dit nummer…" without a show, and "Naam en artiest van dit nummer…";
@@ -128,7 +128,7 @@ pub fn open_new_show(app: &mut MaatwerkApp) {
 
 // ------------------------------------------------------------------------------------------ the song list
 
-/// The title in the top bar: "▾ 06. Piano Man — Billy Joel", a dropdown (without a song or show: "Maatwerk").
+/// The title in the top bar: "▾ 06. Trage Wals — Testartiest", a dropdown (without a song or show: "Maatwerk").
 /// `compact` (a half-screen tile): only "▾ 06.", or a short title for a song without a number.
 pub fn title(app: &mut MaatwerkApp, ui: &mut Ui, compact: bool) {
     let label = match (app.ctrl.song_label(), &app.ctrl.show) {
@@ -652,7 +652,7 @@ fn name_dialog(app: &mut MaatwerkApp, ctx: &egui::Context) {
             "leeg = de bestandsnaam",
             &mut n.focus,
         );
-        field(ui, ARTIST_FIELD, &mut n.artist, "bv. Billy Joel", &mut no_focus);
+        field(ui, ARTIST_FIELD, &mut n.artist, "bv. Toto", &mut no_focus);
         let (enter, esc) = enter_esc(ui);
         ui.horizontal(|ui| {
             save = ui.button("Bewaren").clicked() || enter;

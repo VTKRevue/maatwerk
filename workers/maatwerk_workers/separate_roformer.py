@@ -26,7 +26,7 @@ from . import __version__, proto
 SR = 44100
 ROLES = ("vocals", "drums", "bass", "guitar", "piano", "other")
 PEAK = 0.98
-# Share of the progress bar per stage (measured on Sway, 4 threads: FV4 577 s, SW 789 s, the sum 4 s); downloads,
+# Share of the progress bar per stage (measured on a full song, 4 threads: FV4 577 s, SW 789 s, the sum 4 s); downloads,
 # when needed, get DOWNLOAD_SHARE in front of them.
 STAGE_WEIGHTS = {"fv4": 0.42, "sw": 0.57, "sum": 0.01}
 DOWNLOAD_SHARE = 0.2

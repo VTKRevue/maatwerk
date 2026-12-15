@@ -202,7 +202,7 @@ struct Loader {
     /// The path a [`LoadKind::Open`] opens (recorded in `sessie.json` once it is open).
     source: Option<PathBuf>,
     progress: Arc<Mutex<(f32, String)>>,
-    /// The song's name for the loading bar ("Piano Man — Billy Joel"), filled in by the loader thread once it has
+    /// The song's name for the loading bar ("Trage Wals — Testartiest"), filled in by the loader thread once it has
     /// read the song file (`None`: the file name `what`).
     label: Option<Arc<Mutex<Option<String>>>>,
     rx: Receiver<anyhow::Result<OpenedSession>>,
@@ -322,8 +322,9 @@ pub struct Controller {
     scrub: Option<ScrubDrag>,
     /// The browser version (W3a, `controller/web.rs`): its store, show and song requests. `None` on the desktop.
     pub web: Option<WebLink>,
-    /// The stem moves the tracks in the engine have (`controller/moves.rs`): a list that differs loads them again.
-    moves_loaded: Vec<mw_core::StemMove>,
+    /// The stem moves the tracks in the engine have (`controller/moves.rs`): a list that differs loads them again;
+    /// `None` after a failed load (no list matches, so the next change loads again).
+    moves_loaded: Option<Vec<mw_core::StemMove>>,
     /// What this session used (web extras phase C, [`crate::usage`]): the browser sends the summary, anonymously.
     pub usage: crate::usage::Usage,
 }
@@ -352,7 +353,7 @@ fn placeholder_project() -> Project {
 }
 
 /// The name of the song at `path` for the loading bar: the project's title (else the cleaned file name) and its
-/// artist, "Piano Man — Billy Joel".
+/// artist, "Trage Wals — Testartiest".
 fn song_name_of(path: &Path) -> String {
     let (title, artist) =
         match crate::project_io::is_project_file(path).then(|| crate::project_io::load(path)) {
@@ -378,7 +379,7 @@ pub fn title_for(path: &Path) -> String {
 }
 
 /// A file name as a song title: a leading track number ("01. ", "01 - ", "1.", "01 ") goes, runs of spaces
-/// become one ("01.  Piano Man" → "Piano Man"; "99 Luftballons" and "1999" stay).
+/// become one ("01.  Trage Wals" → "Trage Wals"; "99 Luftballons" and "1999" stay).
 pub fn clean_title(name: &str) -> String {
     let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let digits = collapsed.len() - collapsed.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -389,7 +390,7 @@ pub fn clean_title(name: &str) -> String {
             // Not "2-4-6-8 Motorway".
             Some(r) if !r.starts_with(|c: char| c.is_ascii_digit()) => Some(r.trim_start_matches([' ', '-'])),
             Some(_) => None,
-            // "01 Piano Man": a zero-padded number and a space.
+            // "01 Trage Wals": a zero-padded number and a space.
             None if collapsed.starts_with('0') && digits == 2 && rest.starts_with(' ') => Some(after),
             None => None,
         }
@@ -496,7 +497,7 @@ impl Controller {
             song_gen: 0,
             scrub: None,
             web: None,
-            moves_loaded: Vec::new(),
+            moves_loaded: Some(Vec::new()),
             usage: Default::default(),
         }
     }
@@ -1703,7 +1704,7 @@ impl Controller {
         self.pending_grid = pending_grid;
         self.score_follow_up = None;
         self.load_tracks(tracks, envelopes);
-        self.moves_loaded = self.state.project.stem_moves.clone();
+        self.moves_loaded = Some(self.state.project.stem_moves.clone());
         // IO-5: what open/attach changed is not on disk yet: autosave it (never for the demo). Not in the browser
         // version: there a song is the base until the user changes something (opening alone never copies it;
         // the recolouring is done again on the next open).
@@ -2604,13 +2605,13 @@ mod tests {
     #[test]
     fn clean_title_drops_the_track_number() {
         for (a, b) in [
-            ("01.  Piano Man", "Piano Man"),
-            ("01 - Piano Man", "Piano Man"),
-            ("1. Piano Man", "Piano Man"),
-            ("1.Piano Man", "Piano Man"),
-            ("01 Piano Man", "Piano Man"),
+            ("01.  Trage Wals", "Trage Wals"),
+            ("01 - Trage Wals", "Trage Wals"),
+            ("1. Trage Wals", "Trage Wals"),
+            ("1.Trage Wals", "Trage Wals"),
+            ("01 Trage Wals", "Trage Wals"),
             ("08-rosanna (from toto iv 1982)", "rosanna (from toto iv 1982)"),
-            ("Piano  Man", "Piano Man"),
+            ("Trage  Wals", "Trage Wals"),
             ("99 Luftballons", "99 Luftballons"),
             ("1999", "1999"),
             ("2-4-6-8 Motorway", "2-4-6-8 Motorway"),
@@ -2623,43 +2624,43 @@ mod tests {
     #[test]
     fn the_loading_bar_names_the_song_not_the_file() {
         let dir = crate::ui::test_support::temp_dir("laadnaam");
-        let path = dir.path().join("01. piano man.maatwerk.json");
+        let path = dir.path().join("01. trage wals.maatwerk.json");
         let mut p = Project::new(AudioSource::single("x.mp3", None, None));
-        p.title = Some("Piano Man".into());
-        p.artist = Some("Billy Joel".into());
+        p.title = Some("Trage Wals".into());
+        p.artist = Some("Testartiest".into());
         crate::project_io::save_atomic(&path, &p, false).unwrap();
-        assert_eq!(song_name_of(&path), "Piano Man — Billy Joel");
-        assert_eq!(song_name_of(&dir.path().join("01. Piano Man.mp3")), "Piano Man");
+        assert_eq!(song_name_of(&path), "Trage Wals — Testartiest");
+        assert_eq!(song_name_of(&dir.path().join("01. Trage Wals.mp3")), "Trage Wals");
     }
 
     #[test]
     fn the_song_title_is_the_cleaned_file_name_or_the_one_set_and_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("01.  Piano Man.maatwerk.json");
+        let path = dir.path().join("01.  Trage Wals.maatwerk.json");
         let (mut c, _p, _) = ctrl();
         let mut s = demo::session();
         s.project_path = path.clone();
         c.install(s, true, None);
-        assert_eq!(c.session.as_ref().unwrap().title, "Piano Man");
+        assert_eq!(c.session.as_ref().unwrap().title, "Trage Wals");
         assert_eq!(c.state.project.title, None, "the default is not stored");
-        c.set_song_title("  Piano   Man (live) ");
-        assert_eq!(c.session.as_ref().unwrap().title, "Piano Man (live)");
+        c.set_song_title("  Trage   Wals (live) ");
+        assert_eq!(c.session.as_ref().unwrap().title, "Trage Wals (live)");
         #[cfg(unix)]
-        assert_eq!(c.mini_status().song.as_deref(), Some("Piano Man (live)"));
+        assert_eq!(c.mini_status().song.as_deref(), Some("Trage Wals (live)"));
         c.tick(10.0);
         assert!(c.save_pending(), "a new name is saved");
         c.flush_save();
         let p = crate::project_io::load(&path).unwrap();
-        assert_eq!(p.title.as_deref(), Some("Piano Man (live)"));
+        assert_eq!(p.title.as_deref(), Some("Trage Wals (live)"));
         // Opened again: the stored name.
         let mut s = demo::session();
         s.project = p;
         s.project_path = path.clone();
         c.install(s, true, None);
-        assert_eq!(c.session.as_ref().unwrap().title, "Piano Man (live)");
+        assert_eq!(c.session.as_ref().unwrap().title, "Trage Wals (live)");
         // Empty: the file name again.
         c.set_song_title("");
-        assert_eq!(c.session.as_ref().unwrap().title, "Piano Man");
+        assert_eq!(c.session.as_ref().unwrap().title, "Trage Wals");
         assert_eq!(c.state.project.title, None);
     }
 

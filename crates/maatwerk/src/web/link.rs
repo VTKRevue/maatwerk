@@ -204,14 +204,14 @@ mod tests {
 
     #[test]
     fn only_a_song_and_a_bar_and_no_link_at_all() {
-        let l = Link::from_pairs(&pairs("nummer=piano-man&maat=24"))
+        let l = Link::from_pairs(&pairs("nummer=trage-wals&maat=24"))
             .unwrap()
             .unwrap();
         assert_eq!(
             (l.bars.as_deref(), l.speed, l.sets_mix()),
             (Some("24"), None, false)
         );
-        assert_eq!(l.query(), "nummer=piano-man&maat=24");
+        assert_eq!(l.query(), "nummer=trage-wals&maat=24");
         assert!(Link::from_pairs(&pairs("debug=1&ring=2048")).is_none(), "no link");
         let l = Link::from_pairs(&pairs("nummer=x&maat=44'2–47'2&snelheid=72,5%"))
             .unwrap()

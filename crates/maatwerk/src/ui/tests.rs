@@ -1687,25 +1687,25 @@ fn the_song_name_and_artist_are_set_from_the_title_dropdown() {
     t.press(&format!("▾ {before}"));
     t.press(super::show::RENAME);
     assert!(t.h.ctx.text_edit_focused());
-    t.typed("Piano Man");
+    t.typed("Trage Wals");
     t.key(egui::Key::Tab, Modifiers::NONE);
-    t.typed("Billy Joel");
+    t.typed("Testartiest");
     t.key(egui::Key::Enter, Modifiers::NONE);
-    assert_eq!(title(&t), "Piano Man");
-    assert_eq!(t.app().ctrl.state.project.title.as_deref(), Some("Piano Man"));
-    assert_eq!(t.app().ctrl.state.project.artist.as_deref(), Some("Billy Joel"));
+    assert_eq!(title(&t), "Trage Wals");
+    assert_eq!(t.app().ctrl.state.project.title.as_deref(), Some("Trage Wals"));
+    assert_eq!(t.app().ctrl.state.project.artist.as_deref(), Some("Testartiest"));
     t.frames(1);
     assert_eq!(
         t.app().title_sent.as_deref(),
-        Some("Maatwerk — Piano Man — Billy Joel")
+        Some("Maatwerk — Trage Wals — Testartiest")
     );
-    t.h.get_by_label("▾ Piano Man — Billy Joel");
+    t.h.get_by_label("▾ Trage Wals — Testartiest");
     // ☰ → Naam en artiest…: Esc cancels.
     t.menu(super::menu::RENAME_SONG);
     assert!(t.h.ctx.text_edit_focused());
     t.typed("Iets anders");
     t.key(egui::Key::Escape, Modifiers::NONE);
-    assert_eq!(title(&t), "Piano Man");
+    assert_eq!(title(&t), "Trage Wals");
     assert!(t.app().show_view.name.is_none());
 }
 

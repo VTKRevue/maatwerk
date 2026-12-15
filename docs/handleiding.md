@@ -52,7 +52,7 @@ Een pakket is één bestand dat eindigt op **`.maatwerkpakket`**, bijvoorbeeld `
    Dat gebeurt één keer; daarna werk je in die map.
 4. Het project gaat open.
 
-Een ander nummer kiezen: klik op de titel bovenaan ("▾ 06. Piano Man — Billy Joel"). Je krijgt de lijst van de
+Een ander nummer kiezen: klik op de titel bovenaan ("▾ 01. Rosanna — Toto"). Je krijgt de lijst van de
 nummers in de volgorde van de show.
 
 De volgende keer dat je Maatwerk start, ga je verder waar je was: hetzelfde project en nummer.

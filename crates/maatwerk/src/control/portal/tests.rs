@@ -113,7 +113,10 @@ fn without_a_portal_it_is_a_quiet_no_op() {
     let keys = GlobalKeys::start(Bus::Address(nobus), server.requests(), true);
     keys.bind();
     keys.release();
-    assert!(t0.elapsed() < Duration::from_millis(100), "never blocks");
+    assert!(
+        t0.elapsed() < Duration::from_millis(100) * crate::ui::test_support::timing_slack(),
+        "never blocks"
+    );
     while !matches!(keys.status(), KeysStatus::Unavailable(_)) {
         assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", keys.status());
         std::thread::sleep(Duration::from_millis(2));

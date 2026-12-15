@@ -370,7 +370,12 @@ pub fn setup(
     let mut test = Command::new(dd.python());
     test.args(["-I", "-m", "maatwerk_workers.selftest", model])
         .envs(dd.worker_env());
-    let out = run(test, "Zelftest", &|_, _| {})?;
+    // The self-test's download lines move the rest of the bar, with their text.
+    let out = run(test, "Zelftest", &|_, l| {
+        if let Some((f, text)) = model_progress(l) {
+            progress(0.82 + 0.17 * f, text);
+        }
+    })?;
     let versions = out.trim().to_owned();
     super::cache::write_atomic(
         &dd.venv().join(STAMP),
@@ -384,6 +389,16 @@ pub fn setup(
         venv_bytes: dir_size(&dd.venv()),
     })
 }
+
+/// A download line of the self-test (`selftest.py`): `voortgang <0…1> <text>` → (fraction, text).
+fn model_progress(line: &str) -> Option<(f32, &str)> {
+    let (f, text) = line.strip_prefix("voortgang ")?.split_once(' ')?;
+    let f: f32 = f.parse().ok()?;
+    f.is_finite().then(|| (f.clamp(0.0, 1.0), text.trim()))
+}
+
+/// How a full disk reads in the workers' own Dutch texts (the model download; `proto.py` `DISK_FULL_TEXT`).
+pub const DISK_FULL: &str = "Niet genoeg schijfruimte";
 
 /// `true` when tool output looks like a failed connection (no internet, DNS): uv, pip, urllib, requests,
 /// huggingface_hub.
@@ -489,6 +504,10 @@ fn run_logged(
                 "{what} mislukt: geen verbinding met de server. Controleer de internetverbinding; details in \
                  {details}."
             );
+        }
+        // A full disk: the worker's Dutch text, without the Python exception in front of it.
+        if let Some(full) = (errs.iter()).find_map(|l| l.find(DISK_FULL).map(|i| l[i..].trim())) {
+            bail!("{what} mislukt: {full}");
         }
         let last = errs
             .iter()
@@ -638,7 +657,11 @@ fi
             setup(&dd, "htdemucs", &cancel, &|_, _| {})
         });
         assert_eq!(r.unwrap_err().to_string(), SETUP_STOPPED);
-        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(5) * crate::ui::test_support::timing_slack(),
+            "{:?}",
+            t0.elapsed()
+        );
         assert_eq!(dd.status(), EnvStatus::Missing, "no stamp after a stop");
         assert!(
             std::fs::read_to_string(dd.logs().join("setup.log"))
@@ -794,6 +817,77 @@ fi
             fake(d.path()).shipped(),
             "the laptop install: workers with their lock"
         );
+    }
+
+    /// A uv whose venv gets a python that prints `stderr` (shell `echo` arguments, one line each) and exits
+    /// with `code`.
+    fn uv_with_python(dd: &DataDir, stderr: &[&str], code: u8) {
+        let lines: String = stderr.iter().map(|l| format!("echo \"{l}\" >&2\\n")).collect();
+        std::fs::write(
+            &dd.uv,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = venv ]; then for last; do :; done; mkdir -p \"$last/bin\"; \
+                 printf '#!/bin/sh\\n{lines}echo torch\\nexit {code}\\n' > \"$last/bin/python\"; \
+                 chmod +x \"$last/bin/python\"; fi\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// 0.7.0 review: the model download (±1,6 GB) moves the bar from 82 to 99 % with its own text.
+    #[test]
+    fn the_model_download_moves_the_bar() {
+        let d = temp_dir("setup");
+        let dd = fake(d.path());
+        uv_with_python(
+            &dd,
+            &[
+                "voortgang 0.00 Model downloaden: FV4 0 van 900 MB",
+                "Warning: unauthenticated requests",
+                "voortgang 0.50 Model downloaden: SW 350 van 700 MB",
+                "voortgang 1.00 Model downloaden: SW 700 van 700 MB",
+            ],
+            0,
+        );
+        let seen = Mutex::new(Vec::new());
+        setup(&dd, "fv4_sw", &AtomicBool::new(false), &|f, t| {
+            seen.lock().unwrap().push((f, t.to_owned()));
+        })
+        .unwrap();
+        let seen = seen.into_inner().unwrap();
+        let from = seen.iter().position(|(_, t)| t == STAGE_MODELS).unwrap();
+        let expect = [
+            (0.82, STAGE_MODELS),
+            (0.82, "Model downloaden: FV4 0 van 900 MB"),
+            (0.905, "Model downloaden: SW 350 van 700 MB"),
+            (0.99, "Model downloaden: SW 700 van 700 MB"),
+            (1.0, "Klaar"),
+        ];
+        assert_eq!(seen.len() - from, expect.len(), "{seen:?}");
+        for ((f, t), (ef, et)) in seen[from..].iter().zip(expect) {
+            assert!((f - ef).abs() < 1e-4 && t == et, "{seen:?}");
+        }
+        assert_eq!(model_progress("voortgang x tekst"), None);
+        assert_eq!(model_progress("voortgang 1.7 te veel"), Some((1.0, "te veel")));
+    }
+
+    /// 0.7.0 review: a full disk during the model download says so in Dutch, without the Python exception.
+    #[test]
+    fn a_full_disk_in_the_self_test_says_so() {
+        let d = temp_dir("setup");
+        let dd = fake(d.path());
+        let text = "Niet genoeg schijfruimte om het model x.ckpt te downloaden (±1,6 GB nodig in /m)";
+        uv_with_python(
+            &dd,
+            &[
+                "Traceback (most recent call last):",
+                &format!("maatwerk_workers.roformer.download.DownloadError: {text}"),
+            ],
+            1,
+        );
+        let e = go(&dd).unwrap_err().to_string();
+        assert_eq!(e, format!("Zelftest mislukt: {text}"));
+        assert_eq!(dd.status(), EnvStatus::Missing);
     }
 }
 

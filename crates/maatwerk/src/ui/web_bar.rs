@@ -2,7 +2,8 @@
 //! and "Maatwerk" on the left; then "Meldingen ▾" (report a problem or an idea, your own meldingen; a beheerder also
 //! all of them, with the number of new ones) and for a beheerder the Beheer pages; on the right "Mijn gegevens",
 //! the first name and "Uitloggen". The server's pages open in a new tab, as from the ☰ menu. Narrow windows fold the
-//! Beheer pages into "Beheer ▾" and drop the name and "Mijn gegevens" (both stay in ☰).
+//! Beheer pages into "Beheer ▾" and drop the name and "Mijn gegevens" (both stay in ☰); a phone upright drops the
+//! word "Maatwerk" beside the logo.
 
 use egui::{Button, Color32, RichText, Sense, Stroke, Ui, pos2, vec2};
 
@@ -37,13 +38,17 @@ const OWN_MELDINGEN_PAGE: &str = "mijn-gegevens/#meldingen";
 const BEHEER_INLINE_W: f32 = 1180.0;
 /// From this width on the right shows the name and "Mijn gegevens".
 const NAME_W: f32 = 760.0;
+/// Below this width (a phone upright) the logo stands without the word "Maatwerk" when "Meldingen ▾" and
+/// "Uitloggen" are there, so they stay clear of each other at 360 px (review of 0.7.0, phone #6).
+const WORD_W: f32 = 400.0;
 
 /// Draws the bar after the ☰ button (the caller's row: left to right, centred).
 pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     let width = ui.ctx().content_rect().width();
-    brand(ui);
+    let ik = app.ctrl.web_user().cloned();
+    brand(ui, ik.is_none() || width >= WORD_W);
     // Without the server's API (`api/ik` not answered): the logo alone.
-    let Some(ik) = app.ctrl.web_user().cloned() else {
+    let Some(ik) = ik else {
         return;
     };
     ui.add_space(14.0);
@@ -132,11 +137,13 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     }
 }
 
-/// The Maatwerk icon (the server's `img/maatwerk.svg`, painted) and the name.
-fn brand(ui: &mut Ui) {
+/// The Maatwerk icon (the server's `img/maatwerk.svg`, painted) and, with `word`, the name.
+fn brand(ui: &mut Ui, word: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
     paint_icon(ui.painter(), rect);
-    ui.label(RichText::new("Maatwerk").size(15.0).strong().color(theme::TEXT));
+    if word {
+        ui.label(RichText::new("Maatwerk").size(15.0).strong().color(theme::TEXT));
+    }
 }
 
 /// `img/maatwerk.svg` (64×64) into `rect`: a rounded square, bar lines, a loop and a playhead.

@@ -160,7 +160,7 @@ fn listing(dir: &Path) -> Vec<String> {
 #[test]
 fn names_are_safe_on_windows() {
     assert_eq!(safe_name("AC/DC: \"Back?\"", "x"), "AC-DC- -Back--");
-    assert_eq!(safe_name("06 Piano Man", "x"), "06 Piano Man");
+    assert_eq!(safe_name("06 Trage Wals", "x"), "06 Trage Wals");
     assert_eq!(safe_name("Einde. ", "x"), "Einde");
     assert_eq!(safe_name("con", "x"), "con_");
     assert_eq!(safe_name("COM1.mp3", "x"), "COM1_.mp3");
@@ -170,7 +170,7 @@ fn names_are_safe_on_windows() {
     for bad in ["", ".", "..", "a/b", "C:", "a\\b", "x.", "x ", "nul"] {
         assert!(!is_safe_component(bad), "{bad}");
     }
-    assert!(is_safe_component("06 Piano Man (2)"));
+    assert!(is_safe_component("06 Trage Wals (2)"));
     let mut taken = HashSet::new();
     assert_eq!(unique("Nummer", &mut taken), "Nummer");
     assert_eq!(

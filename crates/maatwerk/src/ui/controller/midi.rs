@@ -569,12 +569,14 @@ impl Controller {
             .collect()
     }
 
-    /// The MIDI strip is heard (not muted, no other solo).
+    /// The MIDI strip is heard (not muted, its fader above the bottom, no other solo; review of 0.7.0, desktop #1:
+    /// at −∞ it is silent, so "afwisselend" falls back to "samen" as for a muted MIDI).
     pub fn midi_audible(&self) -> bool {
         let Some(s) = &self.midi.settings else {
             return false;
         };
-        !s.mute && (s.solo || !self.any_track_solo())
+        let silent = mw_core::mixer::gain_or_silent(s.gain_db).is_none();
+        !s.mute && !silent && (s.solo || !self.any_track_solo())
     }
 
     /// Something of the MIDI is heard now: a mapped song, the strip audible, at least one part on.

@@ -252,7 +252,7 @@ pub fn new_id() -> String {
     out
 }
 
-/// "06. Piano Man — Billy Joel": the number zero-padded to 2, the artist after an em dash when known.
+/// "06. Trage Wals — Testartiest": the number zero-padded to 2, the artist after an em dash when known.
 pub fn song_label(number: Option<u32>, title: &str, artist: Option<&str>) -> String {
     let mut s = match number {
         Some(n) => format!("{n:02}. {title}"),
@@ -350,7 +350,7 @@ mod tests {
   "id": "abc",
   "title": "Revue 2027",
   "songs": [
-    {"id": "s1", "number": 6, "path": "06 Piano Man/Piano Man.maatwerk.json", "kleur": "rood"},
+    {"id": "s1", "number": 6, "path": "06 Trage Wals/Trage Wals.maatwerk.json", "kleur": "rood"},
     {"id": "s2", "path": "Rosanna/rosanna.maatwerk.json"},
     {"id": "s3", "number": 2, "path": "x.maatwerk.json"}
   ],
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(again, show);
         assert_eq!(show.instruments().len(), BAND_INSTRUMENTS.len());
         let p = Show::song_path(Path::new("/a/b/Revue.maatwerkproject"), &show.songs[0]);
-        assert_eq!(p, Path::new("/a/b/06 Piano Man/Piano Man.maatwerk.json"));
+        assert_eq!(p, Path::new("/a/b/06 Trage Wals/Trage Wals.maatwerk.json"));
         // `..` is resolved lexically (no `/a/b/../` left over).
         let mut up = show.songs[1].clone();
         up.path = "../x/./../Rosanna/r.maatwerk.json".into();
@@ -389,8 +389,8 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
         assert_eq!(
-            song_label(Some(6), "Piano Man", Some("Billy Joel")),
-            "06. Piano Man — Billy Joel"
+            song_label(Some(6), "Trage Wals", Some("Testartiest")),
+            "06. Trage Wals — Testartiest"
         );
         assert_eq!(song_label(None, "Rosanna", Some(" ")), "Rosanna");
         assert_eq!(song_label(Some(12), "Africa", None), "12. Africa");
@@ -400,22 +400,22 @@ mod tests {
     fn song_paths_are_relative_to_the_show_with_slashes() {
         let dir = crate::ui::test_support::temp_dir("show-pad");
         let d = dir.path();
-        for sub in ["Revue/06 Piano Man", "Rosanna"] {
+        for sub in ["Revue/06 Trage Wals", "Rosanna"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
         let show = d.join("Revue").join("Revue 2027.maatwerkproject");
-        let inside = d.join("Revue/06 Piano Man/Piano Man.maatwerk.json");
+        let inside = d.join("Revue/06 Trage Wals/Trage Wals.maatwerk.json");
         let beside = d.join("Rosanna/Rosanna.maatwerk.json");
         assert_eq!(
             relative_path(&show, &inside),
-            "06 Piano Man/Piano Man.maatwerk.json"
+            "06 Trage Wals/Trage Wals.maatwerk.json"
         );
         assert_eq!(relative_path(&show, &beside), "../Rosanna/Rosanna.maatwerk.json");
         // Back again (also through `..` and with a `./`).
         for (rel, abs) in [
-            ("06 Piano Man/Piano Man.maatwerk.json", &inside),
+            ("06 Trage Wals/Trage Wals.maatwerk.json", &inside),
             ("../Rosanna/Rosanna.maatwerk.json", &beside),
-            ("./06 Piano Man/Piano Man.maatwerk.json", &inside),
+            ("./06 Trage Wals/Trage Wals.maatwerk.json", &inside),
         ] {
             let s = ShowSong {
                 id: "x".into(),

@@ -711,7 +711,7 @@ mod tests {
         assert!(fmt_when(now - 86_400, now).starts_with("gisteren "));
     }
 
-    /// A state folder with three songs: Rosanna (a song file), Piano Man (gone), Africa (an audio file).
+    /// A state folder with three songs: Rosanna (a song file), Trage Wals (gone), Africa (an audio file).
     fn three_songs(dir: &Path) -> (PathBuf, PathBuf) {
         let rosanna = dir.join("Rosanna.maatwerk.json");
         let africa = dir.join("Africa.wav");
@@ -721,8 +721,8 @@ mod tests {
         let now = crate::diag::unix_now();
         s.record(
             sessie::SONG,
-            &dir.join("Piano Man.maatwerk.json"),
-            "Piano Man",
+            &dir.join("Trage Wals.maatwerk.json"),
+            "Trage Wals",
             sessie::rfc3339_utc(now - 400_000),
             None,
         );
@@ -740,7 +740,7 @@ mod tests {
         let titles: Vec<_> = got.iter().map(|r| (r.title.as_str(), r.exists)).collect();
         assert_eq!(
             titles,
-            [("Rosanna", true), ("Africa", true), ("Piano Man", false)]
+            [("Rosanna", true), ("Africa", true), ("Trage Wals", false)]
         );
         assert!(got[0].when.starts_with("vandaag"), "{}", got[0].when);
         assert!(got[1].when.starts_with("gisteren"), "{}", got[1].when);
@@ -772,7 +772,7 @@ mod tests {
                 ("Revue 2027", true),
                 ("Rosanna", false),
                 ("Africa", false),
-                ("Piano Man", false)
+                ("Trage Wals", false)
             ]
         );
     }
@@ -795,8 +795,8 @@ mod tests {
                 || c.toasts.iter().any(|x| x.text.contains(name))
         };
         // A file that is gone does not react.
-        t.press("Piano Man");
-        assert!(!opening(&t, "Piano Man.maatwerk.json"));
+        t.press("Trage Wals");
+        assert!(!opening(&t, "Trage Wals.maatwerk.json"));
         assert!(t.app().ctrl.load_progress().is_none(), "nothing loads");
         t.press("Rosanna");
         assert!(opening(&t, "Rosanna.maatwerk.json"));

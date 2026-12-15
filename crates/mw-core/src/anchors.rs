@@ -540,8 +540,8 @@ mod tests {
         }
     }
 
-    /// The user's Piano Man sections (laptop project, Dec. 2026).
-    fn piano_man_sections() -> Vec<Section> {
+    /// The user's Trage Wals sections (laptop project, Dec. 2026).
+    fn trage_wals_sections() -> Vec<Section> {
         let names = [
             "Prechorus",
             "Verse 1a",
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn colours_by_base_name_are_stable_and_distinct() {
-        let mut v = piano_man_sections();
+        let mut v = trage_wals_sections();
         assert!(recolor_untouched(&mut v));
         let color = |name: &str| v.iter().find(|s| s.name == name).unwrap().color.clone();
         for (a, b) in [
@@ -603,10 +603,10 @@ mod tests {
                 .all(|w| section_base(&w[0].name) == section_base(&w[1].name) || w[0].color != w[1].color)
         );
         // Stable: the same list gives the same colours; recolouring again changes nothing.
-        assert_eq!(colors_by_name(&v), colors_by_name(&piano_man_sections()));
+        assert_eq!(colors_by_name(&v), colors_by_name(&trage_wals_sections()));
         assert!(!recolor_untouched(&mut v));
         // A colour the user picked is not untouched: nothing is recoloured on load.
-        let mut w = piano_man_sections();
+        let mut w = trage_wals_sections();
         w[3].color = SECTION_COLORS[7].to_owned();
         let before = w.clone();
         assert!(!recolor_untouched(&mut w));

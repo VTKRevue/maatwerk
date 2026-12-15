@@ -71,10 +71,13 @@ impl Controller {
     /// redo), decode the song again with the moves applied. Not in the browser (there they come with the song)
     /// nor while something loads (a change cannot happen then; the load in flight sets its own list).
     pub(super) fn check_stem_moves(&mut self) {
-        if self.is_web() || self.loading() || self.state.project.stem_moves == self.moves_loaded {
+        if self.is_web()
+            || self.loading()
+            || self.moves_loaded.as_ref() == Some(&self.state.project.stem_moves)
+        {
             return;
         }
-        self.moves_loaded = self.state.project.stem_moves.clone();
+        self.moves_loaded = Some(self.state.project.stem_moves.clone());
         // The demo has no files to decode again.
         let Some(project_path) = (self.session.as_ref())
             .filter(|s| s.autosave)
@@ -93,12 +96,7 @@ impl Controller {
 
     /// A `LoadKind::Moves` load failed: the loaded tracks no longer match any list, so the next change loads again.
     pub(super) fn moves_failed(&mut self) {
-        self.moves_loaded = vec![StemMove {
-            from: TrackId::new(""),
-            to: TrackId::new(""),
-            start: 0.0,
-            end: 0.0,
-        }];
+        self.moves_loaded = None;
     }
 
     /// The tracks with the moves applied are back (`LoadKind::Moves`): only the PCM changes (the project is the

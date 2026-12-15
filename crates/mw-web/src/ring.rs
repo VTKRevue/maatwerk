@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(t.transport(true), None);
         assert_eq!(t.current(), START);
         // A switch while playing: MAX at once, before any starved second.
-        assert_eq!(t.load_started("show/piano-man"), Some(MAX));
+        assert_eq!(t.load_started("show/trage-wals"), Some(MAX));
         assert!(t.boosted());
         assert_eq!(t.transport(true), None);
         assert_eq!(t.stats(Some(30.0), 0.0), None);
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(t.loaded("show/rosanna"), None);
         assert_eq!(t.current(), MAX);
         // Installed: back to the adaptive value.
-        assert_eq!(t.loaded("show/piano-man"), Some(START));
+        assert_eq!(t.loaded("show/trage-wals"), Some(START));
         assert!(!t.boosted());
         assert_eq!(t.current(), START);
     }

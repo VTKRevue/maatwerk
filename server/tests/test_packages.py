@@ -75,14 +75,18 @@ def test_both_package_versions_are_read(tmp_path):
         m["version"] = version
         show = processing.inspect(write(tmp_path, package_bytes(manifest_override=m)))
         assert show["id"] == "revue-2027"
-    for version in (3, True, "2", None):
+    for version in (3, True, "2"):
         m["version"] = version
         with pytest.raises(processing.PackageError, match="te nieuw"):
             processing.inspect(write(tmp_path, package_bytes(manifest_override=m)))
+    # Review 0.7.0: no version is not "too new".
+    del m["version"]
+    with pytest.raises(processing.PackageError, match="^Dit pakket heeft geen versienummer.$"):
+        processing.inspect(write(tmp_path, package_bytes(manifest_override=m)))
 
 
 def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, beheerder):
-    response = upload(beheer_client, package_bytes(songs=(("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel"))))
+    response = upload(beheer_client, package_bytes(songs=(("rosanna", "Rosanna", "Toto"), ("trage-wals", "Trage Wals", "Testartiest"))))
     assert response.status_code == 200, response.content
     package = Package.objects.get()
     assert package.status == Package.Status.WAITING and package.original.is_file()
@@ -111,7 +115,7 @@ def test_upload_converts_the_tracks_and_puts_the_show_online(beheer_client, behe
     [s] = index["shows"]
     assert (s["id"], s["dir"], s["last_song"]) == ("revue-2027", f"p{package.pk}", "rosanna")
     assert [(x["key"], x["number"], x["title"], x["artist"]) for x in s["songs"]] == [
-        ("rosanna", 1, "Rosanna", "Toto"), ("piano-man", 2, "Piano Man", "Billy Joel")]
+        ("rosanna", 1, "Rosanna", "Toto"), ("trage-wals", 2, "Trage Wals", "Testartiest")]
     r = beheer_client.get(f"/data/p{package.pk}/nummers/01%20Rosanna/analyse/{KEY}/stems/bass.opus")
     assert r.status_code == 200 and r["Content-Type"] == "audio/ogg"
     assert b"".join(r)[:4] == b"OggS"
@@ -283,8 +287,8 @@ def test_only_beheerders_upload_in_chunks_and_abandoned_uploads_go(make_user, be
 
 
 @pytest.mark.parametrize("name, title", [
-    ("01.  Piano Man", "Piano Man"), ("01 - Rosanna", "Rosanna"), ("1. Feeling Good", "Feeling Good"),
-    ("01 Piano Man", "Piano Man"), ("99 Luftballons", "99 Luftballons"), ("1999", "1999"),
+    ("01.  Trage Wals", "Trage Wals"), ("01 - Rosanna", "Rosanna"), ("1. Feeling Good", "Feeling Good"),
+    ("01 Trage Wals", "Trage Wals"), ("99 Luftballons", "99 Luftballons"), ("1999", "1999"),
     ("2-4-6-8 Motorway", "2-4-6-8 Motorway"), ("  Cry  Me   a River ", "Cry Me a River"),
 ])
 def test_titles_from_file_names_as_the_desktop_app(name, title):
@@ -294,7 +298,7 @@ def test_titles_from_file_names_as_the_desktop_app(name, title):
 def test_a_song_without_a_title_gets_its_file_name(beheer_client):
     import io
 
-    data = package_bytes(songs=(("4fe376a9", "Feeling Good", "Michael Bublé"),))
+    data = package_bytes(songs=(("4fe376a9", "Feeling Good", "Nina Simone"),))
     buf = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, "w") as dst:
         for n in src.namelist():
@@ -310,7 +314,7 @@ def test_a_song_without_a_title_gets_its_file_name(beheer_client):
     upload(beheer_client, buf.getvalue())
     run_worker()
     [s] = beheer_client.get("/data/index.json").json()["shows"][0]["songs"]
-    assert (s["key"], s["title"], s["artist"]) == ("4fe376a9", "Feeling Good", "Michael Bublé")
+    assert (s["key"], s["title"], s["artist"]) == ("4fe376a9", "Feeling Good", "Nina Simone")
 
 
 # --- Packages "zonder audio" (only the songs' files; the audio from the version online) ---------------------------
@@ -332,7 +336,7 @@ def without_audio(data: bytes) -> bytes:
 
 
 def test_a_package_without_audio_takes_it_from_the_version_online(beheer_client):
-    full = package_bytes(songs=(("rosanna", "Rosanna", "Toto"), ("piano-man", "Piano Man", "Billy Joel")))
+    full = package_bytes(songs=(("rosanna", "Rosanna", "Toto"), ("trage-wals", "Trage Wals", "Testartiest")))
     upload(beheer_client, full)
     run_worker()
     first = Package.objects.get()
@@ -360,6 +364,48 @@ def test_a_package_without_audio_needs_a_version_online_with_that_audio(beheer_c
     run_worker()
     p = Package.objects.get()
     assert p.status == Package.Status.FAILED and "volledig pakket" in p.error and "Rosanna" in p.error
+
+
+def test_a_package_without_audio_names_the_missing_stem_in_dutch(beheer_client):
+    # Review 0.7.0: online a Demucs song (four stems), the package without audio has the six stems (guitar, piano).
+    upload(beheer_client, package_bytes(stems=("vocals", "drums", "bass", "other")))
+    run_worker()
+    upload(beheer_client, without_audio(package_bytes(stems=SIX_STEMS[:6])))
+    run_worker()
+    p = Package.objects.latest("pk")
+    assert p.status == Package.Status.FAILED and "spoor gitaar zit niet in dit pakket" in p.error, p.error
+    assert processing.role_name("vocals_lead_dry") == "lead (reverb uit)"
+    assert processing.role_name("Akoestische gitaar") == "Akoestische gitaar"
+
+
+@pytest.mark.parametrize("field, before, after", [
+    ("stems_gain", 0.7, 0.5), ("stems_model", "htdemucs_ft", "fv4_sw"), ("shift_frames", 0, 12), (None, 0.7, 0.7),
+])
+def test_a_package_without_audio_never_borrows_stems_of_another_separation(beheer_client, field, before, after):
+    # Review 0.7.0, server #1: the song separated again (Redo: same audio, same cache key) and sent without audio.
+    # The stems online are the old separation's: borrowed, the new song file and manifest (gain, shift) would play
+    # them wrong. Refused; the same separation (None: nothing changed) still borrows them.
+    def with_value(value):
+        def change(name, j):
+            if name.endswith("manifest.json"):
+                if field == "shift_frames":
+                    j["alignment"]["shift_frames"] = value
+                else:
+                    j[field or "stems_gain"] = value
+        return change
+
+    upload(beheer_client, rewrite(package_bytes(), with_value(before)))
+    run_worker()
+    assert Package.objects.get().status == Package.Status.READY
+    upload(beheer_client, without_audio(rewrite(package_bytes(), with_value(after))))
+    run_worker()
+    p = Package.objects.latest("pk")
+    if field is None:
+        assert p.status == Package.Status.READY, p.error
+    else:
+        assert p.status == Package.Status.FAILED, field
+        assert p.error == ("'Rosanna': de sporen zijn opnieuw gescheiden: upload een volledig pakket (met audio)."), \
+            p.error
 
 
 def test_a_package_without_audio_is_marked_and_not_offered_for_the_desktop(beheer_client):

@@ -236,7 +236,7 @@ pub struct SongPlan {
     pub id: String,
     /// Show number.
     pub number: Option<u32>,
-    /// "06. Piano Man — Billy Joel".
+    /// "06. Trage Wals — Testartiest".
     pub label: String,
     /// Why it cannot go in ("niet gevonden", "audio niet gevonden"); `None` = it can.
     pub problem: Option<String>,
@@ -676,7 +676,7 @@ fn write_zip(
         }
     };
 
-    // Folder names: "06 Piano Man", unique.
+    // Folder names: "06 Trage Wals", unique.
     let mut taken = HashSet::new();
     let mut show = req.show.clone();
     show.songs.retain(|s| songs.iter().any(|p| p.id == s.id));
