@@ -290,7 +290,9 @@ fn six_stems_with_the_parts_open_fit_a_full_hd_window_and_the_smallest() {
 }
 
 /// Fix 0.7 F2.3 and F2.5: a soloed part is a solo of its strip everywhere (the mini window, K2's automatic
-/// choice); both parts muted, the strip is silent: dimmed, and the mini window says so.
+/// choice); both parts muted, the strip is silent: dimmed, and the mini window says so. Unix only: the mini window
+/// (`ui::remote`) is (the Windows CI of 0.7.0 failed to compile it).
+#[cfg(unix)]
 #[test]
 fn the_parts_count_for_their_strip_in_the_mini_window_and_k2() {
     let mut t = six(1600.0, 1000.0);
