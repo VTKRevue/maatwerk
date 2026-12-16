@@ -26,6 +26,7 @@ class FakeResponse:
 def _fresh(settings, tmp_path, monkeypatch):
     settings.DATA_DIR = tmp_path / "data"
     settings.DATA_DIR.mkdir()
+    settings.UPDATE_DIR = tmp_path / "update"  # (Beheer → Versie: tests/test_versie.py makes its folders)
     # Never GitHub from the tests (Beheer → Versie, the notice on Pakketten): no releases, unless a test says so.
     updates.forget()
     monkeypatch.setattr(updates, "_get", lambda: FakeResponse([]))

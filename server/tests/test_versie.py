@@ -1,5 +1,6 @@
-"""Beheer → Versie: the app asks for an update with a file, deploy/update.sh on the server does it (core.updates);
-which releases there are comes from GitHub's API (faked here)."""
+"""Beheer → Versie: the app asks for an update with an empty file in UPDATE_DIR/request/, deploy/update.sh on the
+server does it and answers in UPDATE_DIR/status/ (core.updates); which releases there are comes from GitHub's API
+(faked here)."""
 
 import datetime as dt
 import json
@@ -60,7 +61,16 @@ def running(settings, tmp_path, db):
 
 @pytest.fixture
 def folder(settings):
-    path = settings.DATA_DIR / "update"
+    """UPDATE_DIR/status/: where the server answers (read only for the app)."""
+    path = settings.UPDATE_DIR / "status"
+    path.mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def asked(settings, folder):
+    """UPDATE_DIR/request/: where the app asks."""
+    path = settings.UPDATE_DIR / "request"
     path.mkdir()
     return path
 
@@ -199,25 +209,58 @@ def test_the_run_on_the_page(beheer_client, github, running, folder):
     assert "Bijwerken naar v0.7.3</button>" not in page
 
 
-def test_asked_then_no_answer_then_withdrawn(beheer_client, github, running, folder):
-    write(folder / "request", "v0.7.3\n")
+def test_asked_then_no_answer_then_withdrawn(beheer_client, github, running, asked):
+    write(asked / updates.REQUEST, "")
     s = updates.status()
     assert s.busy and s.waiting and not s.no_answer and s.asked_tag == "v0.7.3"
     page = beheer_client.get("/beheer/versie/").content.decode()
     assert "Bijwerken naar v0.7.3 gevraagd om" in page and "data-poll" in page
 
-    write(folder / "request", "v0.7.3\n", ago=dt.timedelta(minutes=2))  # nothing on the server picks it up
+    write(asked / updates.REQUEST, "", ago=dt.timedelta(minutes=2))  # nothing on the server picks it up
     page = beheer_client.get("/beheer/versie/").content.decode()
-    assert "Geen antwoord van de server." in page and "data-poll" not in page
+    assert "Geen antwoord van de server." in page and "Bijwerken naar v0.7.3 werd gevraagd" in page
+    assert "data-poll" not in page
     assert beheer_client.post("/beheer/versie/intrekken/").status_code == 302
-    assert not (folder / "request").exists()
+    assert os.listdir(asked) == []
     assert AuditLog.objects.filter(action="bijwerken", text__contains="ingetrokken").exists()
 
 
-def test_withdraw_only_without_answer(beheer_client, github, running, folder):
-    write(folder / "request", "v0.7.3\n")
+def test_withdraw_only_without_answer(beheer_client, github, running, asked):
+    write(asked / updates.REQUEST, "")
     beheer_client.post("/beheer/versie/intrekken/")
-    assert (folder / "request").exists()
+    assert os.listdir(asked) == [updates.REQUEST]
+
+
+def test_withdrawing_empties_the_request_folder_without_following_links(beheer_client, github, running, asked,
+                                                                        tmp_path):
+    """Whatever lies in request/ (the server only looks whether it is empty): all of it goes, a link itself only."""
+    elsewhere = tmp_path / "elders"
+    elsewhere.mkdir()
+    (elsewhere / "blijft").write_text("x")
+    (asked / "map").mkdir()
+    (asked / "map" / "iets").write_text("x")
+    (asked / "link").symlink_to(elsewhere)
+    write(asked / updates.REQUEST, "", ago=dt.timedelta(minutes=2))
+    assert updates.status().no_answer
+    assert beheer_client.post("/beheer/versie/intrekken/").status_code == 302
+    assert os.listdir(asked) == [] and os.listdir(elsewhere) == ["blijft"]
+
+
+def test_the_oldest_request_counts_and_links_are_not_followed(running, asked, tmp_path):
+    (asked / "link").symlink_to(tmp_path / "nergens")  # dangling: only lstat can tell its time
+    os.utime(asked / "link", (1000, 1000), follow_symlinks=False)
+    write(asked / updates.REQUEST, "")
+    assert updates.status(fetch=False).asked_at == dt.datetime.fromtimestamp(1000, tz=dt.UTC)
+
+
+def test_the_key_does_not_depend_on_what_github_said(beheer_client, github, running, asked):
+    """Each gunicorn worker has its own cache of GitHub's answer: the polled key must be the same in all of them,
+    else the page reloads for nothing."""
+    write(asked / updates.REQUEST, "")
+    page = beheer_client.get("/beheer/versie/").content.decode()
+    updates.forget()  # another process, which has not asked GitHub yet
+    polled = beheer_client.get("/beheer/versie/status/").json()
+    assert polled["waiting"] and f'data-key="{polled["key"]}"' in page
 
 
 def test_the_page_polls_a_key_that_changes(beheer_client, github, running, folder, settings):
@@ -247,72 +290,89 @@ def test_the_start_page_says_when_a_newer_version_exists(beheer_client, github, 
 
 # --- Asking ----------------------------------------------------------------------------------------------------------
 
-def test_bijwerken_asks_for_the_newest_once(beheer_client, github, running, folder):
+def test_bijwerken_asks_for_the_newest_once(beheer_client, github, running, asked, folder):
     assert beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}).status_code == 302
-    assert (folder / "request").read_text() == "v0.7.3\n"
+    assert os.listdir(asked) == [updates.REQUEST] and (asked / updates.REQUEST).read_bytes() == b""  # it says nothing
+    assert os.listdir(folder) == []  # the app never writes where the server answers
+    page = beheer_client.get("/beheer/versie/").content.decode()
+    assert "Bijwerken naar v0.7.3 gevraagd om" in page and "data-poll" in page
     beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"})
     assert list(AuditLog.objects.filter(action="bijwerken").values_list("text", flat=True)) == [
         "Bijwerken naar v0.7.3 gevraagd."]
 
 
-def test_the_request_appears_whole(beheer_client, github, running, folder, monkeypatch):
-    """The server starts as soon as `request` exists: it must never see it empty or half written."""
-    seen, real_link = [], os.link
-
-    def link(aside, request):
-        seen.append((Path(aside).parent, Path(aside).read_text(), Path(request).name))
-        if len(seen) == 2:
-            Path(request).write_text("v0.7.2\n")  # someone else was first
-        real_link(aside, request)
-
-    monkeypatch.setattr(updates.os, "link", link)
-    beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"})
-    assert seen == [(folder, "v0.7.3\n", "request")] and os.listdir(folder) == ["request"]  # nothing left aside
-
-    (folder / "request").unlink()
+def test_the_request_is_made_exclusively(github, running, asked, tmp_path, monkeypatch):
+    """Someone was first between the check and the request, or a link lies there: never written through."""
+    target = tmp_path / "doel"
+    (asked / updates.REQUEST).symlink_to(target)
+    monkeypatch.setattr(updates, "_asked", lambda: None)  # it looked empty a moment ago
     assert updates.ask_update(None, "v0.7.3") == "Er loopt al een update."
-    assert (folder / "request").read_text() == "v0.7.2\n" and os.listdir(folder) == ["request"]
+    assert not target.exists() and (asked / updates.REQUEST).is_symlink()
+    (asked / updates.REQUEST).unlink()
+    (asked / updates.REQUEST).write_text("")
+    assert updates.ask_update(None, "v0.7.3") == "Er loopt al een update."
 
 
 @pytest.mark.parametrize("tag", ["v0.7.2", "v0.7.1", "v9.9.9", "v0.7.3\nrm -rf /", "../v0.7.3", "", "0.7.3"])
-def test_bijwerken_only_to_the_newest_release(beheer_client, github, running, folder, tag):
+def test_bijwerken_only_to_the_newest_release(beheer_client, github, running, asked, tag):
     r = beheer_client.post("/beheer/versie/bijwerken/", {"tag": tag}, follow=True)
-    assert not (folder / "request").exists()
+    assert os.listdir(asked) == []
     assert "Die versie kan niet (meer)" in r.content.decode()
 
 
-def test_bijwerken_not_when_nothing_is_newer(beheer_client, github, running, folder):
+def test_bijwerken_not_when_nothing_is_newer(beheer_client, github, running, asked):
     github.answer = [release("0.7.1")]
     beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.1"})
-    assert not (folder / "request").exists()
+    assert os.listdir(asked) == []
 
 
-def test_bijwerken_not_while_busy(beheer_client, github, running, folder):
+def test_bijwerken_not_while_busy(beheer_client, github, running, folder, asked):
     write(folder / "status", f"state=busy\nstarted={iso(dt.timedelta(minutes=1))}\ntag=v0.7.2\n")
     r = beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}, follow=True)
-    assert not (folder / "request").exists() and "Er loopt al een update." in r.content.decode()
+    assert os.listdir(asked) == [] and "Er loopt al een update." in r.content.decode()
 
 
 @pytest.mark.parametrize("state", [Package.Status.WAITING, Package.Status.BUSY])
-def test_bijwerken_not_while_a_package_is_processed(beheer_client, github, running, folder, state):
+def test_bijwerken_not_while_a_package_is_processed(beheer_client, github, running, asked, state):
     Package.objects.create(name="r.maatwerkpakket", status=state)
     page = beheer_client.get("/beheer/versie/").content.decode()
     assert "<button class=\"primary\" disabled>Bijwerken naar v0.7.3</button>" in page
     r = beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}, follow=True)
-    assert not (folder / "request").exists() and "Er wordt nog een pakket verwerkt" in r.content.decode()
+    assert os.listdir(asked) == [] and "Er wordt nog een pakket verwerkt" in r.content.decode()
 
     Package.objects.update(status=Package.Status.READY)
     beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"})
-    assert (folder / "request").exists()
+    assert os.listdir(asked) == [updates.REQUEST]
 
 
-def test_a_folder_that_is_not_ours_says_so(beheer_client, github, running, folder):
-    folder.chmod(0o500)
+def test_a_folder_that_is_not_ours_says_so(beheer_client, github, running, asked):
+    asked.chmod(0o500)
     try:
         r = beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}, follow=True)
     finally:
-        folder.chmod(0o700)
-    assert "kan niet schrijven in data/update/" in r.content.decode()
+        asked.chmod(0o700)
+    assert "kan niet schrijven in /update/request" in r.content.decode() and os.listdir(asked) == []
+
+
+def test_without_the_mounted_folders_it_says_so(beheer_client, github, running, settings):
+    """Not mounted (install-updater.sh not run): the app makes nothing itself, which no one on the server would see."""
+    r = beheer_client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}, follow=True)
+    assert "kan niet schrijven in /update/request" in r.content.decode()
+    assert not settings.UPDATE_DIR.exists() and updates.status().run is None
+
+
+def test_the_answer_is_read_from_update_dir_status_only(running, asked, folder, settings):
+    """Not from request/ (the app's own), nor from 0.7.2's data/update/."""
+    line = f"state=failed\nstarted={iso(dt.timedelta(minutes=3))}\nfinished={iso(dt.timedelta(0))}\ntag=v0.7.3\n"
+    (settings.DATA_DIR / "update").mkdir()
+    for elsewhere in (asked, settings.DATA_DIR / "update"):
+        write(elsewhere / "status", line)
+        write(elsewhere / "update.log", "elders")
+    assert updates.status(fetch=False).run is None
+    write(folder / "status", line)
+    write(folder / "update.log", "hier")
+    run = updates.status(fetch=False).run
+    assert run.state == "failed" and run.log == "hier"
 
 
 # --- Who ---------------------------------------------------------------------------------------------------------------
@@ -321,8 +381,8 @@ URLS = ["/beheer/versie/", "/beheer/versie/status/"]
 POSTS = ["/beheer/versie/bijwerken/", "/beheer/versie/intrekken/"]
 
 
-def test_versie_is_for_beheerders_only(client, make_user, github, running, folder):
-    write(folder / "request", "v0.7.3\n", ago=dt.timedelta(minutes=5))
+def test_versie_is_for_beheerders_only(client, make_user, github, running, asked):
+    write(asked / updates.REQUEST, "", ago=dt.timedelta(minutes=5))
     for url in URLS + POSTS:  # not logged in: to the login
         r = client.post(url, {"tag": "v0.7.3"}) if url in POSTS else client.get(url)
         assert r.status_code == 302 and r["Location"].startswith("/login/"), url
@@ -332,18 +392,18 @@ def test_versie_is_for_beheerders_only(client, make_user, github, running, folde
     for url in POSTS:
         assert client.post(url, {"tag": "v0.7.3"}).status_code == 403, url
     assert "Versie</a>" not in client.get("/mijn-gegevens/").content.decode()
-    assert (folder / "request").exists() and not AuditLog.objects.filter(action="bijwerken").exists()
+    assert os.listdir(asked) == [updates.REQUEST] and not AuditLog.objects.filter(action="bijwerken").exists()
 
 
-def test_bijwerken_needs_the_csrf_token(beheerder, github, running, folder):
+def test_bijwerken_needs_the_csrf_token(beheerder, github, running, asked):
     client = Client(enforce_csrf_checks=True)
     client.force_login(beheerder)
     assert client.post("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}).status_code == 403
-    assert not (folder / "request").exists()
+    assert os.listdir(asked) == []
     page = client.get("/beheer/versie/").content.decode()
     assert 'name="csrfmiddlewaretoken"' in page
 
 
-def test_get_does_not_ask(beheer_client, github, running, folder):
+def test_get_does_not_ask(beheer_client, github, running, asked):
     assert beheer_client.get("/beheer/versie/bijwerken/", {"tag": "v0.7.3"}).status_code == 405
-    assert not (folder / "request").exists()
+    assert os.listdir(asked) == []

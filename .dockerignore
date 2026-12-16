@@ -4,6 +4,7 @@
 !Cargo.toml
 !server
 server/data
+server/update
 server/.env
 server/web
 server/staticfiles

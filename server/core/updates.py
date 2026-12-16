@@ -1,8 +1,10 @@
 """Beheer → Versie: bijwerken to a newer release from Beheer (beheerders), as Shiften's Beheer → Versie.
 
-The app never touches git or Docker: it can only ask, by dropping a file in DATA_DIR/update/. On the server, a systemd
-path unit (deploy/install-updater.sh) then runs `deploy/update.sh --if-asked`, which installs that release exactly as
-by hand (backup, rollback) and writes back how it went. The files are described at the top of that script.
+The app never touches git or Docker: it can only ask, with an empty file in UPDATE_DIR/request/ (no content: the
+server decides which release, the newest published one if it is newer than what runs). On the server, a systemd path
+unit (deploy/install-updater.sh) then runs `deploy/update.sh --if-asked`, which installs it exactly as by hand
+(backup, rollback) and writes back how it went in UPDATE_DIR/status/, which the app can only read. The folders are
+described at the top of that script.
 
 Which releases there are, and their text, comes from GitHub's API (unauthenticated, cached, with a timeout): a release
 counts once its browser version is attached, the same rule as update.sh's `published`. When GitHub cannot be asked,
@@ -11,9 +13,10 @@ the page says so and the rest of Beheer works as before."""
 import datetime as dt
 import os
 import re
-import tempfile
+import shutil
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import requests
 from django.conf import settings
@@ -35,9 +38,12 @@ LIMITED = (403, 429)
 #: An update asked for and still lying there after this long: nothing on the server picks it up.
 NO_ANSWER = dt.timedelta(seconds=30)
 #: Busy for longer than an update can take: it was stopped (a reboot, say). The service has no time limit of its own;
-#: update.sh's steps have one: about an hour together (published 1 min, fetch 5, build 30, the worker 15, up and
+#: update.sh's steps have one: about 2 h together (published 1 min, fetch 2 × 5, which release runs 2 × 1, the build
+#: and on the way back the previous one's 2 × 30, the worker 15, the database copy and putting it back 2 × 10, up and
 #: back 2 × 5, plus their seconds), twice when an update by hand runs first (tests/test_update_sh.py checks it).
-STOPPED = dt.timedelta(hours=2, minutes=30)
+STOPPED = dt.timedelta(hours=4)
+#: The app's request: an empty file in UPDATE_DIR/request/ (the server looks only whether that folder is empty).
+REQUEST = "bijwerken"
 LOG_LINES = 80
 MAX_TEXT = 5000
 
@@ -81,7 +87,6 @@ class Status:
     releases: list[Release] | None  # published, newest first; None when GitHub could not be asked
     check_failed: str
     asked_at: dt.datetime | None  # an update asked for, not started yet
-    asked_tag: str
     run: Run | None
     processing: int  # packages being processed or waiting for the worker
     now: dt.datetime
@@ -118,6 +123,11 @@ class Status:
         return newer[0] if newer else None
 
     @property
+    def asked_tag(self) -> str:
+        """The release an update asked for will be, as far as the app knows (the server takes the newest then)."""
+        return self.target.tag if self.target else ""
+
+    @property
     def busy(self) -> bool:
         return bool(self.asked_at) or bool(self.run and self.run.state == "busy")
 
@@ -134,7 +144,7 @@ class Status:
     def key(self) -> str:
         """Changes when the page would show something else (the page polls it while waiting)."""
         run = self.run
-        return "|".join([self.version, self.commit, self.asked_tag if self.asked_at else "", str(self.no_answer),
+        return "|".join([self.version, self.commit, str(bool(self.asked_at)), str(self.no_answer),
                          run.state if run else "", run.started.isoformat() if run and run.started else ""])
 
 
@@ -143,8 +153,12 @@ def number(text: str) -> tuple[int, int, int] | None:
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
-def folder():
-    return settings.DATA_DIR / "update"
+def request_folder():
+    return settings.UPDATE_DIR / "request"
+
+
+def status_folder():
+    return settings.UPDATE_DIR / "status"
 
 
 # --- GitHub --------------------------------------------------------------------------------------------------------
@@ -222,13 +236,10 @@ def status(fetch: bool = True) -> Status:
     from library.models import Package
 
     now = timezone.now()
-    path = folder()
     found, error = releases(fetch)
-    asked = _read(path / "request").strip()
     return Status(
         version=version.web_version(), commit=settings.GIT_COMMIT, releases=found, check_failed=error,
-        asked_at=_mtime(path / "request"), asked_tag=asked if TAG.fullmatch(asked) else "",
-        run=_run(path, now),
+        asked_at=_asked(), run=_run(status_folder(), now),
         processing=Package.objects.filter(status__in=[Package.Status.WAITING, Package.Status.BUSY]).count(),
         now=now,
     )
@@ -244,8 +255,8 @@ def newer_release() -> Release | None:
 
 
 def ask_update(actor, tag: str) -> str:
-    """Asks the server to update to `tag`: "" when asked, else why not. May raise OSError (the folder isn't ours,
-    see deploy/install-updater.sh)."""
+    """Asks the server to update (`tag`: what the page offered, the newest release): "" when asked, else why not.
+    May raise OSError (no folder, or not ours: see deploy/install-updater.sh)."""
     now = status()
     if now.busy:
         return "Er loopt al een update."
@@ -254,18 +265,12 @@ def ask_update(actor, tag: str) -> str:
     target = now.target
     if target is None or tag != target.tag:
         return "Die versie kan niet (meer). Kijk de lijst hieronder opnieuw na."
-    folder().mkdir(exist_ok=True)
-    # Whole or not at all: the server's path unit starts as soon as `request` exists, so it appears with its line
-    # (written aside, then linked in; a link never replaces a request that is there).
-    fd, aside = tempfile.mkstemp(dir=folder(), prefix=".request-")
+    # Empty, and only when it is not there yet (O_EXCL: also not through a link). Not made when the folder is missing:
+    # then nothing on the server would see it.
     try:
-        with os.fdopen(fd, "w") as file:
-            file.write(f"{target.tag}\n")
-        os.link(aside, folder() / "request")
+        os.close(os.open(request_folder() / REQUEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644))
     except FileExistsError:
         return "Er loopt al een update."
-    finally:
-        os.unlink(aside)
     audit(actor, "bijwerken", f"Bijwerken naar {target.tag} gevraagd.")
     return ""
 
@@ -275,8 +280,16 @@ def withdraw(actor) -> bool:
     now = status(fetch=False)
     if not now.no_answer:
         return False
-    (folder() / "request").unlink(missing_ok=True)
-    audit(actor, "bijwerken", f"Bijwerken naar {now.asked_tag or '?'} ingetrokken: geen antwoord van de server.")
+    try:
+        with os.scandir(request_folder()) as entries:
+            for entry in list(entries):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                else:
+                    Path(entry.path).unlink(missing_ok=True)
+    except OSError:
+        pass  # (emptied meanwhile; what is left, the page shows)
+    audit(actor, "bijwerken", "Bijwerken ingetrokken: geen antwoord van de server.")
     return True
 
 
@@ -303,11 +316,19 @@ def _moment(text) -> dt.datetime | None:
     return moment
 
 
-def _mtime(path) -> dt.datetime | None:
+def _asked() -> dt.datetime | None:
+    """When the oldest request in request/ was made; None when it is empty (or missing). Never follows a link."""
+    times = []
     try:
-        return dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
+        with os.scandir(request_folder()) as entries:
+            for entry in entries:
+                try:
+                    times.append(entry.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    pass  # (removed meanwhile)
     except OSError:
         return None
+    return dt.datetime.fromtimestamp(min(times), tz=dt.UTC) if times else None
 
 
 def _read(path) -> str:

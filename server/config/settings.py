@@ -152,6 +152,9 @@ WORKER_DAILY_JOBS = True
 DISK_RESERVE = int(env("DISK_RESERVE_MB", "2000")) * 1024 * 1024
 
 GIT_COMMIT = env("GIT_COMMIT")
+# Beheer → Versie (core.updates): request/ (the app asks there) and status/ (read only: the host answers there),
+# mounted by compose.yml from server/update/.
+UPDATE_DIR = Path(env("UPDATE_DIR", "/update"))
 
 DATABASES = {
     "default": {

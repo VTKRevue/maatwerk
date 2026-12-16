@@ -110,29 +110,60 @@ webapp passen bij elkaar. Het script neemt de nieuwste tag waarvan de release al
 image (lukt dat niet, dan blijft de vorige versie gewoon draaien). Wordt er nog een pakket verwerkt, dan wacht het
 daarna tot de worker klaar is (hoogstens 15 minuten; daarna gaat het toch verder en begint de worker dat pakket na de
 update opnieuw). Vlak voor het de nieuwe versie start, bewaart het de database in `data/backup/` (30 dagen, de twee
-nieuwste altijd), en zet het de vorige versie met die kopie terug als de nieuwe niet gezond opstart. Werk de server
-bij vóór je een pakket van een nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7. Er loopt altijd
-maar één update tegelijk.
+nieuwste altijd), en zet het de vorige versie met die kopie terug als de nieuwe niet gezond opstart. Die kopieën
+maakt het in een container, als de app: het script zelf raakt geen bestand in `data/` aan. Werk de server bij vóór je
+een pakket van een nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7. Er loopt altijd maar één update
+tegelijk.
 
 **Vanuit Beheer → Versie** (beheerders): de pagina toont welke versie draait, de nieuwste release en de releasetekst
-van elke nieuwere, met een knop **Bijwerken naar vX.Y.Z**. De app zelf krijgt nooit git of Docker: ze legt enkel een
-vraag in `data/update/request`, en een systemd-unit op de server voert `update.sh --if-asked` uit. Eén keer
-installeren, als root:
+van elke nieuwere, met een knop **Bijwerken naar vX.Y.Z**. De app zelf krijgt nooit git of Docker: ze kan enkel
+vragen, met een leeg bestand in `server/update/request/` (in de container `/update/request`). Een systemd-unit op de
+server ziet dat die map niet leeg is en voert `update.sh --if-asked` uit. Eén keer installeren, als root (en opnieuw
+na een update die dit script verandert, zoals 0.7.3):
 
 ```bash
-sudo server/deploy/install-updater.sh     # maatwerk-update.path en maatwerk-update.service
+sudo server/deploy/install-updater.sh     # server/update/, maatwerk-update.path en maatwerk-update.service
 journalctl -fu maatwerk-update            # volgen
 ```
 
-Het script neemt enkel een tag `vX.Y.Z` aan die nieuwer is dan wat draait en waarvan de release de browserversie
-heeft (al de rest wordt geweigerd en gelogd; terug naar een oudere versie kan enkel met de hand), en werkt bij als de
-eigenaar van de map, net zoals met de hand: dezelfde back-up en hetzelfde terugzetten. In `data/update/` leest en
-schrijft root niets zelf: dat doet het als de eigenaar van `data/` (uid 10001, met `setpriv`).
-Hoe het ging (bezig, bijgewerkt, mislukt) en het logboek staan in `data/update/status` en `data/update/update.log`;
-Beheer → Versie toont ze. Geheimen heeft het niet nodig. Zegt de pagina "Geen antwoord van de server", dan draait de
-unit niet (`systemctl status maatwerk-update.path`). Ongedaan maken:
-`sudo systemctl disable --now maatwerk-update.path && sudo rm /etc/systemd/system/maatwerk-update.*`.
-Een server op 0.7.1 of ouder kent `--if-asked` nog niet: werk die één keer met de hand bij en installeer dan de unit.
+De vraag zegt niets: welke versie het wordt, beslist de server zelf. Hij neemt de nieuwste release waarvan de
+browserversie er al is, en enkel als die nieuwer is dan wat draait (anders: "Je hebt de nieuwste versie al"; terug
+naar een oudere versie kan enkel met de hand). Kwam er sinds de pagina nog een nieuwere bij, dan neemt hij die; het
+logboek zegt welke. Hij werkt bij als de eigenaar van de map, net zoals met de hand: dezelfde back-up en hetzelfde
+terugzetten. Root leest nooit wat de app schreef: van `server/update/request/` kijkt het script enkel of de map leeg
+is, en maakt ze leeg. Hoe het ging (bezig, bijgewerkt, mislukt) en het logboek schrijft het in `server/update/status/`
+(`status`, `update.log`), dat de app enkel kan lezen; Beheer → Versie toont ze. Geheimen heeft het niet nodig.
+
+- `server/update/` is van de eigenaar van de map en zit niet in de container; `request/` is van de app (uid 10001),
+  `status/` van de eigenaar. `install-updater.sh` maakt ze zo (ook als `docker compose up` ze al als root maakte).
+- **De eigenaar van de map vertrouw je als root**: hij zit in de groep `docker` (dus kan hij al alles als root), en
+  root voert zijn `update.sh` uit. Geef de map enkel aan zo iemand, en sluit ze voor de andere accounts op de server
+  (`chmod 750 maatwerk`: daar staan `.env` en de data).
+- Geen account op de server mag uid 10001 hebben (`getent passwd 10001` geeft niets): dat account zou de bestanden
+  van de app bezitten (`data/`, `server/update/request/`).
+- Zegt de pagina "Geen antwoord van de server", dan draait de unit niet (`systemctl status maatwerk-update.path`).
+  Zegt ze "kan niet schrijven in /update/request", dan ontbreken de mappen of zijn ze niet van de app: voer
+  `install-updater.sh` (opnieuw) uit.
+- Ongedaan maken: `sudo systemctl disable --now maatwerk-update.path && sudo rm /etc/systemd/system/maatwerk-update.*`.
+- Een server op 0.7.1 of ouder kent `--if-asked` nog niet: werk die één keer met de hand bij en installeer dan de unit.
+- **Van 0.7.2 naar 0.7.3**: met de hand, en zet eerst de unit van 0.7.2 stil (dan komt de knop er niet tussen):
+  ```bash
+  sudo systemctl stop maatwerk-update.path
+  cd maatwerk/server
+  docker compose exec web sh -c 'cd /data/backup 2>/dev/null || exit 0; ls \
+    | grep -E "^maatwerk-[0-9]{8}-[0-9]{6}-.*\.sqlite3$" | sort -r \
+    | awk -v grens="maatwerk-$(date -d "29 days ago" +%Y%m%d-%H%M%S)" "NR > 9 || (NR > 1 && \$0 < grens)" \
+    | while IFS= read -r f; do rm -f -- "$f"; done'   # eenmalig: zie hieronder
+  deploy/update.sh
+  sudo deploy/install-updater.sh       # opnieuw: 0.7.3 vraagt via andere mappen (en start de unit weer)
+  ```
+  Die update loopt nog met de code van 0.7.2, en die kuist de update-kopieën in `data/backup/` op de host op, waar
+  ze geen rechten heeft: zijn er meer dan tien, of één ouder dan 30 dagen die niet de nieuwste is, dan stopt ze na
+  "Database bewaard" met "Permission denied". Het commando in de container kuist ze vooraf op, als de app: de
+  nieuwste blijft altijd, daarnaast hoogstens acht van minder dan 29 dagen oud (een dag marge). Zo valt er voor 0.7.2
+  niets op te kuisen; de nachtelijke kopieën raakt het niet. Drukte je toch op de knop in 0.7.2: dat werkt of
+  mislukt zonder schade, maar installeer de unit daarna hoe dan ook opnieuw. De map `data/update/` van 0.7.2
+  gebruikt niets meer; weg ermee (als de app, zoals alles in `data/`): `docker compose exec web rm -rf /data/update`.
 
 **Na de update naar 0.7.0** moet het eerste
 pakket van een show een volledig pakket zijn (met audio): de pakketten van vóór de update blijven hun eigen
@@ -151,16 +182,23 @@ bestanden serveren tot ze verdwijnen, maar een pakket "zonder audio" kan er niet
   ernaast in `data/packages/` en zitten er niet in). Deze kopieën staan op dezelfde schijf: ze zijn voor "een update
   of een fout ging mis", de maandelijkse back-up van de hele server blijft nodig.
 
-**Terugzetten** (alles sinds die kopie gaat verloren):
+**Terugzetten** (alles sinds die kopie gaat verloren), in een container als de app (`data/` is van uid 10001):
 
 ```bash
 cd maatwerk/server
 docker compose stop web worker
-cp -p data/maatwerk.sqlite3 data/maatwerk-kapot.sqlite3  # voor de zekerheid
-cp -p data/backup/nacht-20270314.sqlite3 data/maatwerk.sqlite3
-rm -f data/maatwerk.sqlite3-wal data/maatwerk.sqlite3-shm
+docker compose run --rm --no-deps --entrypoint sh web -c 'cd /data \
+  && cp -p maatwerk.sqlite3 maatwerk-kapot.sqlite3 \
+  && { [ ! -e maatwerk.sqlite3-wal ] || cp -p maatwerk.sqlite3-wal maatwerk-kapot.sqlite3-wal; } \
+  && cp backup/nacht-20270314.sqlite3 maatwerk.sqlite3.terug \
+  && rm -f maatwerk.sqlite3-wal maatwerk.sqlite3-shm \
+  && mv maatwerk.sqlite3.terug maatwerk.sqlite3'
 docker compose start web worker
 ```
+
+De eerste twee `cp` zijn voor de zekerheid: `maatwerk-kapot.sqlite3` met zijn `-wal` (daar staat wat nog niet in de
+databank zelf zit) is de stand van vlak ervoor. Een verkeerde naam van de kopie verandert niets: die komt eerst
+naast de databank, en pas dan gaan `-wal` en `-shm` weg.
 
 Na het terugzetten staan ieders eigen gegevens (kopieën van nummers, EQ-presets, …) op de stand van die kopie. Wat
 iemand sindsdien aan een bestaand item veranderde, gaat niet verloren: zijn browser ziet dat de server terugging

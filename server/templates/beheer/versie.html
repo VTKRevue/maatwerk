@@ -32,12 +32,12 @@
   {% if s.no_answer %}
   <div class="card">
     <p class="status-mislukt" style="margin-top:0">Geen antwoord van de server.</p>
-    <p class="muted">Bijwerken naar {{ s.asked_tag|default:"?" }} werd gevraagd om {{ s.asked_at|date:"H:i" }}, maar niets op de server nam het op.
+    <p class="muted">Bijwerken{% if s.asked_tag %} naar {{ s.asked_tag }}{% endif %} werd gevraagd om {{ s.asked_at|date:"H:i" }}, maar niets op de server nam het op.
     Draait <code>server/deploy/install-updater.sh</code> op de server? Zie <code>server/README.md</code>, Bijwerken.</p>
     <form method="post" action="{% url 'beheer_intrekken' %}">{% csrf_token %}<button>Vraag intrekken</button></form>
   </div>
   {% else %}
-  <p class="status-wachtend"><b>Bijwerken naar {{ s.asked_tag }} gevraagd om {{ s.asked_at|date:"H:i" }}…</b></p>
+  <p class="status-wachtend"><b>Bijwerken{% if s.asked_tag %} naar {{ s.asked_tag }}{% endif %} gevraagd om {{ s.asked_at|date:"H:i" }}…</b></p>
   {% endif %}
 {% elif s.busy %}{# the run below says so #}
 {% elif s.target %}

@@ -17,8 +17,17 @@ services:
     logging: &logging
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
+    # The app runs as uid 10001 (server/Dockerfile) and needs no privilege: no capabilities, no setuid, a bound on
+    # processes (gunicorn, the worker's ffmpeg). No memory limit: a big package needs what it needs.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
     volumes:
       - ./data:/data  # the database, the packages and the shows, next to this file
+      # Beheer → Versie (core/updates.py): the app asks in request/ and reads the answer in status/, which only the
+      # host writes (deploy/update.sh --if-asked). deploy/install-updater.sh makes them.
+      - ./update/request:/update/request
+      - ./update/status:/update/status:ro
     ports:
       - "8007:8000"
     healthcheck:
@@ -36,6 +45,9 @@ services:
     init: true
     env_file: .env
     logging: *logging
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
     environment:
       SKIP_MIGRATE: "1"
     cpus: 2

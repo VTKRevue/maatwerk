@@ -30,7 +30,7 @@ def bijwerken(request):
     try:
         why = updates.ask_update(request.user, request.POST.get("tag", ""))
     except OSError:
-        why = "De app kan niet schrijven in data/update/. Zie server/README.md, Bijwerken."
+        why = "De app kan niet schrijven in /update/request. Zie server/README.md, Bijwerken."
     if why:
         messages.error(request, why)
     return redirect("beheer_versie")

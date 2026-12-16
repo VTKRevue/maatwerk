@@ -61,7 +61,8 @@ def test_the_newest_fourteen_stay_and_update_sh_copies_are_left_alone():
 
 def test_update_sh_prunes_only_its_own_copies():
     script = (settings.BASE_DIR / "deploy" / "update.sh").read_text()
-    assert "-name 'maatwerk-*.sqlite3'" in script and "nacht-" not in script  # and tests/test_update_sh.py
+    # (DB_COPY's pattern; tests/test_update_sh.py runs it)
+    assert r're.fullmatch(r"maatwerk-[0-9]{8}-[0-9]{6}-.*\.sqlite3"' in script and "nacht-" not in script
     assert not backup.PREFIX.startswith("maatwerk")
 
 
