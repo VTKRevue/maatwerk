@@ -1,0 +1,83 @@
+/* The top bar of the server's pages and the help page, the same as the app's start screen
+   (DESIGN "Changes after 0.7.3: one top bar"; the app: crates/maatwerk/src/ui/web_bar.rs). One file for both:
+   the server renders the markup in server/templates/_bar.html, the help page builds it with bar.js.
+   Everything is under .mwb (the pages' own CSS stays theirs). The font: Inter Regular, subset to Latin
+   (inter-latin.woff2, SIL OFL 1.1: Inter-OFL.txt), the app's font. */
+@font-face { font-family: "Maatwerk Inter"; src: url(inter-latin.woff2) format("woff2"); font-weight: 400;
+             font-style: normal; font-display: swap; }
+
+.mwb { box-sizing: border-box; display: flex; align-items: center; height: 64px; padding: 0 17px; margin: 0;
+       background: #171a1e; border: solid #2a2f35; border-width: 1px 0; white-space: nowrap; overflow: visible;
+       font: 400 13.5px/normal "Maatwerk Inter", Inter, system-ui, sans-serif; color: #c3cad3; position: relative;
+       z-index: 10; -webkit-font-smoothing: antialiased;
+       text-rendering: geometricPrecision; /* exact advances, as egui (Chromium on Linux rounds them otherwise) */ }
+.mwb *, .mwb *::before, .mwb *::after { box-sizing: border-box; }
+.mwb a, .mwb a:hover { text-decoration: none; }
+
+/* The logo and "Maatwerk": a link to the app. */
+.mwb-brand { display: flex; align-items: center; gap: 8px; height: 28px; color: #e8eaed; cursor: pointer;
+             flex: none; border-radius: 7px; }
+.mwb-brand:hover, .mwb-brand:focus-visible { color: #e8eaed; text-decoration: none; }
+.mwb-brand:focus-visible { outline: 2px solid #6b5220; outline-offset: 2px; }
+.mwb-brand img { width: 22px; height: 22px; flex: none; display: block; }
+.mwb-word { font-size: 15px; }
+
+/* Items: links, the dropdowns' buttons. */
+.mwb-items { display: flex; align-items: center; gap: 4px; margin-left: 16px; min-width: 0; }
+.mwb-beheer { display: flex; align-items: center; gap: 4px; }
+.mwb-item { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 7px;
+            color: #c3cad3; background: transparent; cursor: pointer; list-style: none; user-select: none;
+            font: inherit; border: 0; outline: none; }
+.mwb-item::-webkit-details-marker { display: none; }
+.mwb-item:hover, .mwb-item:focus-visible { color: #e8eaed; background: #2a2f35; }
+.mwb-item.on, .mwb-menu.on > .mwb-item, .mwb-menu[open] > .mwb-item { color: #e8eaed; background: #1f2328; }
+.mwb-item.on:hover, .mwb-menu.on > .mwb-item:hover, .mwb-menu[open] > .mwb-item:hover { background: #2a2f35; }
+.mwb-caret { display: inline-block; width: 0; height: 0; margin-left: 6px; margin-top: 1px;
+             border-left: 3.5px solid transparent; border-right: 3.5px solid transparent;
+             border-top: 4px solid currentColor; }
+.mwb-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 6px;
+            border-radius: 9px; background: #2b2416; color: #f5a524; font-size: 12px; }
+
+/* A dropdown (<details>; bar.js closes it with Esc, a click outside or opening another). */
+.mwb-menu { position: relative; display: flex; }
+.mwb-pop { position: absolute; top: 32px; left: 0; min-width: 200px; padding: 4px; background: #171a1e;
+           border: 1px solid #343a41; border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+           display: flex; flex-direction: column; z-index: 20; }
+.mwb-pop a { display: flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 5px; color: #c3cad3;
+             cursor: pointer; outline: none; }
+.mwb-pop a:hover, .mwb-pop a:focus-visible { color: #e8eaed; background: #2a2f35; }
+.mwb-pop a.on { color: #e8eaed; background: #1f2328; }
+.mwb-pop a.on:hover { background: #2a2f35; }
+.mwb-pop hr { height: 9px; margin: 0; border: 0;
+              background: linear-gradient(#2a2f35, #2a2f35) center / 100% 1px no-repeat; }
+
+/* The right: "Mijn gegevens", the first name, "Uitloggen". */
+.mwb-right { display: flex; align-items: center; gap: 4px; margin-left: auto; padding-left: 8px; flex: none; }
+.mwb-name { display: block; max-width: 72px; margin: 0 4px; overflow: hidden; text-overflow: ellipsis;
+            color: #8a929c; line-height: 28px; }
+.mwb-logout { display: flex; margin: 0; }
+.mwb-logout button { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; margin: 0;
+                     border: 1px solid #343a41; border-radius: 7px; background: #1f2328; color: #c3cad3;
+                     font: inherit; cursor: pointer; outline: none; }
+.mwb-logout button:hover, .mwb-logout button:focus-visible { color: #e8eaed; background: #2a2f35;
+                                                             border-color: #4a5159; }
+
+/* The breakpoints: 1180 (the Beheer pages one by one, else "Beheer ▾"), 760 (the name and "Mijn gegevens";
+   below it tighter items, the count alone and a beheerder's bar without the word), 400 (the word). */
+.mwb-beheer-menu { display: none; }
+@media (max-width: 1179.98px) {
+  .mwb-beheer { display: none; }
+  .mwb-beheer-menu { display: flex; }
+}
+.mwb-n-short { display: none; }
+@media (max-width: 759.98px) {
+  .mwb-mijn, .mwb-name { display: none; }
+  .mwb-item { padding: 0 6px; }
+  .mwb-logout button { padding: 0 6px; }
+  .mwb-n-long { display: none; }
+  .mwb-n-short { display: inline; }
+  .mwb-beheerder .mwb-word { display: none; }
+}
+@media (max-width: 399.98px) {
+  .mwb-word { display: none; }
+}

@@ -97,17 +97,15 @@ fn query_pairs(search: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Drops a link's keys (`nummer`, `maat`, …) from the page's address (`history.replaceState`): a reload (a new
-/// version, another tab taking over) does not apply the link again; `show` and the test keys stay.
+/// Drops a link's keys (`nummer`, `maat`, …, and `melden`) from the page's address (`history.replaceState`): a
+/// reload (a new version, another tab taking over) does not apply the link again; `show` and the test keys stay.
 fn drop_link_from_address(window: &web_sys::Window) {
     let loc = window.location();
     let search = loc.search().unwrap_or_default();
-    let pairs = query_pairs(&search);
-    if !pairs.iter().any(|(k, _)| k == "nummer") {
+    let Some(kept) = maatwerk::web::link::without_link_keys(&query_pairs(&search)) else {
         return;
-    }
-    let rest: Vec<String> = (pairs.iter())
-        .filter(|(k, _)| !maatwerk::web::link::KEYS.contains(&k.as_str()))
+    };
+    let rest: Vec<String> = (kept.iter())
         .map(|(k, v)| {
             format!(
                 "{}={}",
@@ -337,6 +335,26 @@ pub fn mw_suspend(stolen: bool) {
     if let Some(rt) = rt {
         let _ = rt.audio.ctx.suspend();
     }
+}
+
+/// Opens the report dialog (`soort` = "probleem" or "idee"): `main.js`'s `window.__mwMelden`, called by the bar of
+/// a server page or the help page that this tab opened (`bar.js`), which then closes itself (DESIGN "Changes after
+/// 0.7.3: one top bar"). False for another value, and while the app does not run (the first moments of a reload,
+/// a start that stopped early): that page then goes to the app's `?melden=…` itself.
+#[wasm_bindgen]
+pub fn mw_melden(soort: &str) -> bool {
+    let Some(kind) = maatwerk::ui::melding::Kind::from_soort(soort) else {
+        return false;
+    };
+    let Some(rt) = RT.with(|r| r.borrow().clone()) else {
+        return false;
+    };
+    if rt.runner.borrow().is_none() {
+        return false;
+    }
+    let _ = rt.events.send(api::WebEvent::Melden(kind));
+    repaint(&rt);
+    true
 }
 
 /// Hands a panic to `main.js` (`window.__mwCrash`): after a panic the UI no longer runs (eframe stops it), so

@@ -93,7 +93,7 @@ cp -r -- "$ROOT/web/site/." "$MW_WEB_OUT/"
 # page; "./" is the page itself) and `build`, a hash of their content (a rebuild with the same version is new too).
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml)
 shell=(index.html main.js engine-worker.js output-worklet.js k2-worker.js mw_web.js mw_web_bg.wasm mw_web_engine.wasm
-       favicon.svg favicon.png)
+       favicon.svg favicon.png bar.css bar.js inter-latin.woff2)
 help=()
 if [[ -d "$ROOT/web/site/help" ]]; then
   mapfile -t help < <(cd "$ROOT/web/site" && find help -type f ! -name '.*' | LC_ALL=C sort)
@@ -117,7 +117,7 @@ echo "== staged in $MW_WEB_OUT"
 ls -l "$MW_WEB_OUT/mw_web_bg.wasm" "$MW_WEB_OUT/mw_web.js" "$MW_WEB_OUT/mw_web_engine.wasm"
 if [[ -n "${MW_WEB_BUNDLE:-}" ]]; then
   files=(index.html main.js engine-worker.js output-worklet.js k2-worker.js mw_web.js mw_web_bg.wasm mw_web_engine.wasm
-         favicon.svg favicon.png sw.js version.json)
+         favicon.svg favicon.png bar.css bar.js inter-latin.woff2 Inter-OFL.txt sw.js version.json)
   # The help page (web extras phase E) from the repo, not from the output folder: no stale pictures in the bundle.
   tar -czf "$MW_WEB_BUNDLE" --owner=0 --group=0 --mode=a+rX,u+w -C "$MW_WEB_OUT" "${files[@]}" \
     -C "$ROOT/web/site" help

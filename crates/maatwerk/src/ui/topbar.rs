@@ -223,11 +223,18 @@ pub fn show(app: &mut MaatwerkApp, ui: &mut Ui) {
     // below the buttons).
     let row = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BAR_H), row, |ui| {
-        ui.spacing_mut().item_spacing.x = if width < TINY_W { 6.0 } else { 10.0 };
+        let web_start = app.ctrl.is_web() && !has;
+        ui.spacing_mut().item_spacing.x = if web_start {
+            super::web_bar::MENU_GAP
+        } else if width < TINY_W {
+            6.0
+        } else {
+            10.0
+        };
         super::menu::button(app, ui);
         // The browser version's start screen: a bar like the server's Beheer pages (logo, meldingen, Beheer,
         // account).
-        if app.ctrl.is_web() && !has {
+        if web_start {
             super::web_bar::show(app, ui);
             return;
         }

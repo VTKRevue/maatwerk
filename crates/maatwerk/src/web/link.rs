@@ -13,6 +13,29 @@ use mw_core::mixer::TrackRole;
 /// link again).
 pub const KEYS: [&str; 5] = ["nummer", "maat", "snelheid", "stil", "solo"];
 
+/// The query key that opens the report dialog on start (`?melden=probleem` or `?melden=idee`): the server's
+/// pages and the help page link there from their bar (DESIGN "Changes after 0.7.3: one top bar"). Dropped from
+/// the page's address once read, like [`KEYS`].
+pub const MELDEN: &str = "melden";
+
+/// The report dialog a page's query asks for ([`MELDEN`]); `None` without one (or with another value).
+pub fn melden(pairs: &[(String, String)]) -> Option<crate::ui::melding::Kind> {
+    (pairs.iter())
+        .rev()
+        .find(|(k, _)| k == MELDEN)
+        .and_then(|(_, v)| crate::ui::melding::Kind::from_soort(v))
+}
+
+/// The page's query once a link or [`MELDEN`] was read (the page drops them from its address, so a reload does not
+/// apply them again): the other pairs (`show` and the test keys stay), or `None` when there was nothing to drop.
+pub fn without_link_keys(pairs: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    let dropped = |k: &str| KEYS.contains(&k) || k == MELDEN;
+    if !pairs.iter().any(|(k, _)| k == "nummer" || k == MELDEN) {
+        return None;
+    }
+    Some((pairs.iter()).filter(|(k, _)| !dropped(k)).cloned().collect())
+}
+
 /// A parsed link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
@@ -167,6 +190,42 @@ pub fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_keeps_what_is_not_a_link() {
+        let kv = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        // Nothing to drop: the address stays as it is.
+        assert_eq!(without_link_keys(&kv(&[("show", "x"), ("debug", "1")])), None);
+        // `melden` goes, also with a value that is none; `show` and the test keys stay.
+        assert_eq!(
+            without_link_keys(&kv(&[("show", "x"), ("melden", "probleem"), ("debug", "1")])),
+            Some(kv(&[("show", "x"), ("debug", "1")]))
+        );
+        assert_eq!(
+            without_link_keys(&kv(&[("melden", "%%rommel"), ("ram", "0"), ("sw", "0")])),
+            Some(kv(&[("ram", "0"), ("sw", "0")]))
+        );
+        // A song link: all its keys go, a `melden` with it too.
+        assert_eq!(
+            without_link_keys(&kv(&[
+                ("nummer", "rosanna"),
+                ("maat", "12-16"),
+                ("snelheid", "80"),
+                ("stil", "zang"),
+                ("solo", "bas"),
+                ("melden", "idee"),
+                ("show", "revue"),
+                ("auto", "1"),
+            ])),
+            Some(kv(&[("show", "revue"), ("auto", "1")]))
+        );
+        // A key alone (no value) is a key too.
+        assert_eq!(without_link_keys(&kv(&[("melden", "")])), Some(vec![]));
+    }
 
     fn pairs(q: &str) -> Vec<(String, String)> {
         q.split('&')

@@ -23,6 +23,7 @@ RUN set -eu; \
     fi; \
     tar -xzf "$name" --no-same-owner -C /web; cd /; rm -rf /dl \
  && test -f /web/index.html \
+ && { test -f /web/bar.css || { echo "Webbundel zonder bar.css: te oud voor deze server" >&2; exit 1; }; } \
  && { test -f /web/version.json || printf '{"version": "%s"}\n' "$v" > /web/version.json; } \
  && chmod -R a+rX /web
 

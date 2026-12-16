@@ -4,13 +4,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
 a { color: var(--accent); }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.5rem; padding: .8rem 1.5rem; background: var(--bar);
-         border-bottom: 1px solid var(--line); }
-header .brand { font-weight: 700; color: var(--text); text-decoration: none; display: flex; align-items: center;
-                gap: .5rem; }
-header nav { display: flex; flex-wrap: wrap; gap: .3rem; flex: 1; }
-header nav a { color: var(--dim); text-decoration: none; padding: .3rem .7rem; border-radius: 6px; }
-header nav a.on { color: var(--text); background: var(--card); }
+/* The top bar: web/site/bar.css (the same on the help page and as the app's start screen). */
 main { max-width: 64rem; margin: 0 auto; padding: 1.5rem; }
 h1 { font-size: 1.4rem; margin: 0 0 1rem; }
 h2 { font-size: 1.05rem; margin: 2rem 0 .6rem; color: var(--dim); font-weight: 600; }
@@ -36,8 +30,6 @@ input[type=file] { color: var(--dim); }
 .chip { font-size: .75rem; padding: .1rem .5rem; border-radius: 99px; background: var(--accent-bg); color: var(--accent); }
 .status-uploaden { color: var(--accent); }
 progress { accent-color: var(--accent); height: .7rem; }
-header a.me { color: var(--dim); text-decoration: none; padding: .3rem .7rem; border-radius: 6px; }
-header a.me.on, header a.me:hover { color: var(--text); background: var(--card); }
 .danger { color: var(--error); border-color: var(--error); }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1.2rem; margin: 0; }
 dl.facts dt { color: var(--dim); } dl.facts dd { margin: 0; }

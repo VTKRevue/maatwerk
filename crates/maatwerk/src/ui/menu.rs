@@ -152,7 +152,11 @@ pub fn button(app: &mut MaatwerkApp, ui: &mut Ui) {
     } else {
         DESKTOP_MENU_TIP
     };
-    let resp = resp.on_hover_text(tip);
+    let mut resp = resp.on_hover_text(tip);
+    // The browser version: the hand cursor, as on everything clickable in its bar (DESIGN "one top bar").
+    if app.ctrl.is_web() {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, MENU));
 }
 

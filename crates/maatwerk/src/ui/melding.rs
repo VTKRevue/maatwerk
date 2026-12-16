@@ -60,6 +60,15 @@ impl Kind {
         }
     }
 
+    /// The kind a link or the server's bar names (`?melden=probleem|idee`, [`crate::web::link::MELDEN`]).
+    pub fn from_soort(soort: &str) -> Option<Kind> {
+        match soort.trim() {
+            "probleem" => Some(Kind::Probleem),
+            "idee" => Some(Kind::Idee),
+            _ => None,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Kind::Probleem => "Probleem melden",
@@ -223,6 +232,22 @@ impl MeldingView {
 /// Opens the form (the menu rows).
 pub fn open(app: &mut MaatwerkApp, kind: Kind) {
     app.melding = Some(MeldingView::new(kind));
+}
+
+/// Opens the form unless one is open that would lose something (asked from outside the app: the bar of a server
+/// page or the help page, `WebEvent::Melden`): one being sent (its answer would land on the new one) or with text
+/// typed in stays as it is. A sent one, or one without any text, makes way.
+pub fn open_unless_busy(app: &mut MaatwerkApp, kind: Kind) {
+    let keep = app.melding.as_ref().is_some_and(|m| match m.phase {
+        Phase::Sending => true,
+        Phase::Sent(_) => false,
+        _ => [&m.what, &m.doing, &m.title, &m.text]
+            .iter()
+            .any(|t| !t.trim().is_empty()),
+    });
+    if !keep {
+        open(app, kind);
+    }
 }
 
 /// What goes along (Dutch keys, as Beheer → Meldingen shows them): Maatwerk's version and from the page (`host`)

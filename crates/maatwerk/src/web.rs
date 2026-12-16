@@ -85,6 +85,9 @@ pub enum WebEvent {
     /// The open show has a new package on the server (after 0.7.0, part 3: `data/index.json` read again with the
     /// minute's poll, or at a song request, names another `dir`): the quiet bar "Nieuwe versie van de nummers".
     NewPackage,
+    /// Open the report dialog (a problem or an idea): the bar of a server page or the help page that this app's
+    /// tab opened asked for it (`main.js`'s `__mwMelden`; DESIGN "Changes after 0.7.3: one top bar").
+    Melden(crate::ui::melding::Kind),
 }
 
 /// What the app uses of `api/ik` (web extras phase D).
@@ -415,8 +418,13 @@ impl WebApp {
             ctrl.selection_spectrum.set_remote(k2);
         }
         // A link to a song and a bar (web extras phase D): followed once the show is known.
-        ctrl.web_set_link(link::Link::from_pairs(&host.link_query()));
+        let query = host.link_query();
+        ctrl.web_set_link(link::Link::from_pairs(&query));
         let mut app = MaatwerkApp::new(ctrl);
+        // `?melden=probleem|idee` (the bar of a server page or the help page): the report dialog right away.
+        if let Some(kind) = link::melden(&query) {
+            crate::ui::melding::open(&mut app, kind);
+        }
         // A phone (after 0.7.0, part 2): the phone layout, and once per browser a word on what it leaves out.
         app.phone = host.phone();
         if app.phone && store.0.read(PHONE_OK_KEY).is_none() {
@@ -473,6 +481,7 @@ impl WebApp {
                 }
             }
             WebEvent::NewPackage => ctrl.web_new_package(),
+            WebEvent::Melden(kind) => crate::ui::melding::open_unless_busy(&mut self.app, kind),
         }
         self.send_requests();
     }

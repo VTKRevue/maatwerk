@@ -1,0 +1,50 @@
+{% comment %}The top bar, the same as the app's start screen and the help page (DESIGN "Changes after 0.7.3: one top
+bar"; CSS and the dropdowns' script in the web bundle: web/site/bar.css, bar.js; the help page builds the same markup
+in bar.js, keep the two alike). `tab` marks the current page (.on); a dropdown is marked when one of its rows
+is.{% endcomment %}
+{% url 'app' as app_url %}
+<header class="mwb{% if is_beheerder %} mwb-beheerder{% endif %}" id="mwb">
+  <a class="mwb-brand" href="{{ app_url }}" title="Naar Maatwerk"><img src="{% url 'web_file' 'favicon.svg' %}" alt="" width="22" height="22"><span class="mwb-word">Maatwerk</span></a>
+  {% if user.is_authenticated %}
+  <div class="mwb-items">
+    <details class="mwb-menu{% if tab == 'meldingen' %} on{% endif %}">
+      <summary class="mwb-item" aria-label="Meldingen{% if new_meldingen %}, {{ new_meldingen }} nieuw{% endif %}">Meldingen{% if new_meldingen %}<span class="mwb-chip"><span class="mwb-n-long">{{ new_meldingen }} nieuw</span><span class="mwb-n-short">{{ new_meldingen }}</span></span>{% endif %}<i class="mwb-caret"></i></summary>
+      <div class="mwb-pop">
+        <a href="{{ app_url }}?melden=probleem" data-melden="probleem">Probleem melden…</a>
+        <a href="{{ app_url }}?melden=idee" data-melden="idee">Idee voorstellen…</a>
+        <a href="{% url 'mijn_gegevens' %}#meldingen">Mijn meldingen</a>
+        {% if is_beheerder %}<hr>
+        <a href="{% url 'beheer_meldingen' %}"{% if tab == 'meldingen' %} class="on" aria-current="page"{% endif %}>Alle meldingen (Beheer)</a>{% endif %}
+      </div>
+    </details>
+    {% if is_beheerder %}
+    {% url 'beheer_packages' as u_pakketten %}{% url 'beheer_access' as u_toegang %}{% url 'beheer_log' as u_logboek %}{% url 'beheer_status' as u_status %}{% url 'beheer_stats' as u_statistieken %}{% url 'beheer_versie' as u_versie %}
+    <div class="mwb-beheer" role="group" aria-label="Beheer">
+      <a class="mwb-item{% if tab == 'pakketten' %} on{% endif %}" href="{{ u_pakketten }}"{% if tab == 'pakketten' %} aria-current="page"{% endif %}>Pakketten</a>
+      <a class="mwb-item{% if tab == 'toegang' %} on{% endif %}" href="{{ u_toegang }}"{% if tab == 'toegang' %} aria-current="page"{% endif %}>Toegang</a>
+      <a class="mwb-item{% if tab == 'logboek' %} on{% endif %}" href="{{ u_logboek }}"{% if tab == 'logboek' %} aria-current="page"{% endif %}>Logboek</a>
+      <a class="mwb-item{% if tab == 'status' %} on{% endif %}" href="{{ u_status }}"{% if tab == 'status' %} aria-current="page"{% endif %}>Status</a>
+      <a class="mwb-item{% if tab == 'statistieken' %} on{% endif %}" href="{{ u_statistieken }}"{% if tab == 'statistieken' %} aria-current="page"{% endif %}>Statistieken</a>
+      <a class="mwb-item{% if tab == 'versie' %} on{% endif %}" href="{{ u_versie }}"{% if tab == 'versie' %} aria-current="page"{% endif %}>Versie</a>
+    </div>
+    <details class="mwb-menu mwb-beheer-menu{% if tab == 'pakketten' or tab == 'toegang' or tab == 'logboek' or tab == 'status' or tab == 'statistieken' or tab == 'versie' %} on{% endif %}">
+      <summary class="mwb-item" aria-label="Beheer">Beheer<i class="mwb-caret"></i></summary>
+      <div class="mwb-pop">
+        <a href="{{ u_pakketten }}"{% if tab == 'pakketten' %} class="on"{% endif %}>Pakketten</a>
+        <a href="{{ u_toegang }}"{% if tab == 'toegang' %} class="on"{% endif %}>Toegang</a>
+        <a href="{{ u_logboek }}"{% if tab == 'logboek' %} class="on"{% endif %}>Logboek</a>
+        <a href="{{ u_status }}"{% if tab == 'status' %} class="on"{% endif %}>Status</a>
+        <a href="{{ u_statistieken }}"{% if tab == 'statistieken' %} class="on"{% endif %}>Statistieken</a>
+        <a href="{{ u_versie }}"{% if tab == 'versie' %} class="on"{% endif %}>Versie</a>
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  <div class="mwb-right">
+    <a class="mwb-item mwb-mijn{% if tab == 'mijn' %} on{% endif %}" href="{% url 'mijn_gegevens' %}"{% if tab == 'mijn' %} aria-current="page"{% endif %}>Mijn gegevens</a>
+    {% if user.first_name %}<span class="mwb-name">{{ user.first_name }}</span>{% endif %}
+    <form class="mwb-logout" method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Uitloggen</button></form>
+  </div>
+  {% endif %}
+</header>
+<script src="{% url 'web_file' 'bar.js' %}" defer></script>

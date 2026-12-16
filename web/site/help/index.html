@@ -7,6 +7,10 @@
 <link rel="icon" href="../favicon.png" type="image/png" sizes="180x180">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../favicon.png">
+<!-- The top bar (DESIGN "Changes after 0.7.3: one top bar"): the same as the app's start screen and the server's
+     pages; bar.js builds it from ../api/ik (without an answer: the logo alone). -->
+<link rel="stylesheet" href="../bar.css">
+<script src="../bar.js" defer></script>
 <!-- Web extras phase E (docs/agents/web-e.md). Hand-written; the pictures, clips and the shortcut list are made by
      web/make-help.py (run it again after a UI change). Pictures are WebP, loaded only when you scroll to them. -->
 <style>
@@ -19,17 +23,6 @@
          "Segoe UI", sans-serif; }
   a { color: var(--accent-soft); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  /* The bar of the app's start screen: the logo and "Maatwerk" at the left, one button at the right; never wraps. */
-  header { display: flex; align-items: center; gap: 10px; padding: 10px 28px; background: var(--bar);
-           border-bottom: 1px solid var(--border); white-space: nowrap; }
-  header .brand { display: flex; align-items: center; gap: 10px; color: var(--text3); font-weight: 600;
-                  font-size: 17px; }
-  header .brand:hover { text-decoration: none; color: var(--text); }
-  header svg { width: 28px; height: 28px; flex: none; }
-  header .back { margin-left: auto; font-size: 14px; color: var(--text); padding: 6px 12px;
-                 border: 1px solid var(--border2); border-radius: 6px; background: var(--widget); }
-  header .back:hover { text-decoration: none; border-color: var(--dim); }
-  header .back .kort { display: none; }
   h1.page { margin: 28px 0 6px; font-size: 26px; font-weight: 600; color: var(--text); }
   .wrap { display: flex; gap: 40px; max-width: 1180px; margin: 0 auto; padding: 0 28px 80px; }
   nav { flex: 0 0 200px; position: sticky; top: 0; align-self: flex-start; max-height: 100vh; overflow-y: auto;
@@ -80,6 +73,39 @@
                    box-shadow: 0 0 0 2400px #0b0c0ecc; transition: all .15s; }
   .shot.on .dim { opacity: 1; }
   .shot b.on { background: #fff; }
+  /* The explanation on the picture: the bubble of the app's tour (crates/maatwerk/src/ui/tour.rs: BAR_BG, a 1 px
+     ACCENT_BORDER, radius 10, its shadow, 16 px inside, title 17 px, text 14 px), with an arrow at the part. The
+     script places it beside the part (data-side) and copies the text from the legend. */
+  .shot .pop { position: absolute; left: 0; top: 0; z-index: 4; width: min(320px, calc(100% - 16px));
+               padding: 14px 16px 15px; background: var(--bar); border: 1px solid var(--accent-border);
+               border-radius: 10px; box-shadow: 0 8px 24px #0000008c; pointer-events: none; visibility: hidden;
+               opacity: 0; transition: opacity .12s, visibility 0s .12s; }
+  .shot .pop.on { visibility: visible; opacity: 1; transition: opacity .12s, transform .18s ease; }
+  .shot .pop.on.fresh { transition: opacity .12s; }
+  .shot .pop.breed { width: 100%; }
+  .shot .pop p { margin: 0; }
+  .shot .pop .t { margin-bottom: 6px; font-size: 17px; line-height: 1.35; font-weight: 600; color: var(--text); }
+  .shot .pop .x { font-size: 14px; line-height: 1.5; color: var(--text2); }
+  .shot .pop .t:empty { display: none; }
+  .shot .pop code { font-size: 13px; }
+  .shot .pop i { position: absolute; width: 12px; height: 12px; background: var(--bar); transform: rotate(45deg);
+                 border: 0 solid var(--accent-border); }
+  .shot .pop.on i { transition: left .18s ease, top .18s ease; }
+  .shot .pop.on.fresh i { transition: none; }
+  .shot .pop[data-side="onder"] i { top: -7px; border-width: 1px 0 0 1px; }
+  .shot .pop[data-side="boven"] i { bottom: -7px; border-width: 0 1px 1px 0; }
+  .shot .pop[data-side="rechts"] i { left: -7px; border-width: 0 0 1px 1px; }
+  .shot .pop[data-side="links"] i { right: -7px; border-width: 1px 1px 0 0; }
+  @media (max-width: 520px) {  /* a phone: a narrower bubble, smaller text */
+    .shot .pop { width: min(260px, calc(100% - 16px)); padding: 10px 12px 11px; }
+    .shot .pop .t { margin-bottom: 3px; font-size: 15px; }
+    .shot .pop .x { font-size: 13px; line-height: 1.45; }
+    .shot .pop code { font-size: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .shot .dim .hl, .shot .pop.on i { transition: none; }
+    .shot .pop.on { transition: opacity .12s; }
+  }
   ol.legend { columns: 2; column-gap: 32px; padding-left: 24px; }
   ol.legend li { padding: 2px 8px; margin-left: -8px; border-radius: 6px; cursor: default; outline: none; }
   ol.legend li.on { background: var(--accent-bg); color: var(--text); }
@@ -93,27 +119,12 @@
     .wrap { padding: 0 16px 60px; }
     ol.legend { columns: 1; }
     table.keys td:first-child { white-space: normal; }
-    header { padding: 8px 16px; }
-  }
-  @media (max-width: 520px) {
-    header .back .lang { display: none; }
-    header .back .kort { display: inline; }
   }
 </style>
 </head>
 <body>
-<header>
-  <a class="brand" href="../" title="Naar Maatwerk">
-  <svg viewBox="0 0 64 64" aria-hidden="true">
-      <rect x="2" y="2" width="60" height="60" rx="12" fill="#1d2127"/>
-      <g stroke="#5b6573" stroke-width="2"><line x1="12" y1="14" x2="12" y2="50"/><line x1="32" y1="14" x2="32" y2="50"/><line x1="52" y1="14" x2="52" y2="50"/></g>
-      <g stroke="#3a414b" stroke-width="1.5"><line x1="17" y1="22" x2="17" y2="50"/><line x1="22" y1="22" x2="22" y2="50"/><line x1="27" y1="22" x2="27" y2="50"/><line x1="37" y1="22" x2="37" y2="50"/><line x1="42" y1="22" x2="42" y2="50"/><line x1="47" y1="22" x2="47" y2="50"/></g>
-      <rect x="22" y="28" width="20" height="10" rx="2" fill="#f5a524" opacity=".85"/>
-      <line x1="30" y1="10" x2="30" y2="54" stroke="#f5a524" stroke-width="2.5"/>
-    </svg>
-    <span>Maatwerk</span>
-  </a>
-  <a class="back" id="terug" href="../"><span class="lang">Terug naar Maatwerk</span><span class="kort">Terug</span></a>
+<header class="mwb" id="mwb" data-base="../">
+  <a class="mwb-brand" href="../" title="Naar Maatwerk"><img src="../favicon.svg" alt="" width="22" height="22"><span class="mwb-word">Maatwerk</span></a>
 </header>
 
 <div class="wrap">
@@ -144,7 +155,7 @@ dat de toon verandert, en een stuk zo vaak opnieuw als je wil. Wat je aanpast, w
 
 <section id="scherm">
 <h2>Het scherm in één oogopslag</h2>
-<p class="note">Wijs een onderdeel aan (op de afbeelding of in de lijst eronder) om te zien wat wat is.</p>
+<p class="note">Wijs een onderdeel aan, op de afbeelding of in de lijst eronder, en je ziet wat het is. Op een gsm of tablet tik je erop.</p>
 <figure>
   <div class="shot">
     <img loading="lazy" decoding="async" src="scherm.webp" alt="Maatwerk met Rosanna open, een loop over maat 25 tot 32" width="1280" height="800">
@@ -171,6 +182,7 @@ dat de toon verandert, en een stuk zo vaak opnieuw als je wil. Wat je aanpast, w
     <b data-n="9" class="side" style="left:0;top:37.5%">9</b>
     <b data-n="10" class="side" style="left:0;top:80%">10</b>
     <b data-n="11" class="side" style="left:100%;top:80%">11</b>
+    <div class="pop" id="scherm-uitleg" role="tooltip"><i aria-hidden="true"></i><p class="t"></p><p class="x"></p></div>
   </div>
 </figure>
 <ol class="legend">
@@ -521,14 +533,6 @@ gsm kan je wel even iets terugbeluisteren. Maatwerk toont daar minder, zodat all
 </div>
 
 <script>
-  // "Terug naar Maatwerk" and the logo: opened from the app (☰ → Help, a new tab), this tab closes and the app's tab
-  // is there again; opened on its own, the app's page (a second app tab would only meet the one-tab lock).
-  document.querySelectorAll('#terug, header .brand').forEach((a) => a.addEventListener('click', (e) => {
-    if (window.opener && !window.opener.closed) {
-      e.preventDefault();
-      window.close();
-    }
-  }));
   // The table of contents follows where you are: the last section whose heading passed the top third.
   const links = [...document.querySelectorAll('nav a')];
   const sections = [...document.querySelectorAll('main section')];
@@ -539,24 +543,138 @@ gsm kan je wel even iets terugbeluisteren. Maatwerk toont daar minder, zodat all
     links.forEach((a) => a.classList.toggle('here', a.getAttribute('href') === '#' + cur.id));
   }
   // "Het scherm in één oogopslag": pointing at a part (on the picture, its number, or its line in the list) dims the
-  // rest of the picture and lights up the line, and the other way round.
-  const shot = document.querySelector('#scherm .shot');
-  const hl = shot.querySelector('.hl');
-  function show(n) {
-    const area = n && shot.querySelector(`.area[data-n="${n}"]`);
-    shot.classList.toggle('on', !!area);
-    if (area) for (const k of ['left', 'top', 'width', 'height']) hl.style[k] = area.style[k];
+  // rest of the picture, lights up the line, and shows the line in a bubble on the picture, beside the part.
+  // A mouse hovers; keyboard focus; a finger or a pen taps (a second tap, a tap elsewhere or Esc hides it).
+  // In its own scope: a top-level function open() or close() would replace window.open/close (../bar.js closes this
+  // tab with window.close()).
+  (() => {
+    const shot = document.querySelector('#scherm .shot');
+    const hl = shot.querySelector('.hl');
+    const pop = shot.querySelector('.pop');
+    const [popT, popX] = pop.querySelectorAll('p');
+    const pijl = pop.querySelector('i');
+    let cur = null;      // the part shown
+    let anchor = null;   // the element pointed at (a zone and a number also get aria-describedby)
+    let hideTimer = 0;   // leaving one part for the next one moves the bubble instead of hiding it
+    let tapWasOn = false, tapType = '';
+    function show(n) {
+      const area = n && shot.querySelector(`.area[data-n="${n}"]`);
+      shot.classList.toggle('on', !!area);
+      if (area) for (const k of ['left', 'top', 'width', 'height']) hl.style[k] = area.style[k];
+      document.querySelectorAll('#scherm [data-n]').forEach((el) => {
+        if (!el.classList.contains('area')) el.classList.toggle('on', el.dataset.n === n);
+      });
+    }
+    // The bubble's text, copied from the legend line (so it is written once). "<strong>X</strong>: rest" gives the
+    // title X and the text "Rest"; a line without the colon is copied whole, its bold words included, without a title.
+    function fill(n) {
+      const li = document.querySelector(`#scherm ol.legend li[data-n="${n}"]`);
+      const nodes = [...li.childNodes].map((c) => c.cloneNode(true));
+      popT.textContent = '';
+      if (nodes[0]?.nodeName === 'STRONG' && nodes[1]?.nodeType === Node.TEXT_NODE && /^\s*:/.test(nodes[1].data)) {
+        popT.textContent = nodes.shift().textContent.trim();
+        const rest = nodes[0].data.replace(/^\s*:\s*/, '');
+        nodes[0].data = rest.charAt(0).toUpperCase() + rest.slice(1);
+      }
+      popX.replaceChildren(...nodes);
+    }
+    // Where the bubble goes, in the picture's pixels: below the part, else above, right, left (as the tour), inside the
+    // picture and never over the part. Fits none (a phone): right under the picture, full width.
+    function place(n) {
+      const GAP = 12, M = 8;  // the arrow sticks out 8.5 px into the gap
+      const a = shot.querySelector(`.area[data-n="${n}"]`);
+      const W = shot.clientWidth, H = shot.clientHeight;
+      const z = { l: a.offsetLeft, t: a.offsetTop, r: a.offsetLeft + a.offsetWidth, b: a.offsetTop + a.offsetHeight };
+      const cx = (z.l + z.r) / 2, cy = (z.t + z.b) / 2;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+      pop.classList.remove('breed');
+      let w = pop.offsetWidth, h = pop.offsetHeight;
+      const xu = clamp(cx - w / 2, M, W - M - w), yb = clamp(cy - h / 2, M, H - M - h);
+      let [side, x, y] = [
+        ['onder', xu, z.b + GAP], ['boven', xu, z.t - GAP - h], ['rechts', z.r + GAP, yb], ['links', z.l - GAP - w, yb],
+      ].find(([, x, y]) => x >= M && y >= M && x + w <= W - M && y + h <= H - M) || [];
+      if (!side) {
+        pop.classList.add('breed');
+        [side, x, y] = ['onder', 0, H + GAP];
+        w = pop.offsetWidth;
+        h = pop.offsetHeight;
+      }
+      // The arrow (12 px, turned 45°) at the part's middle. A small part at the picture's edge (the menu, the clock):
+      // the bubble goes up to the edge and its corner there gets sharp, so the arrow still reaches the part.
+      const across = side === 'onder' || side === 'boven';
+      const ROUND = 19, SHARP = 12;  // the arrow's middle this far from a round corner, or from a sharp one
+      if (across) x = clamp(x, cx - w + SHARP, cx - SHARP);
+      else y = clamp(y, cy - h + SHARP, cy - SHARP);
+      x = clamp(x, 0, (pop.classList.contains('breed') ? 0 : W - w));
+      y = across ? y : clamp(y, 0, H - h);
+      const len = across ? w : h;
+      const at = clamp(across ? cx - x : cy - y, SHARP, len - SHARP);
+      const corner = { onder: ['TopLeft', 'TopRight'], boven: ['BottomLeft', 'BottomRight'],
+                       rechts: ['TopLeft', 'BottomLeft'], links: ['TopRight', 'BottomRight'] }[side];
+      for (const k of ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight']) pop.style[`border${k}Radius`] = '';
+      if (at < ROUND) pop.style[`border${corner[0]}Radius`] = '3px';
+      if (at > len - ROUND) pop.style[`border${corner[1]}Radius`] = '3px';
+      pop.dataset.side = side;
+      pop.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+      pijl.style.left = across ? `${Math.round(at - 7)}px` : '';  // its box is inside the 1 px border
+      pijl.style.top = across ? '' : `${Math.round(at - 7)}px`;
+    }
+    function openPop(n, el) {
+      clearTimeout(hideTimer);
+      if (anchor !== el) {
+        anchor?.removeAttribute('aria-describedby');
+        // A legend line is not described by the bubble: that would read its own text twice.
+        if (!el.matches('li')) el.setAttribute('aria-describedby', pop.id);
+        anchor = el;
+      }
+      show(n);
+      if (cur === n && pop.classList.contains('on')) return;
+      // Shown for the first time, or faded out completely: in place at once. Back within the fade: it slides.
+      const fresh = Number(getComputedStyle(pop).opacity) === 0;
+      pop.classList.toggle('fresh', fresh);
+      fill(n);
+      place(n);
+      pop.classList.add('on');
+      cur = n;
+      if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => pop.classList.remove('fresh')));
+    }
+    function closePop() {
+      clearTimeout(hideTimer);
+      anchor?.removeAttribute('aria-describedby');
+      anchor = cur = null;
+      pop.classList.remove('on');
+      show(null);
+    }
+    function closeSoon() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(closePop, 120);
+    }
     document.querySelectorAll('#scherm [data-n]').forEach((el) => {
-      if (!el.classList.contains('area')) el.classList.toggle('on', el.dataset.n === n);
+      // Only a mouse hovers; a finger or a pen sends pointerenter and pointerleave around its tap.
+      el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') openPop(el.dataset.n, el); });
+      el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') closeSoon(); });
+      el.addEventListener('focus', () => openPop(el.dataset.n, el));
+      // Losing focus closes only what this line opened (not the zone the mouse points at now).
+      el.addEventListener('blur', () => { if (anchor === el) closeSoon(); });
+      el.addEventListener('pointerdown', (e) => {
+        tapWasOn = cur === el.dataset.n && pop.classList.contains('on');
+        tapType = e.pointerType;
+      });
+      el.addEventListener('click', () => {
+        if ((tapType === 'touch' || tapType === 'pen') && tapWasOn) closePop();  // a second tap on the same part
+        else openPop(el.dataset.n, el);
+        tapWasOn = false;
+      });
     });
-  }
-  document.querySelectorAll('#scherm [data-n]').forEach((el) => {
-    el.addEventListener('mouseenter', () => show(el.dataset.n));
-    el.addEventListener('mouseleave', () => show(null));
-    el.addEventListener('focus', () => show(el.dataset.n));
-    el.addEventListener('blur', () => show(null));
-    el.addEventListener('click', () => show(el.dataset.n));  // a touch screen has no hover
-  });
+    document.addEventListener('pointerdown', (e) => {
+      if (cur && !e.target.closest?.('#scherm [data-n]')) closePop();
+    });
+    // (An open dropdown of the bar takes this Esc: ../bar.js closes it.)
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && cur && !document.querySelector('#mwb details[open]')) closePop();
+    });
+    addEventListener('resize', () => { if (cur) place(cur); });
+  })();
   addEventListener('scroll', here, { passive: true });
   addEventListener('resize', here);
   here();

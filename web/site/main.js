@@ -312,6 +312,19 @@ function reloadToTakeOver() {
 	location.reload();
 }
 
+// For the bar of a server page or the help page that this tab opened (web/site/bar.js; DESIGN "Changes after 0.7.3:
+// one top bar"): whether this tab runs the app (holds the lock and its UI has drawn). Only then that page's logo
+// closes it to come back here; otherwise (stepped back, a start that stopped early) it follows its link.
+window.__mwActive = () => {
+	try { return active && wasmReady && wasm.mw_frames() > 0; } catch (e) { return false; }
+};
+// That bar asks for the report dialog (`soort` = "probleem" or "idee"): true when this tab opens it; that page then
+// closes itself. Otherwise (false) it goes to `?melden=…` itself.
+window.__mwMelden = (soort) => {
+	if (!window.__mwActive()) return false;
+	try { return wasm.mw_melden(String(soort)); } catch (e) { console.error('mw_melden', e); return false; }
+};
+
 // Another tab takes over: stop, write nothing more, release the lock, say so. `stolen`: the lock was taken without
 // this tab releasing it, so nothing is saved either (the other tab may already run on the store).
 function stepBack(stolen) {

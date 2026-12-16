@@ -22,6 +22,8 @@ TYPES = {
     ".js": "text/javascript",
     ".html": "text/html; charset=utf-8",
     ".webp": "image/webp",
+    ".css": "text/css; charset=utf-8",  # the top bar's (web/site/bar.css)
+    ".woff2": "font/woff2",
     ".maatwerkpakket": "application/zip",
 }
 

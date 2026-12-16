@@ -2755,19 +2755,238 @@ fn on_a_phone_the_timeline_header_fits_360_px_with_tap_sized_buttons() {
     }
 }
 
-/// Review fix (0.7.0, phone #6): at 360 px the start screen's bar keeps "Meldingen ▾" clear of "Uitloggen".
+/// Review fix (0.7.0, phone #6): at 360 px the start screen's bar keeps "Meldingen ▾" clear of the rest. One top
+/// bar (after 0.7.3): a member keeps "Uitloggen" at every width; below 760 px a beheerder's is in ☰ only (with
+/// "Beheer ▾" and the count, "12": the number alone there, it would not fit); "Uitloggen" stands clear of the rest.
 #[test]
 fn the_start_screens_bar_fits_a_360_px_phone() {
-    use crate::ui::web_bar::{LOGOUT, MELDINGEN_MENU};
-    let mut w = phone_with(MemStore::new());
-    w.send(WebEvent::Ik(Some(ik("Lotte", false))));
-    let h = harness_at(w.app, Vec2::new(360.0, 780.0));
-    let meldingen = h.get_by_label(MELDINGEN_MENU).rect();
-    let logout = h.get_by_label(LOGOUT).rect();
-    assert!(
-        meldingen.right() <= logout.left() && logout.right() <= 360.0,
-        "{meldingen:?} {logout:?}"
+    use crate::ui::web_bar::{BEHEER_MENU, LOGOUT, MELDINGEN_MENU, NAME_W};
+    for width in [360.0, 400.0, 759.0, 760.0] {
+        for beheerder in [false, true] {
+            let mut w = phone_with(MemStore::new());
+            let mut me = ik("Annemarie-Louise", beheerder);
+            me.meldingen = beheerder.then(|| crate::web::WebMeldingen {
+                nieuw: 12,
+                laatste: vec![],
+            });
+            w.send(WebEvent::Ik(Some(me)));
+            let h = harness_at(w.app, Vec2::new(width, 780.0));
+            let name = if beheerder {
+                format!("{MELDINGEN_MENU}, 12 nieuw")
+            } else {
+                MELDINGEN_MENU.to_owned()
+            };
+            let meldingen = h.get_by_label(&name).rect();
+            let mut right = meldingen.right();
+            if beheerder {
+                let b = h.get_by_label(BEHEER_MENU).rect();
+                assert!(meldingen.right() <= b.left(), "{width}: {meldingen:?} {b:?}");
+                right = b.right();
+            }
+            assert!(right <= width - 16.0, "{width}, {beheerder}: {right}");
+            let logout = h.query_by_label(LOGOUT).map(|n| n.rect());
+            assert_eq!(
+                logout.is_some(),
+                !beheerder || width >= NAME_W,
+                "{width}, {beheerder}"
+            );
+            if let Some(l) = logout {
+                assert!(right <= l.left() && l.right() <= width - 16.0, "{width}: {l:?}");
+            }
+        }
+    }
+}
+
+/// Review of the top bar: at 1180 px (the Beheer pages one by one) and at 760 px (the name and "Mijn gegevens"
+/// back) the left side ends before the right one, for a beheerder with a 3-digit count and a long first name.
+#[test]
+fn the_start_screens_bar_left_and_right_never_overlap() {
+    use crate::ui::web_bar::{BEHEER_MENU, LOGOUT, MELDINGEN_MENU, MIJN_GEGEVENS};
+    for width in [1180.0, 1179.0, 760.0] {
+        let mut w = web();
+        let mut me = ik("Annemarie-Louise Vandenbroucke", true);
+        me.meldingen = Some(crate::web::WebMeldingen {
+            nieuw: 123,
+            laatste: vec![],
+        });
+        w.send(WebEvent::Ik(Some(me)));
+        let h = harness_at(w.app, Vec2::new(width, 800.0));
+        // The left side ends with "Versie" (from 1180 px on) or "Beheer ▾".
+        let end = (h.query_by_label("Versie"))
+            .or_else(|| h.query_by_label(BEHEER_MENU))
+            .unwrap()
+            .rect()
+            .right();
+        let meldingen = h.get_by_label(&format!("{MELDINGEN_MENU}, 123 nieuw")).rect();
+        assert!(meldingen.right() < end, "{width}");
+        let mijn = h.get_by_label(MIJN_GEGEVENS).rect();
+        let logout = h.get_by_label(LOGOUT).rect();
+        // The name lies between "Mijn gegevens" and "Uitloggen", cut off.
+        let name = h.get_by_label_contains("Annemarie").rect();
+        assert!(
+            end <= mijn.left() && mijn.right() <= name.left() && name.right() <= logout.left(),
+            "{width}: links tot {end}, {mijn:?} {name:?} {logout:?}"
+        );
+        assert!(logout.right() <= width, "{width}: {logout:?}");
+    }
+}
+
+/// One top bar (after 0.7.3): "Versie" is among the Beheer pages, in the bar from 1180 px on and in "Beheer ▾"
+/// below; both open `beheer/versie/` (in a new tab).
+#[test]
+fn the_start_screens_bar_has_versie_inline_and_folded() {
+    use crate::ui::web_bar::{BEHEER_MENU, BEHEER_PAGES};
+    assert_eq!(BEHEER_PAGES.last(), Some(&("Versie", "beheer/versie/")));
+    for (width, folded) in [(1280.0, false), (1180.0, false), (1179.0, true), (900.0, true)] {
+        let mut w = web();
+        w.send(WebEvent::Ik(Some(ik("Lotte", true))));
+        let pages = w.pages.clone();
+        let mut h = harness_at(w.app, Vec2::new(width, 800.0));
+        assert_eq!(h.query_by_label(BEHEER_MENU).is_some(), folded, "{width}");
+        if folded {
+            assert!(h.query_by_label("Versie").is_none(), "{width}: folded");
+            h.get_by_label(BEHEER_MENU).click();
+            h.run_steps(2);
+        }
+        let versie = h.get_by_label("Versie").rect();
+        assert!(versie.right() <= width, "{width}: {versie:?}");
+        // A dropdown's rows are as wide as the dropdown's inside (200 px with its border and padding).
+        assert!(!folded || versie.width() == 190.0, "{width}: {versie:?}");
+        h.get_by_label("Versie").click();
+        h.run_steps(2);
+        assert_eq!(pages.borrow().clone(), ["beheer/versie/"], "{width}");
+        if folded {
+            assert!(h.query_by_label("Versie").is_none(), "{width}: the menu closed");
+        }
+    }
+}
+
+/// One top bar (after 0.7.3): everything clickable in the start screen's bar shows the hand cursor (☰, the links,
+/// the dropdowns and their rows, "Uitloggen"); the logo in the app is no link, the name no button.
+#[test]
+fn the_start_screens_bar_shows_the_hand_cursor() {
+    use crate::ui::web_bar::{BEHEER_MENU, LOGOUT, MELDINGEN_MENU, MIJN_GEGEVENS};
+    let mut w = web();
+    w.send(WebEvent::Ik(Some(ik("Lotte", true))));
+    let mut h = harness_at(w.app, Vec2::new(1000.0, 800.0));
+    let cursor_over = |h: &mut Harness<'_, WebApp>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run_steps(2);
+        h.output().platform_output.cursor_icon
+    };
+    for label in [
+        crate::ui::menu::MENU,
+        MELDINGEN_MENU,
+        BEHEER_MENU,
+        MIJN_GEGEVENS,
+        LOGOUT,
+    ] {
+        let at = h.get_by_label(label).rect().center();
+        assert_eq!(cursor_over(&mut h, at), egui::CursorIcon::PointingHand, "{label}");
+    }
+    for label in ["Maatwerk", "Lotte"] {
+        let at = h.get_by_label(label).rect().center();
+        assert_eq!(cursor_over(&mut h, at), egui::CursorIcon::Default, "{label}");
+    }
+    h.get_by_label(BEHEER_MENU).click();
+    h.run_steps(2);
+    let at = h.get_by_label("Toegang").rect().center();
+    assert_eq!(
+        cursor_over(&mut h, at),
+        egui::CursorIcon::PointingHand,
+        "a dropdown's row"
     );
+}
+
+/// One top bar (after 0.7.3): the bar is one row as high as the app's top bar at every width, its items on its
+/// middle line and all on the screen (1280, 900, 760, 400 and 360 px, a beheerder with new meldingen).
+#[test]
+fn the_start_screens_bar_keeps_one_row_at_every_width() {
+    use crate::ui::web_bar::{ITEM_H, LOGOUT, MELDINGEN_MENU};
+    for width in [1280.0, 900.0, 760.0, 759.0, 400.0, 360.0] {
+        let mut w = web();
+        let mut me = ik("Lotte", true);
+        me.meldingen = Some(crate::web::WebMeldingen {
+            nieuw: 3,
+            laatste: vec![],
+        });
+        w.send(WebEvent::Ik(Some(me)));
+        let h = harness_at(w.app, Vec2::new(width, 800.0));
+        let menu = h.get_by_label(crate::ui::menu::MENU).rect();
+        let meldingen = h.get_by_label(&format!("{MELDINGEN_MENU}, 3 nieuw")).rect();
+        assert_eq!(meldingen.height(), ITEM_H, "{width}");
+        assert!(
+            (meldingen.center().y - menu.center().y).abs() < 1.0,
+            "{width}: {meldingen:?} {menu:?}"
+        );
+        assert!(meldingen.left() > menu.right(), "{width}");
+        if let Some(l) = h.query_by_label(LOGOUT) {
+            let l = l.rect();
+            assert!(
+                (l.center().y - menu.center().y).abs() < 1.0 && l.right() <= width,
+                "{width}: {l:?}"
+            );
+        }
+    }
+}
+
+/// One top bar (after 0.7.3): `?melden=probleem` or `?melden=idee` (the bar of a server page or the help page)
+/// opens the report dialog on start; another value opens nothing. The tab that opened such a page gets
+/// [`WebEvent::Melden`] instead (`main.js`'s `__mwMelden`).
+#[test]
+fn a_melden_link_opens_the_report_dialog() {
+    use crate::ui::melding::Kind;
+    let kind = |w: &W| w.app.app.melding.as_ref().map(|m| m.kind);
+    let w = web_with_query(MemStore::new(), "melden=probleem");
+    assert_eq!(kind(&w), Some(Kind::Probleem));
+    let w = web_with_query(MemStore::new(), "melden=idee");
+    assert_eq!(kind(&w), Some(Kind::Idee));
+    let w = web_with_query(MemStore::new(), "melden=iets");
+    assert_eq!(kind(&w), None);
+    let mut w = web();
+    assert_eq!(kind(&w), None);
+    w.send(WebEvent::Melden(Kind::Idee));
+    assert_eq!(kind(&w), Some(Kind::Idee));
+    // It shows (the screenshot first, then the window).
+    let h = harness(w.app);
+    assert!(h.state().app.melding.is_some());
+}
+
+/// Review of the top bar: `WebEvent::Melden` never throws away an open report: one with text typed in, or one being
+/// sent (its answer would land on the new form), stays; an empty or a sent one makes way.
+#[test]
+fn melden_from_outside_keeps_an_open_report() {
+    use crate::ui::melding::{Kind, Phase};
+    let mut w = web();
+    w.send(WebEvent::Melden(Kind::Probleem));
+    w.app.app.melding.as_mut().unwrap().what = "Het hapert".into();
+    w.send(WebEvent::Melden(Kind::Idee));
+    let m = w.app.app.melding.as_ref().unwrap();
+    assert_eq!(
+        (m.kind, m.what.as_str()),
+        (Kind::Probleem, "Het hapert"),
+        "a draft stays"
+    );
+    w.app.app.melding.as_mut().unwrap().phase = Phase::Sending;
+    w.send(WebEvent::Melden(Kind::Idee));
+    assert_eq!(
+        w.app.app.melding.as_ref().unwrap().phase,
+        Phase::Sending,
+        "sending stays"
+    );
+    w.send(WebEvent::Melding(Ok(41)));
+    assert_eq!(w.app.app.melding.as_ref().unwrap().phase, Phase::Sent(41));
+    w.send(WebEvent::Melden(Kind::Idee));
+    let m = w.app.app.melding.as_ref().unwrap();
+    assert_eq!(
+        (m.kind, m.what.as_str()),
+        (Kind::Idee, ""),
+        "a sent one makes way"
+    );
+    // An empty form (also a failed one without text) makes way too.
+    w.app.app.melding.as_mut().unwrap().phase = Phase::Failed("weg".into());
+    w.send(WebEvent::Melden(Kind::Probleem));
+    assert_eq!(w.app.app.melding.as_ref().unwrap().kind, Kind::Probleem);
 }
 
 /// Review fix (after 0.7.0 part 2, touch #3): a mostly sideways drag over a phone's faders scrolls the strips and
@@ -4220,7 +4439,9 @@ fn the_start_screens_bar_opens_meldingen_beheer_and_the_account() {
     h.run_steps(2);
     h.get_by_label("Statistieken").click();
     h.run_steps(2);
-    h.get_by_label(MELDINGEN_MENU).click();
+    // The count is in the button's accessible name.
+    assert!(h.query_by_label(MELDINGEN_MENU).is_none());
+    h.get_by_label("Meldingen, 2 nieuw").click();
     h.run_steps(2);
     h.get_by_label(ALL_MELDINGEN).click();
     h.run_steps(2);

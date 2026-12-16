@@ -18,9 +18,13 @@ ISOLATION = {
 #: often (s): one small write per active user per minute. It also renews the cookie (a year without a visit).
 SEEN_EVERY_S = 60
 
-#: (The app's icon too: the login page shows it in its tab.)
-PUBLIC_PREFIXES = ("/login/", "/logout/", "/accounts/", "/dev-login/", "/static/", "/healthz", "/favicon.ico",
-                   "/favicon.svg", "/favicon.png", "/privacy/")
+#: Folders open to everyone (their paths start with these).
+PUBLIC_PREFIXES = ("/login/", "/logout/", "/accounts/", "/dev-login/", "/static/", "/privacy/")
+#: Single files open to everyone, by their exact path (not a prefix: "/bar.css.x" or "/favicon.svg2" asks for a login):
+#: the app's icon (the login page shows it in its tab) and the top bar's CSS, script and font (the privacy page shows
+#: the bar before anyone is in, DESIGN "Changes after 0.7.3: one top bar").
+PUBLIC_FILES = frozenset({"/healthz", "/favicon.ico", "/favicon.svg", "/favicon.png", "/bar.css", "/bar.js",
+                          "/inter-latin.woff2"})
 
 
 class CrossOriginIsolation:
@@ -39,7 +43,7 @@ class LoginRequired:
         self.get_response = get_response
 
     def __call__(self, request):
-        public = request.path_info.startswith(PUBLIC_PREFIXES)
+        public = request.path_info in PUBLIC_FILES or request.path_info.startswith(PUBLIC_PREFIXES)
         if request.user.is_authenticated and not public:
             from accounts import access
 
