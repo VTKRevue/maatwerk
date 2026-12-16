@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Versie · Maatwerk{% endblock %}
+{% block head %}<script src="{% static 'js/versie.js' %}" defer></script>{% endblock %}
+{% block content %}
+<h1>Versie</h1>
+{# While the server is at it, versie.js asks beheer_versie_status every few seconds and reloads when the key changes. #}
+<div id="versie" data-key="{{ s.key }}"{% if s.waiting %} data-poll="{% url 'beheer_versie_status' %}"{% endif %}>
+<div class="card">
+<dl class="facts">
+  <dt>Draait nu</dt>
+  <dd>{% if s.tag %}{{ s.tag }}{% else %}<span title="Een build zonder version.json">onbekend</span>{% endif %}{% if s.commit %} <span class="muted">(commit {{ s.commit|slice:":7" }})</span>{% endif %}
+      <br><span class="muted">sinds {{ started|date:"j M Y H:i" }} ({{ started|timesince }})</span></dd>
+  <dt>Nieuwste release</dt>
+  <dd>{% if s.latest %}{{ s.latest.tag }}{% if s.latest.published %} <span class="muted">({{ s.latest.published|date:"j M Y" }})</span>{% endif %}
+      {% elif s.releases is None %}<span class="status-mislukt">kon niet nakijken</span> <span class="muted">({{ s.check_failed }})</span>
+      {% else %}<span class="muted">geen</span>{% endif %}</dd>
+</dl>
+</div>
+
+{% if s.newer %}
+<h2>Nieuwer dan wat draait</h2>
+{% for r in s.newer %}
+<h3 class="release">{{ r.name }}{% if r.published %} <span class="muted">{{ r.published|date:"j M Y" }}</span>{% endif %}{% if r.url %} <a class="muted" href="{{ r.url }}" rel="noopener noreferrer" target="_blank">op GitHub</a>{% endif %}</h3>
+{% if r.text %}<pre class="text">{{ r.text }}</pre>{% else %}<p class="muted">Geen releasetekst.</p>{% endif %}
+{% endfor %}
+{% elif s.newer is not None %}
+<p class="status-ok">Je draait de nieuwste versie.</p>
+{% endif %}
+
+{% if s.asked_at %}
+  {% if s.no_answer %}
+  <div class="card">
+    <p class="status-mislukt" style="margin-top:0">Geen antwoord van de server.</p>
+    <p class="muted">Bijwerken naar {{ s.asked_tag|default:"?" }} werd gevraagd om {{ s.asked_at|date:"H:i" }}, maar niets op de server nam het op.
+    Draait <code>server/deploy/install-updater.sh</code> op de server? Zie <code>server/README.md</code>, Bijwerken.</p>
+    <form method="post" action="{% url 'beheer_intrekken' %}">{% csrf_token %}<button>Vraag intrekken</button></form>
+  </div>
+  {% else %}
+  <p class="status-wachtend"><b>Bijwerken naar {{ s.asked_tag }} gevraagd om {{ s.asked_at|date:"H:i" }}…</b></p>
+  {% endif %}
+{% elif s.busy %}{# the run below says so #}
+{% elif s.target %}
+<form id="bijwerken" class="card" method="post" action="{% url 'beheer_bijwerken' %}"
+      data-confirm="Bijwerken naar {{ s.target.tag }}? Maatwerk is even onbereikbaar terwijl het herstart.">
+  {% csrf_token %}
+  <input type="hidden" name="tag" value="{{ s.target.tag }}">
+  {% if s.processing %}
+  <button class="primary" disabled>Bijwerken naar {{ s.target.tag }}</button>
+  <p class="muted" style="margin-bottom:0">Er wordt nog een pakket verwerkt ({{ s.processing }} bezig of wachtend). Bijwerken kan zodra het klaar is.</p>
+  {% else %}
+  <button class="primary">Bijwerken naar {{ s.target.tag }}</button>
+  <p class="muted" style="margin-bottom:0">De server bewaart eerst de databank en zet de vorige versie terug als de nieuwe niet gezond opstart.</p>
+  {% endif %}
+</form>
+{% endif %}
+
+{% with run=s.run %}{% if run %}
+<h2>Laatste update</h2>
+<details class="card"{% if run.state != "done" %} open{% endif %}>
+  <summary>
+    <b class="{% if run.state == 'done' %}status-ok{% elif run.state == 'busy' %}status-bezig{% else %}status-mislukt{% endif %}">{% if run.state == "busy" %}Bezig{% elif run.state == "done" %}Bijgewerkt{% elif run.state == "failed" %}Bijwerken mislukt{% else %}Onderbroken{% endif %}{% if run.tag %} ({{ run.tag }}){% endif %}</b>
+    {% if run.started %}<span class="muted">{{ run.started|date:"j M Y H:i" }}{% if run.took_text %} · {{ run.took_text }}{% endif %}</span>{% endif %}
+  </summary>
+  <pre class="log">{{ run.log|default:"Nog niets." }}</pre>
+</details>
+{% endif %}{% endwith %}
+</div>
+{% endblock %}

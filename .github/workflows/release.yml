@@ -1,5 +1,9 @@
-# A tag v<version> (pushed with the release commit, DESIGN §13): build and test on Linux and Windows (build.yml),
-# then a GitHub release with maatwerk-<v>-linux-x86_64.tar.gz, maatwerk-<v>-windows-x86_64.zip and SHA256SUMS.txt.
+# A tag v<version> (DESIGN §13; pushed once CI is green on the release commit, or with it): a GitHub release with
+# maatwerk-<v>-linux-x86_64.tar.gz, maatwerk-<v>-windows-x86_64.zip, maatwerk-web-<v>.tar.gz and SHA256SUMS.txt.
+# The archives are those CI (ci.yml) built and tested for the same commit on main: the successful run of that push
+# (waited for while it still runs), its artifacts `linux`, `web` and `windows` (kept 7 days). Without such a run (it
+# failed, was cancelled by a newer push, or its artifacts expired) the archives are built here (build.yml), as before.
+# Both ways give the same artifacts, merged into the same dist/.
 # The release text is the commit message without its first line ("Maatwerk <version>").
 name: release
 
@@ -20,21 +24,76 @@ jobs:
           want="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml)"
           [[ "$GITHUB_REF_NAME" == "v$want" ]] || { echo "tag $GITHUB_REF_NAME, Cargo.toml version $want"; exit 1; }
 
-  build:
+  ci-run:
+    name: CI's build of this commit
     needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    permissions:
+      actions: read
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # The newest run of ci.yml for a push of exactly this commit to main; while it runs, wait (at most an hour).
+          # No run yet counts as queued for the first four polls (main and the tag pushed in one command).
+          # Anything unexpected (the API, no run, a failed run, other artifacts): build here, as before.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA"
+          id="" why="CI still runs after an hour"
+          for poll in $(seq 120); do
+            run="$(gh api "$runs" --jq '.workflow_runs | sort_by(.run_number) | last // empty | "\(.id) \(.status) \(.conclusion)"')" \
+              || { why="the CI runs could not be listed"; break; }
+            if [[ -z "$run" && $poll -le 4 ]]; then echo "No CI run for $GITHUB_SHA on main yet; waiting."; sleep 30; continue; fi
+            if [[ -z "$run" ]]; then why="no CI run for $GITHUB_SHA on main"; break; fi
+            read -r rid status conclusion <<<"$run"
+            if [[ "$status" != completed ]]; then echo "CI run $rid: $status; waiting."; sleep 30; continue; fi
+            if [[ "$conclusion" != success ]]; then why="CI run $rid: $conclusion"; break; fi
+            # Exactly the artifacts build.yml makes with `package: true`, none expired.
+            names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$rid/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name] | sort | join(" ")')" || names="?"
+            if [[ "$names" == "linux web windows" ]]; then id="$rid"; else why="CI run $rid has artifacts '$names'"; fi
+            break
+          done
+          if [[ -n "$id" ]]; then
+            echo "::notice::Using the archives of CI run $id."
+          else
+            echo "::notice::Building the archives here ($why)."
+          fi
+          echo "run-id=$id" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: ci-run
+    if: needs.ci-run.outputs.run-id == ''
     uses: ./.github/workflows/build.yml
     with:
       package: true
 
   publish:
     name: GitHub release
-    needs: build
+    needs: [ci-run, build]
+    # `build` is skipped when CI's archives are used.
+    if: ${{ !cancelled() && needs.ci-run.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.ci-run.outputs.run-id != '')) }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: The archives of CI's run
+        if: needs.ci-run.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+          run-id: ${{ needs.ci-run.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: The archives built here
+        if: needs.ci-run.outputs.run-id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true

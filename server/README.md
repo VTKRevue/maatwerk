@@ -31,6 +31,8 @@ Het rekenwerk (vertragen, mixen, EQ) gebeurt in de browser van het bandlid; de s
   verwijderen. Het tabblad toont hoeveel er nieuw zijn sinds je laatste bezoek.
 - **Beheer → Statistieken**: anoniem (per sessie, nooit wie), per week en per maand; een getal pas vanaf 5 sessies,
   en wat over mensen gaat pas vanaf 3 mensen.
+- **Beheer → Versie**: welke versie draait, de nieuwere releases met hun tekst, en een knop om bij te werken
+  (zie Bijwerken). Op Pakketten staat "Nieuwe versie X beschikbaar" zodra er een is.
 - **Opkuis**: de `worker` ruimt elke dag (na 03:00, vóór de back-up) op: sessies van de statistieken na 90 dagen
   (maandtotalen blijven), ingelogde toestellen na een jaar zonder bezoek, gebruikte of verlopen inloglinks, en het
   logboek, de crashmeldingen en `data/reports/` na een jaar.
@@ -42,11 +44,11 @@ config/      instellingen (alles via .env), urls, asgi
 accounts/    gebruikers, toegangslijst, wie mag binnen (access.py), de vraag aan Shiften (shiften.py)
 library/     shows, pakketten, nummers; processing.py: nakijken, uitpakken, Opus; views.py: de webapp en haar data
 core/        logboek, middleware (cross-origin isolation, login), bestanden streamen (files.py), back-up (backup.py),
-             de dagelijkse opkuis (retention.py), de privacypagina
+             de dagelijkse opkuis (retention.py), de privacypagina, Beheer → Versie (updates.py, beheer.py)
 eigen/       ieders eigen gegevens uit de browserversie (api/ik, api/eigen), Mijn gegevens
 meldingen/   problemen, ideeën en crashes (api/melding), Beheer → Meldingen
 stats/       anonieme statistieken (api/statistiek), Beheer → Statistieken
-deploy/      entrypoint, update.sh, maatwerk.site (proxy)
+deploy/      entrypoint, update.sh, install-updater.sh (Beheer → Versie), maatwerk.site (proxy)
 scripts/     loadtest.py
 ```
 
@@ -104,10 +106,35 @@ privacyverklaring staat op `/privacy/`.
 
 Na een nieuwe release van Maatwerk: `server/deploy/update.sh` (of `update.sh v0.5.0` voor een bepaalde versie). Het
 image neemt altijd de webapp van dezelfde release (nagekeken met de `SHA256SUMS.txt` van die release), dus server en
-webapp passen bij elkaar. Het script neemt de nieuwste
-tag waarvan de release al klaar is, bewaart eerst de database in `data/backup/` (30 dagen, de twee nieuwste altijd) en zet de
-vorige versie met die kopie terug als de nieuwe niet gezond opstart. Werk de server bij vóór je een pakket van een
-nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7. **Na de update naar 0.7.0** moet het eerste
+webapp passen bij elkaar. Het script neemt de nieuwste tag waarvan de release al klaar is en bouwt eerst het nieuwe
+image (lukt dat niet, dan blijft de vorige versie gewoon draaien). Wordt er nog een pakket verwerkt, dan wacht het
+daarna tot de worker klaar is (hoogstens 15 minuten; daarna gaat het toch verder en begint de worker dat pakket na de
+update opnieuw). Vlak voor het de nieuwe versie start, bewaart het de database in `data/backup/` (30 dagen, de twee
+nieuwste altijd), en zet het de vorige versie met die kopie terug als de nieuwe niet gezond opstart. Werk de server
+bij vóór je een pakket van een nieuwere app uploadt: een pakket van 0.7 vraagt een server van 0.7. Er loopt altijd
+maar één update tegelijk.
+
+**Vanuit Beheer → Versie** (beheerders): de pagina toont welke versie draait, de nieuwste release en de releasetekst
+van elke nieuwere, met een knop **Bijwerken naar vX.Y.Z**. De app zelf krijgt nooit git of Docker: ze legt enkel een
+vraag in `data/update/request`, en een systemd-unit op de server voert `update.sh --if-asked` uit. Eén keer
+installeren, als root:
+
+```bash
+sudo server/deploy/install-updater.sh     # maatwerk-update.path en maatwerk-update.service
+journalctl -fu maatwerk-update            # volgen
+```
+
+Het script neemt enkel een tag `vX.Y.Z` aan die nieuwer is dan wat draait en waarvan de release de browserversie
+heeft (al de rest wordt geweigerd en gelogd; terug naar een oudere versie kan enkel met de hand), en werkt bij als de
+eigenaar van de map, net zoals met de hand: dezelfde back-up en hetzelfde terugzetten. In `data/update/` leest en
+schrijft root niets zelf: dat doet het als de eigenaar van `data/` (uid 10001, met `setpriv`).
+Hoe het ging (bezig, bijgewerkt, mislukt) en het logboek staan in `data/update/status` en `data/update/update.log`;
+Beheer → Versie toont ze. Geheimen heeft het niet nodig. Zegt de pagina "Geen antwoord van de server", dan draait de
+unit niet (`systemctl status maatwerk-update.path`). Ongedaan maken:
+`sudo systemctl disable --now maatwerk-update.path && sudo rm /etc/systemd/system/maatwerk-update.*`.
+Een server op 0.7.1 of ouder kent `--if-asked` nog niet: werk die één keer met de hand bij en installeer dan de unit.
+
+**Na de update naar 0.7.0** moet het eerste
 pakket van een show een volledig pakket zijn (met audio): de pakketten van vóór de update blijven hun eigen
 bestanden serveren tot ze verdwijnen, maar een pakket "zonder audio" kan er niets van overnemen.
 

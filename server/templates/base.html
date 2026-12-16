@@ -23,6 +23,7 @@
     <a href="{% url 'beheer_status' %}" {% if tab == 'status' %}class="on"{% endif %}>Status</a>
     <a href="{% url 'beheer_meldingen' %}" {% if tab == 'meldingen' %}class="on"{% endif %}>Meldingen{% if new_meldingen %} <span class="chip">{{ new_meldingen }} nieuw</span>{% endif %}</a>
     <a href="{% url 'beheer_stats' %}" {% if tab == 'statistieken' %}class="on"{% endif %}>Statistieken</a>
+    <a href="{% url 'beheer_versie' %}" {% if tab == 'versie' %}class="on"{% endif %}>Versie</a>
   </nav>
   {% endif %}
   {% if user.is_authenticated %}

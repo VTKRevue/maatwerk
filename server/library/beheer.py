@@ -23,6 +23,7 @@ from revue_login.logins import log_out
 
 from accounts import access, shiften
 from accounts.models import Access, User, Werkgroep
+from core import updates
 from core.models import AuditLog, audit
 
 from . import processing, status
@@ -67,7 +68,7 @@ def packages(request):
     free = shutil.disk_usage(settings.DATA_DIR).free
     return render(request, "beheer/pakketten.html",
                   {"packages": items, "busy": busy, "current": current, "tab": "pakketten", "free": free,
-                   "shows": Show.objects.select_related("current")})
+                   "shows": Show.objects.select_related("current"), "new_release": updates.newer_release()})
 
 
 @beheerder_required

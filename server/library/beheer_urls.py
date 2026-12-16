@@ -1,6 +1,7 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
+from core import beheer as versie
 from meldingen import beheer as meldingen
 from stats import beheer as stats
 
@@ -29,4 +30,8 @@ urlpatterns = [
     path("meldingen/<int:pk>/schermafbeelding.png", meldingen.melding_screenshot, name="beheer_melding_screenshot"),
     path("meldingen/<int:pk>/melding.json", meldingen.melding_json, name="beheer_melding_json"),
     path("statistieken/", stats.stats_page, name="beheer_stats"),
+    path("versie/", versie.versie, name="beheer_versie"),
+    path("versie/status/", versie.versie_status, name="beheer_versie_status"),
+    path("versie/bijwerken/", versie.bijwerken, name="beheer_bijwerken"),
+    path("versie/intrekken/", versie.intrekken, name="beheer_intrekken"),
 ]

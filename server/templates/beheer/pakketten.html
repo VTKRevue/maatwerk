@@ -4,6 +4,7 @@
 {% block head %}<script src="{% static 'js/upload.js' %}" defer></script>{% endblock %}
 {% block content %}
 <h1>Pakketten</h1>
+{% if new_release %}<p class="card notice">Nieuwe versie {{ new_release.tag }} beschikbaar. <a href="{% url 'beheer_versie' %}">Naar Versie</a></p>{% endif %}
 <form class="card" id="upload"
       data-start="{% url 'beheer_upload_start' %}" data-chunk="{% url 'beheer_upload_chunk' 0 %}"
       data-done="{% url 'beheer_upload_done' 0 %}" data-busy="{{ busy|yesno:'1,0' }}">

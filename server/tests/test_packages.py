@@ -572,6 +572,34 @@ def test_an_interrupted_package_is_tried_again_then_fails(beheer_client):
     assert p.status == Package.Status.FAILED and "onderbroken" in p.error
 
 
+def test_a_worker_stopped_mid_way_does_the_package_again(beheer_client, monkeypatch):
+    """What an update that stops the worker (docker compose up) means for the package it was converting: nothing is
+    lost, the new worker starts it again from the original (deploy/update.sh waits for the worker first anyway)."""
+    upload(beheer_client, package_bytes())
+    p = Package.objects.get()
+    real_store, stored = processing._store, []
+
+    def store_then_stop(src, dst):
+        if stored:
+            raise SystemExit("docker stop")  # the process ends: no `except Exception` sees it
+        real_store(src, dst)
+        stored.append(dst)
+
+    monkeypatch.setattr(processing, "_store", store_then_stop)
+    with pytest.raises(SystemExit):
+        run_worker()
+    p.refresh_from_db()
+    assert p.status == Package.Status.BUSY and p.attempts == 1 and p.root.is_dir()  # half-done, as the stop left it
+
+    monkeypatch.setattr(processing, "_store", real_store)
+    run_worker()  # the new worker
+    p.refresh_from_db()
+    assert p.status == Package.Status.READY and p.attempts == 2, p.error
+    project = json.loads((p.root / "nummers/01 Rosanna/rosanna.maatwerk.json").read_text())
+    manifest = json.loads((p.root / "nummers/01 Rosanna/analyse" / KEY / "manifest.json").read_text())
+    assert all(content(ref).is_file() for ref in [project["audio"]["path"], *(s["path"] for s in manifest["stems"])])
+
+
 def test_too_little_disk_space_refuses_the_upload(beheer_client, monkeypatch):
     import shutil
     from collections import namedtuple

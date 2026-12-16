@@ -9,12 +9,26 @@ from django.conf import settings
 
 from accounts import access, shiften
 from accounts.models import User, Werkgroep
+from core import updates
 from library import views as library_views
 
+class FakeResponse:
+    def __init__(self, data, status_code=200):
+        self.data, self.status_code = data, status_code
+
+    def json(self):
+        if isinstance(self.data, (bytes, str)):
+            raise ValueError("no JSON")
+        return self.data
+
+
 @pytest.fixture(autouse=True)
-def _fresh(settings, tmp_path):
+def _fresh(settings, tmp_path, monkeypatch):
     settings.DATA_DIR = tmp_path / "data"
     settings.DATA_DIR.mkdir()
+    # Never GitHub from the tests (Beheer → Versie, the notice on Pakketten): no releases, unless a test says so.
+    updates.forget()
+    monkeypatch.setattr(updates, "_get", lambda: FakeResponse([]))
     access.forget()
     shiften.forget_werkgroepen()
     shiften.mend()

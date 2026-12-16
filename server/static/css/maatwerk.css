@@ -64,6 +64,14 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; } td.num
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0 2rem; }
 ul.changes { list-style: none; margin: .4rem 0 0; padding: 0; color: var(--dim); font-size: .85rem; }
 ul.changes li { margin: .1rem 0; }
+/* Beheer → Versie */
+h3.release { font-size: 1rem; margin: 1.2rem 0 .5rem; }
+h3.release .muted { font-weight: 400; margin-left: .4rem; }
+#versie > .card, #versie > p { margin-top: 1rem; }
+#versie details summary { cursor: pointer; }
+pre.log { white-space: pre-wrap; word-break: break-word; font-size: .82rem; max-height: 24rem; overflow: auto; margin: .8rem 0 0;
+          background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .8rem 1rem; }
+.card.notice { border-color: var(--accent); margin-bottom: 1rem; padding: .7rem 1.2rem; }
 
 /* The pages before you are in (templates/entrance.html): logo, name, one action; calm and centred. */
 main.entrance { max-width: none; min-height: 100dvh; padding: 2rem 1.25rem 1.25rem; display: flex;
