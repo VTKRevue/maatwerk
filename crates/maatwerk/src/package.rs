@@ -119,9 +119,30 @@ const RESERVED: &[&str] = &[
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Longest name (characters) a package gets: Windows paths of 260 characters, and the song folder is nested.
+/// Maatwerk up to 0.7.4 also refuses longer ones when it opens a package.
+const MAX_NAME: usize = 80;
+
 /// `name` as a file or folder name that works on Windows, Linux and macOS: `<>:"/\|?*` become `-`, control
-/// characters go, no trailing dot or space, a reserved device name gets a `_`, never empty (`fallback`).
+/// characters go, no trailing dot or space, a reserved device name gets a `_`, never empty (`fallback`), at
+/// most [`MAX_NAME`] characters.
 pub fn safe_name(name: &str, fallback: &str) -> String {
+    shorten(&clean_name(name, fallback), MAX_NAME)
+}
+
+/// [`safe_name`] for a file: a long name loses the end of its stem, not its extension.
+fn safe_file_name(name: &str, fallback: &str) -> String {
+    let s = clean_name(name, fallback);
+    match s.rsplit_once('.') {
+        Some((stem, ext)) if ext.chars().count() <= 10 => {
+            format!("{}.{ext}", shorten(stem, MAX_NAME - 1 - ext.chars().count()))
+        }
+        _ => shorten(&s, MAX_NAME),
+    }
+}
+
+/// [`safe_name`] without the limit on its length.
+fn clean_name(name: &str, fallback: &str) -> String {
     let mapped: String = (name.chars())
         .filter(|c| !c.is_control())
         .map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c })
@@ -139,21 +160,22 @@ pub fn safe_name(name: &str, fallback: &str) -> String {
     if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
         s.insert(stem.len(), '_');
     }
-    // Keep names short (Windows paths of 260 characters; the song folder is nested).
-    if s.chars().count() > 80 {
-        s = s
-            .chars()
-            .take(80)
-            .collect::<String>()
-            .trim_end_matches(['.', ' '])
-            .to_owned();
-    }
     s
 }
 
-/// `name` is a path component [`safe_name`] leaves as it is (and not `.` or `..`).
+/// `s` as it is, or its first `max` characters without a trailing dot or space.
+fn shorten(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((end, _)) => s[..end].trim_end_matches(['.', ' ']).to_owned(),
+        None => s.to_owned(),
+    }
+}
+
+/// `name` is a path component that is safe to write on every system: [`safe_name`] would leave it as it is but
+/// for its length (and it is not `.` or `..`). Not the length: Maatwerk up to 0.7.4 made packages with a song
+/// file name over [`MAX_NAME`]; a name too long for the disk fails when it is written.
 pub fn is_safe_component(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && safe_name(name, "") == name
+    !name.is_empty() && name != "." && name != ".." && clean_name(name, "") == name
 }
 
 /// `base`, or `base (2)`, `base (3)`, … that is not in `taken` (case-insensitive, as on Windows); added to it.
@@ -163,7 +185,8 @@ fn unique(base: &str, taken: &mut HashSet<String>) -> String {
             if n == 1 {
                 base.to_owned()
             } else {
-                format!("{base} ({n})")
+                let suffix = format!(" ({n})");
+                format!("{}{suffix}", shorten(base, MAX_NAME - suffix.len()))
             }
         })
         .find(|n| !taken.contains(&n.to_lowercase()))
@@ -378,7 +401,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
     match &project.audio {
         AudioSource::Single { .. } => match project_io::audio_path(&song_file, &project) {
             Ok(a) if a.is_file() => {
-                let name = safe_name(&project_io::file_name(&a), "audio");
+                let name = safe_file_name(&project_io::file_name(&a), "audio");
                 p.files.push(PackFile {
                     content: None,
                     size: file_size(&a),
@@ -399,7 +422,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
                     let mut taken = HashSet::new();
                     for f in files {
                         let src = dir.join(&f);
-                        let name = unique(&safe_name(&f, "spoor"), &mut taken);
+                        let name = unique(&safe_file_name(&f, "spoor"), &mut taken);
                         p.files.push(PackFile {
                             content: None,
                             size: file_size(&src),
@@ -460,7 +483,7 @@ fn plan_song(show_path: &Path, s: &show::ShowSong, global: Option<&Path>) -> Son
     if let Some(link) = &project.score {
         let src = crate::score::resolve(&song_file, link);
         if src.is_file() {
-            let name = safe_name(&project_io::file_name(&src), "partituur.mscz");
+            let name = safe_file_name(&project_io::file_name(&src), "partituur.mscz");
             p.score_bytes = file_size(&src);
             p.score = Some(PackFile {
                 content: None,
@@ -707,19 +730,18 @@ fn write_zip(
         {
             *hash = Some(cache::sha256_file(&f.src)?);
         }
-        let song_name = match &packaged.audio {
+        // Named after the audio, within the limit with its own, longer suffix.
+        let audio_name = match &packaged.audio {
             AudioSource::Single { path, .. } => {
-                project_io::file_name(&project_io::project_path_for_audio(Path::new(path)))
+                (Path::new(path).file_stem()).map_or_else(|| "nummer".into(), |s| s.to_string_lossy())
             }
-            AudioSource::StemsFolder { .. } => {
-                let folder = p
-                    .files
-                    .first()
-                    .and_then(|f| f.name.split('/').next())
-                    .unwrap_or("sporen");
-                format!("{folder}{}", project_io::PROJECT_SUFFIX)
-            }
+            AudioSource::StemsFolder { .. } => (p.files.first())
+                .and_then(|f| f.name.split('/').next())
+                .unwrap_or("sporen")
+                .into(),
         };
+        let suffix = project_io::PROJECT_SUFFIX;
+        let song_name = format!("{}{suffix}", shorten(&audio_name, MAX_NAME - suffix.len()));
         if let Some(s) = show.songs.iter_mut().find(|s| s.id == p.id) {
             s.path = format!("{SONGS}/{folder}/{song_name}");
         }

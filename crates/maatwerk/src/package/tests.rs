@@ -166,11 +166,18 @@ fn names_are_safe_on_windows() {
     assert_eq!(safe_name("COM1.mp3", "x"), "COM1_.mp3");
     assert_eq!(safe_name("  \t", "nummer"), "nummer");
     assert_eq!(safe_name("a\u{7}b|c*d<e>f", "x"), "ab-c-d-e-f");
-    assert!(safe_name(&"x".repeat(200), "y").len() <= 80);
+    assert!(safe_name(&"x".repeat(200), "y").len() <= MAX_NAME);
+    assert_eq!(safe_file_name("Trage: Wals.flac", "x"), "Trage- Wals.flac");
+    assert_eq!(
+        safe_file_name(&format!("{}.flac", "x".repeat(200)), "y"),
+        format!("{}.flac", "x".repeat(75))
+    );
+    assert_eq!(safe_file_name(&"x".repeat(200), "y"), "x".repeat(80));
     for bad in ["", ".", "..", "a/b", "C:", "a\\b", "x.", "x ", "nul"] {
         assert!(!is_safe_component(bad), "{bad}");
     }
     assert!(is_safe_component("06 Trage Wals (2)"));
+    assert!(is_safe_component(&"x".repeat(94)), "long is not unsafe");
     let mut taken = HashSet::new();
     assert_eq!(unique("Nummer", &mut taken), "Nummer");
     assert_eq!(
@@ -178,6 +185,9 @@ fn names_are_safe_on_windows() {
         "nummer (2)",
         "case-insensitive as on Windows"
     );
+    let long = "x".repeat(MAX_NAME);
+    assert_eq!(unique(&long, &mut taken), long);
+    assert_eq!(unique(&long, &mut taken), format!("{} (2)", "x".repeat(76)));
     assert_eq!(fmt_size(1_400_000_000), "1,4 GB");
     assert_eq!(fmt_size(88_000_000), "88 MB");
 }
@@ -449,6 +459,59 @@ fn version_2_is_written_and_1_and_2_are_read() {
             ),
         }
     }
+}
+
+/// After 0.7.4: an audio name of 67–80 characters gave a song file name over 80 (its suffix is longer than the
+/// audio's), which the maker wrote and every reader refused as unsafe. The maker's names stay within the limit
+/// (0.7.4 and older read them), and a long file name keeps its extension.
+#[test]
+fn a_long_audio_name_makes_a_package_that_opens() {
+    let f = fixture();
+    for len in [66, 67, 75, 76, 120] {
+        let mut p = crate::project_io::load(&f.a).unwrap();
+        let old = crate::project_io::audio_path(&f.a, &p).unwrap();
+        let name = format!("{}.wav", "Trage Wals ".repeat(12)[..len - 1].to_owned() + "x");
+        let audio = f.a.with_file_name(&name);
+        fs::rename(&old, &audio).unwrap();
+        let AudioSource::Single { path, .. } = &mut p.audio else {
+            panic!("a single file")
+        };
+        *path = name;
+        crate::project_io::save_atomic(&f.a, &p, false).unwrap();
+        let req = request(&f, &f.dir.join(format!("lang-{len}.maatwerkpakket")), false);
+        make(&req, &quiet(), &no()).unwrap();
+        for (n, _) in zip_names(&req.dest) {
+            assert!(n.split('/').all(|c| c.chars().count() <= MAX_NAME), "{len}: {n}");
+        }
+        let show_file = unpack(&req.dest, &f.dir.join(format!("doel-{len}")), &quiet(), &no()).unwrap();
+        let song = song_of(&show_file, "id-a");
+        let audio = crate::project_io::audio_path(&song, &crate::project_io::load(&song).unwrap()).unwrap();
+        assert!(
+            audio.is_file() && audio.extension().is_some_and(|e| e == "wav"),
+            "{len}: {audio:?}"
+        );
+        assert_eq!(
+            session::open_in(&song, &f.dir.join("leeg"), &quiet())
+                .unwrap()
+                .tracks
+                .len(),
+            5
+        );
+    }
+}
+
+/// The packages 0.7.4 and older already made with such a name open too: a long name is not an unsafe one.
+#[test]
+fn a_package_with_a_long_name_opens() {
+    let d = temp_dir("pakket-lang");
+    let pkg = d.path().join("lang.maatwerkpakket");
+    let long = format!("nummers/x/{} (Uit “Film”).maatwerk.json", "n".repeat(70));
+    evil_zip(&pkg, |z| {
+        z.start_file(long.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+    });
+    let show_file = unpack(&pkg, &d.path().join("doel"), &quiet(), &no()).unwrap();
+    assert!(show_file.parent().unwrap().join(&long).is_file());
 }
 
 #[test]
